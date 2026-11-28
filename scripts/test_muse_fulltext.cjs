@@ -76,7 +76,7 @@ const proof = task => ({action:'complete',...identity(task),sha256:task.sha256,b
   const done = await review(h,proof(candidate)); assert.equal(done.status,200); const result = await done.json(); assert.equal(result.job.state,'available'); assert.equal(result.job.stage,'available');
   const readyCatalog = await (await h.request('/api/library',{method:'GET',query:'limit=20'})).json(); assert.equal(readyCatalog.papers[0].fulltextStatus,'available','task transitions invalidate catalog cache'); assert.equal(result.archive.complete,false); assert.equal(result.archive.sides.drive,'reported');
   const ready = await h.request('/api/fulltext'); assert.equal(ready.status,200); assert.deepEqual(Buffer.from(await ready.arrayBuffer()),original); assert.equal(ready.headers.get('x-xinzhi-archive-status'),'not-confirmed');
-  assert.equal((await h.request('/api/fulltext',{passphrase:'wrong'})).status,403);
+  assert.equal((await h.request('/api/fulltext',{accessJwt:null})).status,403);
   const savedWrites = h.writes.length; assert.equal((await review(h,proof(candidate))).status,200); assert.equal(h.writes.length,savedWrites,'duplicate verified receipt is idempotent');
   assert(!JSON.stringify(result).includes('syntheticDriveFileId')); assert(!JSON.stringify(result).includes('leaseId')); assert(!JSON.stringify(result).includes(secret));
   h = await create(); await enqueue(h); const bad = await claim(h); const malformed = Buffer.from('<html>' + 'x'.repeat(52000) + '</html>'); await error(await upload(h,bad,malformed),409,'library_identity'); assert(!h.values.has('library:pdf:' + hash(malformed)));

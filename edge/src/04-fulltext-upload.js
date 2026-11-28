@@ -57,7 +57,7 @@ async function handleMuseReaderUpload(request, env) {
     libraryRejectUploadPdfSize(bytes.length);
     try { libraryValidatePdf(bytes); } catch { libraryFail('muse_bad_pdf',415); }
     let paper = libraryPaper(await libraryGet(env.QL_KV,LIBRARY_PREFIX + doi),doi);
-    if (paper?.fulltextStatus === 'available') return libraryResult(request,paper,'',true);
+    if (paper?.fulltextStatus === 'available') return libraryResult(request,paper,'',true,0,env);
     if (paper?.fulltextStatus === 'review') libraryFail('library_identity',409);
     const attempt = await libraryGet(env.QL_KV,'library:attempt:' + doi);
     if (attempt?.paused) libraryFail('library_paused',423);
@@ -71,24 +71,41 @@ async function handleMuseReaderUpload(request, env) {
       try { paper = {...await libraryMetadata(doi,{signal:controller.signal}),fulltextStatus:'manual_needed'}; } finally { clearTimeout(timer); }
       await librarySave(env.QL_KV,paper,null,'library_manual_needed');
     }
-    return museResponse(request,await museIntake(env,doi,bytes,'reader_upload',existing),paper);
+    return museResponse(request,await museIntake(env,doi,bytes,'reader_upload',existing),paper,env);
   } catch (error) {
     if (error instanceof PdfFailure && error.code === 'pdf_passphrase_invalid' && doi && (request.headers.get('accept') || '').includes('text/html')) return museUploadPage(doi,'全文口令不正确。请重新选择文件并输入口令。');
     return libraryError(request,error,doi,'/api/muse/reader-upload');
   } finally { if (release) await release(); }
 }
 async function handleMuseRequest(request, env, ctx) {
-  let doi = '';
+  let doi = '', auditCtx = null;
+  const entryType = (request.method || 'GET').toUpperCase() + ':/api/acquire';
+  let downloadGate = false;
   try {
     const parsed = libraryQuery(request); doi = parsed.doi;
     museConfig(env);
     if (!['GET','POST'].includes(request.method)) libraryFail('muse_bad_request',405);
-    if (request.method === 'POST') await libraryAuthorize(request,env,parsed.url);
+    downloadGate = !!(parsed.download && !pdfPassphraseRollbackMode(env));
+    if (downloadGate) {
+      auditCtx = await pdfPolicyBGate(request,env,{doi,entryType,checkOrigin:request.method === 'POST'});
+    } else if (request.method === 'POST') {
+      await libraryAuthorize(request,env,parsed.url);
+    }
     const existing = museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + doi),doi);
     const record = await libraryGet(env.QL_KV,LIBRARY_PREFIX + doi), paper = libraryPaper(record,doi);
-    if (paper?.fulltextStatus === 'available') return request.method === 'POST' ? libraryAcquireResult(request,env,paper,parsed.download,'',true) : libraryResult(request,paper,'',true);
-    if (existing) return museResponse(request,existing,paper);
-    if (request.method === 'GET') return pdfHtml('<ol class="steps"><li aria-current="step">提交请求（本页）</li><li>下载端领取并取得原件（可能需要数小时）</li><li>网站核验后即可阅读与下载</li></ol><p class="status"><b>站内还没有这篇的全文。</b><br>输入全文口令提交请求，进度会显示在这篇文献的卡片上。</p><form method="post"><p><label for="passphrase">全文口令</label><br><input id="passphrase" name="passphrase" type="password" maxlength="256" autocomplete="current-password" required autofocus></p><button type="submit" class="primary">提交全文请求</button></form><p class="hint">同一 DOI 只会建立一个任务，重复提交不会重复下载。</p>' + pdfOfficialLink(doi),200,'获取全文',doi);
+    if (paper?.fulltextStatus === 'available') {
+      if (request.method === 'POST') return await libraryAcquireResult(request,env,paper,parsed.download,'',true,0,auditCtx);
+      await pdfAuditFinalize(env,request,auditCtx,{doi,id:paper.id,resultCode:'view'});
+      return libraryResult(request,paper,'',true,0,env);
+    }
+    if (existing) {
+      await pdfAuditFinalize(env,request,auditCtx,{doi,id:paper?.id || '',resultCode:existing.state});
+      return museResponse(request,existing,paper,env);
+    }
+    if (request.method === 'GET') {
+      await pdfAuditFinalize(env,request,auditCtx,{doi,id:paper?.id || '',resultCode:'view'});
+      return pdfHtml('<ol class="steps"><li aria-current="step">提交请求（本页）</li><li>下载端领取并取得原件（可能需要数小时）</li><li>网站核验后即可阅读与下载</li></ol><p class="status"><b>站内还没有这篇的全文。</b><br>输入全文口令提交请求，进度会显示在这篇文献的卡片上。</p><form method="post"><p><label for="passphrase">全文口令</label><br><input id="passphrase" name="passphrase" type="password" maxlength="256" autocomplete="current-password" required autofocus></p><button type="submit" class="primary">提交全文请求</button></form><p class="hint">同一 DOI 只会建立一个任务，重复提交不会重复下载。</p>' + pdfOfficialLink(doi),200,'获取全文',doi);
+    }
     if (paper?.fulltextStatus === 'review') libraryFail('library_identity',409);
     const attempt = await libraryGet(env.QL_KV,'library:attempt:' + doi);
     if (attempt?.paused) libraryFail('library_paused',423);
@@ -98,12 +115,17 @@ async function handleMuseRequest(request, env, ctx) {
     try {
       const context = {signal:controller.signal}, metadata = await libraryMetadata(doi,context);
       const current = museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + doi),doi);
-      if (current) return museResponse(request,current,metadata);
+      if (current) {
+        await pdfAuditFinalize(env,request,auditCtx,{doi,id:metadata.id,resultCode:current.state});
+        return museResponse(request,current,metadata,env);
+      }
       await museOwnerGuard(env,doi);
       const oaRejected = [], open = await museOpenAccess(metadata,context,oaRejected);
       if (open) {
         await librarySave(env.QL_KV,{...metadata,fulltextStatus:'manual_needed'},null,'library_manual_needed');
-        return museResponse(request,await museIntake(env,doi,open,'open_access',null),metadata);
+        const job = await museIntake(env,doi,open,'open_access',null);
+        await pdfAuditFinalize(env,request,auditCtx,{doi,id:metadata.id,resultCode:job.state});
+        return museResponse(request,job,metadata,env);
       }
       const now = Date.now(), id = crypto.randomUUID();
       const job = {version:1,id,doi,state:'queued',createdAt:now,updatedAt:now,queueKey:MUSE_QUEUE_PREFIX + String(now).padStart(13,'0') + ':' + id,...(oaRejected.length ? {oaRejected} : {})};
@@ -111,9 +133,18 @@ async function handleMuseRequest(request, env, ctx) {
       await musePut(env,job);
       await libraryPut(env.QL_KV,job.queueKey,JSON.stringify({doi,id}),{expirationTtl:604800});
       downloadNotify(env,ctx,doi,id); // optional webhook notice for the new task; never blocks or fails the response
-      return museResponse(request,job,metadata);
+      await pdfAuditFinalize(env,request,auditCtx,{doi,id:metadata.id,resultCode:job.state});
+      return museResponse(request,job,metadata,env);
     } finally { clearTimeout(timer); await release(); }
-  } catch (error) { return libraryError(request,error,doi); }
+  } catch (error) {
+    if (downloadGate) {
+      const code = error instanceof PdfFailure || error instanceof LibraryFailure ? error.code : 'library_server';
+      if (!(await pdfPolicyBAuditFailure(env,request,auditCtx,code,{doi,entryType})) || code === 'audit_unavailable') {
+        return libraryError(request,new PdfFailure('audit_unavailable',503),doi);
+      }
+    }
+    return libraryError(request,error,doi);
+  }
 }
 async function museList(env, prefix) {
   let listing; try { listing = await env.QL_KV.list({prefix,limit:10}); } catch { libraryFail('library_storage',503); }
@@ -413,11 +444,14 @@ async function handleDriveArchive(request, env) {
   }
 }
 async function handleAcquire(request, env) {
-  let doi = '', release;
+  let doi = '', release, auditCtx = null, downloadGate = false;
+  const entryType = (request.method || 'GET').toUpperCase() + ':/api/acquire';
   const controller = new AbortController(); let timer;
   try {
     const parsed = libraryQuery(request); doi = parsed.doi;
+    downloadGate = !!(parsed.download && !pdfPassphraseRollbackMode(env));
     if (request.method === 'GET') {
+      if (downloadGate) auditCtx = await pdfPolicyBGate(request, env, { doi, entryType });
       const stored = env.QL_KV ? libraryPaper(await libraryGet(env.QL_KV, LIBRARY_PREFIX + doi), doi) : null;
       const attempt = env.QL_KV && (!stored || stored.fulltextStatus !== 'available') ? await libraryGet(env.QL_KV, 'library:attempt:' + doi) : null;
       if (attempt && attempt.paused) libraryFail('library_paused', 423, attempt.retryAfter || 0);
@@ -425,24 +459,43 @@ async function handleAcquire(request, env) {
         const job = grokRecord(await libraryGet(env.QL_KV,GROK_JOB_PREFIX + doi),doi);
         if (job) {
           if (job.state === 'available' && (!stored || stored.fulltextStatus !== 'available')) libraryFail('library_sync_pending',503);
-          if (stored && stored.fulltextStatus === 'available' && job.state !== 'available') return libraryResult(request,stored,'',true);
+          if (stored && stored.fulltextStatus === 'available' && job.state !== 'available') {
+            await pdfAuditFinalize(env, request, auditCtx, { doi, id: stored.id, resultCode: 'view' });
+            return libraryResult(request,stored,'',true,0,env);
+          }
+          await pdfAuditFinalize(env, request, auditCtx, { doi, id: stored?.id || '', resultCode: 'view' });
           return grokJobResponse(request,job,stored);
         }
       }
       if (env.QL_KV && env.FULLTEXT_ASYNC_ENABLED === 'true' && parsed.url.pathname !== '/api/acquire/retry') {
         const job = fulltextJobRecord(await libraryGet(env.QL_KV, FULLTEXT_JOB_PREFIX + doi), doi);
-        if (job) return fulltextJobResponse(request, job, stored);
-        if (stored && stored.fulltextStatus === 'available') return libraryResult(request, stored, '', true);
+        if (job) {
+          await pdfAuditFinalize(env, request, auditCtx, { doi, id: stored?.id || '', resultCode: 'view' });
+          return fulltextJobResponse(request, job, stored, env);
+        }
+        if (stored && stored.fulltextStatus === 'available') {
+          await pdfAuditFinalize(env, request, auditCtx, { doi, id: stored.id, resultCode: 'view' });
+          return libraryResult(request, stored, '', true, 0, env);
+        }
       }
       const observed = libraryObservedPaper(stored, attempt), manual = observed && observed.fulltextStatus === 'manual_needed';
       const institution = env.GROK_FULLTEXT_ENABLED === 'true' && env.FULLTEXT_ASYNC_ENABLED !== 'true';
-      if (manual && !institution && parsed.url.pathname !== '/api/acquire/retry') return libraryResult(request, observed, 'library_manual_needed');
+      if (manual && !institution && parsed.url.pathname !== '/api/acquire/retry') {
+        await pdfAuditFinalize(env, request, auditCtx, { doi, id: observed.id, resultCode: 'view' });
+        return libraryResult(request, observed, 'library_manual_needed', false, 0, env);
+      }
+      await pdfAuditFinalize(env, request, auditCtx, { doi, id: stored?.id || '', resultCode: 'view' });
       return libraryForm(doi, '/api/acquire', false, manual || stored && stored.fulltextStatus === 'review' ? 0 : attempt && attempt.retryAfter, manual,institution);
     }
     if (request.method !== 'POST') libraryFail('library_method', 405);
-    await libraryAuthorize(request, env, parsed.url); const diagnostic = pdfDiagnosticStart(request); libraryConfig(env);
+    if (downloadGate) {
+      auditCtx = await pdfPolicyBGate(request, env, { doi, entryType, checkOrigin: true });
+    } else {
+      await libraryAuthorize(request, env, parsed.url);
+    }
+    const diagnostic = pdfDiagnosticStart(request); libraryConfig(env);
     const cachedRecord = await libraryGet(env.QL_KV, LIBRARY_PREFIX + doi), cached = libraryPaper(cachedRecord, doi);
-    if (cached && cached.fulltextStatus === 'available') { await libraryStoredPdf(env.QL_KV, cachedRecord); return await libraryAcquireResult(request, env, cached, parsed.download, '', true); }
+    if (cached && cached.fulltextStatus === 'available') { await libraryStoredPdf(env.QL_KV, cachedRecord); return await libraryAcquireResult(request, env, cached, parsed.download, '', true, 0, auditCtx); }
     const institution = env.GROK_FULLTEXT_ENABLED === 'true';
     if (institution) grokConfig(env);
     if (typeof env.GITHUB_LIBRARY_TOKEN !== 'string' || !env.GITHUB_LIBRARY_TOKEN.trim() || (env.PDF_GITHUB_COMMIT !== undefined && (typeof env.PDF_GITHUB_COMMIT !== 'string' || !/^[a-f0-9]{40}$/i.test(env.PDF_GITHUB_COMMIT)))) libraryFail('library_not_configured', 503);
@@ -450,11 +503,18 @@ async function handleAcquire(request, env) {
     if (previousAttempt?.paused === true) { diagnostic.historical = true; const error = new LibraryFailure('library_paused',423,previousAttempt.retryAfter || 0); error.diagnostic = await pdfLastDiagnostic(env,doi); throw error; }
     if (institution) {
       const prior = grokRecord(await libraryGet(env.QL_KV,GROK_JOB_PREFIX + doi),doi);
-      if (prior) return grokJobResponse(request,prior,cached);
+      if (prior) {
+        await pdfAuditFinalize(env, request, auditCtx, { doi, id: cached?.id || '', resultCode: prior.state });
+        return grokJobResponse(request,prior,cached);
+      }
     }
     const priorJob = env.FULLTEXT_ASYNC_ENABLED === 'true' ? fulltextJobRecord(await libraryGet(env.QL_KV, FULLTEXT_JOB_PREFIX + doi), doi) : null;
     const observed = libraryObservedPaper(cached, previousAttempt, fulltextJobActive(priorJob)), manual = observed && observed.fulltextStatus === 'manual_needed';
-    if (env.FULLTEXT_ASYNC_ENABLED === 'true' && !manual) return fulltextEnqueue(request, env, doi, cached);
+    if (env.FULLTEXT_ASYNC_ENABLED === 'true' && !manual) {
+      const enqueued = await fulltextEnqueue(request, env, doi, cached);
+      await pdfAuditFinalize(env, request, auditCtx, { doi, id: cached?.id || '', resultCode: 'queued' });
+      return enqueued;
+    }
     release = await librarySoftGate(env.QL_KV, request, doi, manual);
     timer = setTimeout(() => controller.abort(), LIBRARY_TASK_MS);
     const context = { signal:controller.signal,diagnostic };
@@ -471,10 +531,20 @@ async function handleAcquire(request, env) {
     paper = { ...paper, fulltextStatus:fetched ? 'available' : review ? 'review' : sourceUnavailable ? 'pending' : 'manual_needed' };
     const saved = await librarySave(env.QL_KV, paper, fetched, review ? 'library_identity' : sourceUnavailable ? 'library_upstream' : 'library_manual_needed', sourceRetryAfter);
     if (saved.paper.fulltextStatus !== 'available' && sourceUnavailable) { const error = new LibraryFailure('library_upstream',502,saved.retryAfter); error.diagnostic = sourceDiagnostic; throw error; }
-    if (saved.paper.fulltextStatus !== 'available' && sourceDiagnostic) { await pdfSaveDiagnostic(env,doi,sourceDiagnostic); const response = await libraryAcquireResult(request,env,saved.paper,parsed.download,'library_identity',false,saved.retryAfter); return pdfDiagnosticResponse(response,sourceDiagnostic); }
-    if (institution && saved.paper.fulltextStatus === 'manual_needed') return await grokEnqueue(request,env,doi,saved.paper);
-    return await libraryAcquireResult(request, env, saved.paper, parsed.download, saved.paper.fulltextStatus === 'available' ? '' : review ? 'library_identity' : 'library_manual_needed', false, saved.retryAfter);
+    if (saved.paper.fulltextStatus !== 'available' && sourceDiagnostic) { await pdfSaveDiagnostic(env,doi,sourceDiagnostic); const response = await libraryAcquireResult(request,env,saved.paper,parsed.download,'library_identity',false,saved.retryAfter,auditCtx); return pdfDiagnosticResponse(response,sourceDiagnostic); }
+    if (institution && saved.paper.fulltextStatus === 'manual_needed') {
+      const enqueued = await grokEnqueue(request,env,doi,saved.paper);
+      await pdfAuditFinalize(env, request, auditCtx, { doi, id: saved.paper.id, resultCode: 'queued' });
+      return enqueued;
+    }
+    return await libraryAcquireResult(request, env, saved.paper, parsed.download, saved.paper.fulltextStatus === 'available' ? '' : review ? 'library_identity' : 'library_manual_needed', false, saved.retryAfter, auditCtx);
   } catch (error) {
+    const code = error instanceof PdfFailure || error instanceof LibraryFailure ? error.code : 'library_server';
+    if (downloadGate) {
+      if (!(await pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi, entryType })) || code === 'audit_unavailable') {
+        return libraryError(request, new PdfFailure('audit_unavailable', 503), doi, '/api/acquire');
+      }
+    }
     const diagnostic = PDF_REQUEST_DIAGNOSTICS.get(request);
     if (diagnostic && !release && ['library_paused','library_retry_later','library_busy','library_limit'].includes(error.code)) { diagnostic.historical = true; error.diagnostic = await pdfLastDiagnostic(env,doi); }
     pdfAttachDiagnostic(error,diagnostic);
@@ -495,26 +565,40 @@ async function handleAcquire(request, env) {
   finally { clearTimeout(timer); if (release) await release(); }
 }
 async function handleFulltext(request, env) {
-  let doi = '';
+  let doi = '', auditCtx = null, policyB = false;
+  const entryType = (request.method || 'GET').toUpperCase() + ':/api/fulltext';
   try {
     const parsed = libraryQuery(request); doi = parsed.doi;
-    if ((parsed.link || parsed.linkToken !== null) && !pdfLinkEnabled(env)) pdfFail('pdf_link_disabled', 404); // before any passphrase or secret is read
-    if (request.method === 'GET') {
-      if (parsed.linkToken === null) return libraryForm(doi, '/api/fulltext');
-      await pdfLinkVerify(env, 'ft', doi, parsed.linkToken); // A valid link stands in for the passphrase, for this one DOI only.
-      libraryConfig(env);
-      const linked = await libraryGet(env.QL_KV, LIBRARY_PREFIX + doi), linkedPaper = libraryPaper(linked, doi);
-      if (!linkedPaper || linkedPaper.fulltextStatus !== 'available') libraryFail('library_not_found', 404);
-      return libraryPdfResponse(linkedPaper, await libraryStoredPdf(env.QL_KV, linked));
+    if (parsed.url.searchParams.has('link') || parsed.url.searchParams.has('t')) pdfFail('pdf_link_disabled', 404);
+    if (!['GET', 'POST'].includes(request.method)) libraryFail('library_method', 405);
+
+    if (pdfPassphraseRollbackMode(env)) {
+      if (request.method === 'GET') return libraryForm(doi, '/api/fulltext');
+      await libraryAuthorize(request, env, parsed.url); libraryConfig(env);
+      const record = await libraryGet(env.QL_KV, LIBRARY_PREFIX + doi), paper = libraryPaper(record, doi);
+      if (!paper || paper.fulltextStatus !== 'available') libraryFail('library_not_found', 404);
+      const bytes = await libraryStoredPdf(env.QL_KV, record);
+      return libraryPdfResponse(paper, bytes);
     }
-    if (request.method !== 'POST') libraryFail('library_method', 405);
-    await libraryAuthorize(request, env, parsed.url); libraryConfig(env);
+
+    policyB = true;
+    auditCtx = await pdfPolicyBGate(request, env, { doi, entryType, checkOrigin: request.method === 'POST' });
+    libraryConfig(env);
     const record = await libraryGet(env.QL_KV, LIBRARY_PREFIX + doi), paper = libraryPaper(record, doi);
     if (!paper || paper.fulltextStatus !== 'available') libraryFail('library_not_found', 404);
-    if (parsed.link) return await pdfLinkIssue(env, 'ft', doi, '/api/fulltext?doi=' + encodeURIComponent(doi)); // Read-only: issues a link, reads no PDF.
     const bytes = await libraryStoredPdf(env.QL_KV, record);
-    return libraryPdfResponse(paper, bytes);
-  } catch (error) { return libraryError(request, error, doi, '/api/fulltext'); }
+    const response = libraryPdfResponse(paper, bytes);
+    await pdfAuditFinalize(env, request, auditCtx, { doi, id: paper.id, resultCode: 'success' });
+    return response;
+  } catch (error) {
+    const code = error instanceof PdfFailure || error instanceof LibraryFailure ? error.code : 'library_server';
+    if (policyB) {
+      if (!(await pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi, entryType })) || code === 'audit_unavailable') {
+        return libraryError(request, new PdfFailure('audit_unavailable', 503), doi, '/api/fulltext');
+      }
+    }
+    return libraryError(request, error, doi, '/api/fulltext');
+  }
 }
 
 async function handleFulltextSource(request, env) {

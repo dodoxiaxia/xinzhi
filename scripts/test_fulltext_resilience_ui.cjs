@@ -370,45 +370,29 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       await page.waitForTimeout(80);
       assert.equal(libraryListGets, 4);
 
-      // Part 2b: 卡片内 dl 表单 (pdfSignedLink: true) 展开、输入、聚焦，后台刷新后保留且不串值
-      const cardR1 = page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_READY1) + '"]');
-      const cardR2 = page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_READY2) + '"]');
-      await cardR1.locator('a[data-ft-download]').click();
-      const inputR1 = cardR1.locator('form[data-ft-dl-form] input[name="passphrase"]');
-      await inputR1.fill(PASS_DL);
-      page1Papers = [...page1Papers, makePaper(DOI_ADDED_2, 'Added paper 2 for dl snapshot', 'pending')];
-      await page.evaluate(() => {
-        window.__testOffsetMs += 61000;
-        window.dispatchEvent(new Event('focus'));
-      });
-      await page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_ADDED_2) + '"]').waitFor();
-      assert.equal(libraryListGets, 6);
-      assert.equal(await cardR1.locator('form[data-ft-dl-form]').isVisible(), true, '后台刷新后卡片 dl 表单仍展开');
-      assert.equal(await inputR1.inputValue(), PASS_DL, '后台刷新后卡片 dl 口令保留');
-      assert.equal(await page.evaluate(id => {
-        const inp = document.querySelector('#articlesStream article[data-paper-id="' + id + '"] form[data-ft-dl-form] input[name="passphrase"]');
-        return document.activeElement === inp;
-      }, paperId(DOI_READY1)), true, '卡片 dl 输入框保持 document.activeElement');
-      assert.equal(await cardR2.locator('form[data-ft-dl-form]').isVisible(), false, '另一篇已可下载卡片不串值');
-      assert.equal(await cardR2.locator('form[data-ft-dl-form] input[name="passphrase"]').inputValue(), '');
-
-      // Part 2c: 阅读台 #drawerPdfForm 展开、输入、聚焦，后台刷新后保留
-      await cardR1.locator('[data-action="open-drawer"]').first().click();
-      await page.locator('#drawerPdfLink').waitFor();
-      await page.locator('#drawerPdfLink').click();
-      await page.locator('#drawerPdfForm').waitFor();
-      const drawerInput = page.locator('#drawerPdfForm input[name="passphrase"]');
+      // Part 2b: 阅读台 #drawerFulltext 内「获取全文」表单展开、输入、聚焦，后台刷新后保留
+      assert.equal(await page.locator('form[data-ft-dl-form], #drawerPdfForm').count(), 0, '已移除签名短链下载口令表单');
+      await cardB.locator('[data-action="open-drawer"]').first().click();
+      await page.locator('#drawerFulltext [data-ft-action="open-form"]').click();
+      const drawerFtForm = page.locator('#drawerFulltext form[data-ft-form]');
+      await drawerFtForm.waitFor();
+      const drawerInput = drawerFtForm.locator('input[name="passphrase"]');
       await drawerInput.fill(PASS_DRAWER);
+      await page.evaluate(() => {
+        const inp = document.querySelector('#drawerFulltext form[data-ft-form] input[name="passphrase"]');
+        inp.focus();
+        inp.setSelectionRange(2, 6);
+      });
       page1Papers = [...page1Papers, makePaper(DOI_ADDED_3, 'Added paper 3 for drawer snapshot', 'pending')];
       await page.evaluate(() => {
         window.__testOffsetMs += 61000;
         window.dispatchEvent(new Event('focus'));
       });
       await page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_ADDED_3) + '"]').waitFor();
-      assert.equal(libraryListGets, 8);
-      assert.equal(await page.locator('#drawerPdfForm').isVisible(), true, '后台刷新后阅读台 #drawerPdfForm 仍展开');
+      assert.equal(libraryListGets, 6);
+      assert.equal(await drawerFtForm.isVisible(), true, '后台刷新后阅读台获取全文表单仍展开');
       assert.equal(await drawerInput.inputValue(), PASS_DRAWER, '后台刷新后阅读台口令保留');
-      assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#drawerPdfForm input[name="passphrase"]')), true, '阅读台输入框保持聚焦');
+      assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#drawerFulltext form[data-ft-form] input[name="passphrase"]')), true, '阅读台输入框保持聚焦');
       await page.locator('#drawerCloseBtn').click();
 
       // Part 3c: 用户点「刷新补录 / 重试加载 ([data-action="refresh-doi-library"])」不受 60s TTL 限制
@@ -419,12 +403,12 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       });
       const retryBtn = page.locator('[data-action="refresh-doi-library"]');
       await retryBtn.waitFor();
-      assert.equal(libraryListGets, 9);
+      assert.equal(libraryListGets, 7);
       listMode = 'paged';
       // 刚失败更新了 refreshedAt（0ms 前），在 60s TTL 内直接点刷新按钮仍应强制请求
       await retryBtn.click();
       await page.locator('[data-action="refresh-doi-library"]').waitFor({ state: 'detached' });
-      assert.equal(libraryListGets, 11, '手动点击刷新补录按钮不受 60s TTL 限制');
+      assert.equal(libraryListGets, 9, '手动点击刷新补录按钮不受 60s TTL 限制');
 
       const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, href: location.href }));
       for (const secret of [PASS_CARD, PASS_DL, PASS_DRAWER]) {

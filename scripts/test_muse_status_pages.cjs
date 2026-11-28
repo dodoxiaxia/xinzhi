@@ -49,15 +49,19 @@ const html = async response => { assert(response.headers.get('content-type').sta
   require('vm').runInContext('museReviewInstant = false',ctx);
 
   const available = await html(ctx.museResponse(request,job({state:'available'}),paper));
-  assert(available.includes('action="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'), 'available task offers the protected download in place');
-  assert(available.includes('type="password"')); assert.equal(primaries(available),1);
+  assert(available.includes('href="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'), 'available task links to Access-protected /api/fulltext in place');
+  assert(!available.includes('type="password"')); assert.equal(primaries(available),1);
   assert(!available.includes('http-equiv="refresh"')); noLoop(available,'available');
+  const availableRollback = await html(ctx.museResponse(request,job({state:'available'}),paper,{PDF_PASSPHRASE_ROLLBACK:'true'}));
+  assert(availableRollback.includes('action="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'), 'rollback mode preserves passphrase form');
+  assert(availableRollback.includes('type="password"')); assert.equal(primaries(availableRollback),1);
 
   const abandoned = await html(ctx.museResponse(request,job({state:'abandoned'}),paper));
   assert(abandoned.includes('已确认不再获取') && !abandoned.includes('class="primary"'));
 
   const result = await html(ctx.libraryResult(request,{...paper,fulltextStatus:'available'}));
-  assert(result.includes('action="/api/fulltext?doi='));
+  assert(result.includes('href="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'));
+  assert(!result.includes('type="password"'));
   assert(!result.includes('请约 1 分钟后再试'), 'a stored PDF is not described as still syncing');
   console.log('Muse status pages: stop step, next action, in-place download and return link passed.');
 })().catch(error => { console.error(error); process.exit(1); });

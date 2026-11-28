@@ -138,7 +138,6 @@ const drawerNodes = {
   '#drawerInstitutionLink': makeNode(),
   '#drawerInstitutionLoginLink': makeNode(),
   '#drawerPdfLink': makeNode(),
-  '#drawerPdfForm': makeNode(),
   '#drawerCloseBtn': makeNode(),
   '#drawerFulltext': ftSection
 };
@@ -174,7 +173,7 @@ const readerCtx = vm.createContext({
   fulltextStatusHtml: () => '',
   studyBoxHtml: () => '',
   pdfDownloadUrl: () => '',
-  resetDlForm: () => {},
+  ftMaintainerMode: () => false,
   pushOverlay: () => {},
   aiApiCheck: () => {},
   trCheck: () => {},

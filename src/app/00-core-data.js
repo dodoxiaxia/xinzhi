@@ -365,7 +365,8 @@
   }
   function hasRequestLibraryPdf(doi, title) {
     const paper = requestLibraryMatch(doi, title);
-    return !!(paper && PDF_LIBRARY_IDS.has(String(paper.id)) && pdfDownloadUrl(paper));
+    if (!paper || !pdfDownloadUrl(paper)) return false;
+    return PDF_LIBRARY_IDS.size ? PDF_LIBRARY_IDS.has(String(paper.id)) : true;
   }
   function supplementalPaper(raw) {
     if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^doi-[a-f0-9]{16}$/.test(raw.id)) return null;
@@ -576,10 +577,16 @@
     const inDrawer = !!(form.closest && form.closest('#drawerFulltext'));
     const cardId = form.closest?.('[data-paper-id]')?.dataset.paperId;
     const paper = inDrawer ? state.activeDrawerPaper : cardId ? allPapersMap.get(cardId) : exactDoiPapers(doi)[0];
-    if (typeof hasRequestLibraryPdf === 'function' && hasRequestLibraryPdf(doi, paper?.title)) {
+    const rec = doi && typeof DOI_FULLTEXT !== 'undefined' ? DOI_FULLTEXT.get(doi) : null;
+    const libMatch = typeof requestLibraryMatch === 'function' ? requestLibraryMatch(doi, paper?.title) : null;
+    const inStaticOrAvailable = (typeof hasRequestLibraryPdf === 'function' && hasRequestLibraryPdf(doi, paper?.title))
+      || !!(rec && sameDoiTitle(paper?.title, rec.title) && rec.fulltextStatus === 'available')
+      || !!(libMatch && PDF_LIBRARY_IDS.has(String(libMatch.id)));
+    if (inStaticOrAvailable) {
       input.value = '';
-      if (error) error.textContent = '库里已有，可直接下载';
-      else showToast('库里已有，可直接下载');
+      const msg = ftMaintainerMode() ? '库里已有，可点「内部下载」' : '库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。';
+      if (error) error.textContent = msg;
+      else showToast(msg);
       return;
     }
     const mode = form.dataset.mode, route = mode === 'muse-retry' ? '/api/muse/retry' : mode === 'legacy-retry' ? '/api/acquire/retry' : '/api/acquire';
@@ -662,15 +669,13 @@
     const snaps = [];
     const drawerOpen = !!$('#readerDrawer.open');
     const drawerPaperId = state.activeDrawerPaper ? String(state.activeDrawerPaper.id) : '';
-    document.querySelectorAll('form[data-ft-form]:not([hidden]), form[data-ft-dl-form]:not([hidden])').forEach(form => {
+    document.querySelectorAll('form[data-ft-form]:not([hidden])').forEach(form => {
       const inDrawer = !!form.closest('#drawerFulltext');
       if (inDrawer && !drawerOpen) return;
-      const isDl = form.hasAttribute('data-ft-dl-form');
       const paperEl = form.closest('[data-paper-id]');
       const paperId = inDrawer ? drawerPaperId : (paperEl ? String(paperEl.dataset.paperId || '') : '');
-      const doi = isDl ? '' : exactDoi(form.dataset.doi);
-      if (!isDl && !doi) return;
-      if (isDl && form.id !== 'drawerPdfForm' && !paperId) return;
+      const doi = exactDoi(form.dataset.doi);
+      if (!doi) return;
       const input = form.querySelector('input[name="passphrase"]');
       const btn = form.querySelector('button[type="submit"]');
       const err = form.querySelector('.ft-error');
@@ -679,9 +684,7 @@
       const btnFocused = !!(btn && document.activeElement === btn);
       const recheckFocused = !!(recheck && document.activeElement === recheck);
       snaps.push({
-        isDl,
         inDrawer,
-        isDrawerPdfForm: form.id === 'drawerPdfForm',
         paperId,
         doi,
         value: input ? input.value : '',
@@ -706,23 +709,6 @@
     return snaps;
   }
   function findFtSnapshotTarget(snap) {
-    if (snap.isDrawerPdfForm) {
-      const drawer = $('#readerDrawer.open');
-      const form = $('#drawerPdfForm');
-      const link = $('#drawerPdfLink');
-      if (!drawer || !form || !link || link.hidden) return null;
-      if (snap.paperId && String(state.activeDrawerPaper?.id || '') !== snap.paperId) return null;
-      return form;
-    }
-    if (snap.isDl) {
-      if (!snap.paperId) return null;
-      const cards = [...document.querySelectorAll('#articlesStream [data-paper-id]')].filter(el => String(el.dataset.paperId || '') === snap.paperId);
-      for (const card of cards) {
-        const form = card.querySelector('form[data-ft-dl-form]');
-        if (form) return form;
-      }
-      return null;
-    }
     if (snap.inDrawer) {
       if (!$('#readerDrawer.open')) return null;
       if (snap.paperId && String(state.activeDrawerPaper?.id || '') !== snap.paperId) return null;
@@ -757,7 +743,7 @@
       if (snap.uncertain) form.dataset.ftUncertain = snap.uncertain; else delete form.dataset.ftUncertain;
       form.classList.toggle('is-busy', snap.isBusyClass);
       if (snap.ariaBusy) form.setAttribute('aria-busy', snap.ariaBusy); else form.removeAttribute('aria-busy');
-      if (!snap.isDl) setFtRecheckButton(form, snap.doi, snap.hasRecheck, snap.recheckDisabled);
+      setFtRecheckButton(form, snap.doi, snap.hasRecheck, snap.recheckDisabled);
       if (snap.inputFocused && input && !input.disabled) {
         try {
           input.focus({ preventScroll: true });
@@ -783,7 +769,7 @@
     const staticPaper = typeof requestLibraryMatch === 'function'
       ? requestLibraryMatch(clean, supplemental?.title || previous.title) : null;
     const available = supplemental?.fulltextStatus === 'available';
-    const already = staticPaper && PDF_LIBRARY_IDS.has(String(staticPaper.id)) && pdfDownloadUrl(staticPaper);
+    const already = staticPaper && PDF_LIBRARY_IDS.has(String(staticPaper.id));
     const libraryState = already && (previous.libraryState === 'already_in_library' || !available) ? 'already_in_library'
       : staticPaper && available ? 'ingested'
       : available && typeof requestLibraryPapers === 'function' &&

@@ -1,18 +1,50 @@
 // Synthetic offline fixtures only. Never calls real GitHub, metadata/OA APIs or a model.
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert');
-const {webcrypto,createHash}=require('crypto');
+const {webcrypto,createHash,generateKeyPairSync,createSign}=require('crypto');
+const {DatabaseSync}=require('node:sqlite');
 const source=fs.readFileSync(path.join(__dirname,'../edge/_worker.js'),'utf8');
+const auditDdl=fs.readFileSync(path.join(__dirname,'../d1/pdf_download_audit.sql'),'utf8');
+const accessKeys=generateKeyPairSync('rsa',{modulusLength:2048});
+const accessJwk={...accessKeys.publicKey.export({format:'jwk'}),kid:'harness-access-key',alg:'RS256',use:'sig'};
+const b64u=v=>Buffer.from(typeof v==='string'?v:JSON.stringify(v)).toString('base64url');
+function signHarnessJwt(claims){
+ const unsigned=b64u({alg:'RS256',kid:accessJwk.kid})+'.'+b64u(claims);
+ const sig=createSign('RSA-SHA256').update(unsigned).sign(accessKeys.privateKey);
+ return unsigned+'.'+sig.toString('base64url');
+}
+function createAuditDb(opts={}){
+ const db=new DatabaseSync(':memory:');
+ db.exec(auditDdl);
+ const state={queries:0,throwQuery:!!opts.throwQuery,failResult:!!opts.failResult};
+ const makeStmt=(sql,params=[])=>({
+  _sql:sql,_params:params,
+  bind(...bound){return makeStmt(sql,bound);},
+  async run(){
+   state.queries++;
+   if(state.throwQuery)throw new Error('synthetic audit D1 write failure');
+   if(state.failResult)return {success:false,meta:{changes:0}};
+   const info=db.prepare(sql).run(...params);
+   return {success:true,results:[],meta:{changes:Number(info.changes||0)}};
+  }
+ });
+ return {
+  db,state,
+  d1:{prepare(sql){return makeStmt(sql,[]);}},
+  rows(){return db.prepare('SELECT id,ts_utc_ms,email_hash,paper_key,result_code,entry_type,ua_hash FROM pdf_download_audit ORDER BY id').all();}
+ };
+}
 const doi='10.1000/exact',title='Exact cardiovascular trial',commit='a'.repeat(40),file='期刊/试验.pdf';
 const pdf=Buffer.from('%PDF-1.7\nSynthetic DOI fixture\n%%EOF\n');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const blob=bytes=>createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
-const baseEnv={PDF_DOWNLOAD_ENABLED:'true',PDF_DOWNLOAD_PASSPHRASE:'synthetic-passphrase',GITHUB_LIBRARY_TOKEN:'synthetic-private-token',PDF_GITHUB_COMMIT:commit,FULLTEXT_ASYNC_ENABLED:'false'};
+const baseEnv={PDF_DOWNLOAD_ENABLED:'true',PDF_DOWNLOAD_PASSPHRASE:'synthetic-passphrase',GITHUB_LIBRARY_TOKEN:'synthetic-private-token',PDF_GITHUB_COMMIT:commit,FULLTEXT_ASYNC_ENABLED:'false',ACCESS_TEAM_DOMAIN:'fixture-team.cloudflareaccess.com',ACCESS_AUD:'synthetic-access-aud',ACCESS_ALLOWED_EMAILS:'reader@example.com',AUDIT_HASH_SALT:'synthetic-audit-salt'};
 const key='library:paper:'+doi;
 function csv(rows,category=false){const cell=s=>/[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;return [['题名','DOI','期刊','实际出版日期','日期来源','当前路径','SHA256',...(category?['文件类别']:[])],...rows].map(r=>r.map(cell).join(',')).join('\r\n')+'\r\n';}
 const row=[title,doi,'Heart','2026-10-07','publisher',file,hash(pdf)];
 function crossref(changes={}){return {message:{DOI:doi,title:[title],'container-title':['Heart'],author:[{given:'Jane',family:'Doe'}],'published-online':{'date-parts':[[2026,10,7]]},...changes}};}
 function harness(options={}){
- const values=new Map(),writes=[],calls=[],reads=[],lists=[];let recordReads=0;const fixturePdf=options.pdfBytes||pdf;
+ const values=new Map(),writes=[],calls=[],accessCalls=[],reads=[],lists=[];let recordReads=0;const fixturePdf=options.pdfBytes||pdf;
+ const auditWrap=options.noAuditDb?null:createAuditDb(options.auditOpts);
  const kv={
   get:async(k,type)=>{reads.push({key:k,type});if(k===key&&options.onRecordRead){const result=await options.onRecordRead(++recordReads,values);if(result!==undefined)return result;}
    if(options.getError)throw Error('synthetic private storage failure');
@@ -24,7 +56,9 @@ function harness(options={}){
   delete:async k=>{if(options.beforeDelete)options.beforeDelete(k,values);values.delete(k);},
   list:async opts=>{lists.push(opts);if(options.listError)throw Error('synthetic list failure');const keys=[...values.keys()].filter(k=>k.startsWith(opts.prefix)).sort();const offset=Number(opts.cursor||0),slice=keys.slice(offset,offset+opts.limit);return {keys:slice.map(name=>({name})),list_complete:offset+slice.length>=keys.length,...(offset+slice.length<keys.length?{cursor:String(offset+slice.length)}:{})};}
  };
- const fetch=async(url,init)=>{const u=new URL(url);calls.push({url:u,init});
+ const fetch=async(url,init)=>{const u=new URL(url);
+  if(u.hostname==='fixture-team.cloudflareaccess.com'&&u.pathname==='/cdn-cgi/access/certs'){accessCalls.push({url:u,init});assert.equal(init.redirect,'manual');return options.accessJwksResponse?options.accessJwksResponse(u,init):Response.json({keys:options.accessJwks||[accessJwk]});}
+  calls.push({url:u,init});
   if(u.hostname==='github.com'){assert.equal(init.redirect,'manual');if(init.method==='GET'){assert.equal(u.pathname,'/dodoxiaxia/AI-.git/info/lfs/objects/'+hash(fixturePdf));assert.equal(init.headers.authorization,'RemoteAuth synthetic-download-token');return options.githubObject?options.githubObject(u,init):new Response(null,{status:302,headers:{location:'https://github-cloud.s3.amazonaws.com/alambic/media/'+hash(fixturePdf)}});}assert.equal(init.method,'POST');assert.equal(u.pathname,'/dodoxiaxia/AI-.git/info/lfs/objects/batch');assert.equal(init.headers.authorization,'Basic '+btoa('x-access-token:'+baseEnv.GITHUB_LIBRARY_TOKEN));assert.equal(JSON.parse(init.body).operation,'download');return options.lfsBatch?options.lfsBatch(u,init):Response.json({objects:[{oid:hash(fixturePdf),size:fixturePdf.length,actions:{download:{href:options.lfsUrl||'https://github-cloud.s3.amazonaws.com/alambic/media/'+hash(fixturePdf)}}}]});}
   if(u.hostname==='github-cloud.githubusercontent.com'||u.hostname.startsWith('github-cloud.s3.')||u.hostname==='s3.us-west-2.amazonaws.com'){assert.equal(init.method,'GET');assert.equal(init.redirect,'manual');assert(!init.headers.authorization);return options.lfsObject?options.lfsObject(u,init):new Response(fixturePdf);}
   assert.equal(init.method,'GET');assert(!u.href.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));assert(!JSON.stringify(init.headers).includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));assert(!init.body);
@@ -49,9 +83,11 @@ function harness(options={}){
  const context=vm.createContext({URL,URLSearchParams,Response,Request,TextEncoder,TextDecoder,Uint8Array,AbortController,setTimeout:timers,clearTimeout,crypto:webcrypto,fetch,console,Date:ClockDate,atob,btoa});
  const policy=options.policy||{};
  vm.runInContext(source.replace('const PDF_LIBRARY = {};','const PDF_LIBRARY = '+JSON.stringify(options.registry||{})+';').replace('const DOI_ADJUDICATIONS = {};','const DOI_ADJUDICATIONS = '+JSON.stringify(policy)+';').replace('const FULLTEXT_OIDC_BUILD_KEYS = {};','const FULLTEXT_OIDC_BUILD_KEYS = '+JSON.stringify(options.buildKeys||{})+';').replace('const SCOPE_UNCERTAIN_LIST = /* scope-uncertain-list */ null;','const SCOPE_UNCERTAIN_LIST = '+JSON.stringify(options.scopeUncertain===undefined?null:options.scopeUncertain)+';').replace('export default {','globalThis.worker = {')+'\nglobalThis.SCOPE_FORCE_KEEP_DOIS = SCOPE_FORCE_KEEP_DOIS;',context);
- const env={...baseEnv,QL_KV:kv};
- const request=(route='/api/acquire',config={})=>{const query=config.query===undefined?'doi='+encodeURIComponent(config.doi||doi):config.query;const headers={'content-type':'application/x-www-form-urlencoded',...(config.headers||{})};const method=config.method||'POST';return context.worker.fetch(new Request('https://site.test'+route+(query?'?'+query:''),{method,headers,...(method==='POST'?{body:config.body===undefined?new URLSearchParams({passphrase:config.passphrase===undefined?baseEnv.PDF_DOWNLOAD_PASSPHRASE:config.passphrase}).toString():config.body}:{})}),{...env,...(config.env||{})});};
- return {context,values,writes,calls,reads,lists,env,request,kv};
+ const env={...baseEnv,QL_KV:kv,...(auditWrap?{PDF_AUDIT_DB:auditWrap.d1}:{})};
+ const accessToken=(claims={})=>{const nowSec=Math.floor((options.clock?options.clock.now:Date.now())/1000);return signHarnessJwt({iss:'https://fixture-team.cloudflareaccess.com',aud:'synthetic-access-aud',email:'reader@example.com',iat:nowSec-10,nbf:nowSec-10,exp:nowSec+300,...claims});};
+ const accessHeaders=(extra={},claims={})=>({'cf-access-jwt-assertion':accessToken(claims),...extra});
+ const request=(route='/api/acquire',config={})=>{const query=config.query===undefined?'doi='+encodeURIComponent(config.doi||doi):config.query;const headers={'content-type':'application/x-www-form-urlencoded',...(config.headers||{})};if(config.accessJwt!==null&&!Object.prototype.hasOwnProperty.call(headers,'cf-access-jwt-assertion'))headers['cf-access-jwt-assertion']=config.accessJwt||accessToken();const method=config.method||'POST';return context.worker.fetch(new Request('https://site.test'+route+(query?'?'+query:''),{method,headers,...(method==='POST'?{body:config.body===undefined?new URLSearchParams({passphrase:config.passphrase===undefined?baseEnv.PDF_DOWNLOAD_PASSPHRASE:config.passphrase}).toString():config.body}:{})}),{...env,...(config.env||{})});};
+ return {context,values,writes,calls,accessCalls,reads,lists,env,request,kv,auditWrap,accessToken,accessHeaders};
 }
 async function error(response,status,code){assert.equal(response.status,status);const text=await response.text();assert(!text.includes(baseEnv.GITHUB_LIBRARY_TOKEN));assert(!text.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));assert(!text.includes(file));const body=JSON.parse(text);assert.equal(body.ok,false);assert.equal(body.error,code);assert.equal(response.headers.get('cache-control'),'no-store');}
 function record(fulltextStatus='available',changes={}){const paper={id:'doi-'+hash(doi).slice(0,16),doi,title,journal:'Heart',authors:['Jane Doe'],date:'2026-10-07',datePrecision:'day',dateBasis:'Crossref published-online',ingestedAt:'2026-10-07T04:00:00Z',metadataStatus:'external_bibliography_checked',fulltextStatus,...changes};return {version:1,paper,...(fulltextStatus==='available'?{pdf:{key:'library:pdf:'+hash(pdf),sha256:hash(pdf),size:pdf.length,source:'oa'}}:{})};}
@@ -63,10 +99,16 @@ function passiveHtml(html){
  assert(!html.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));
  assert(!html.includes(baseEnv.GITHUB_LIBRARY_TOKEN));
 }
-module.exports={harness,doi,title,pdf,hash,record,seed,error};
+module.exports={harness,doi,title,pdf,hash,record,seed,error,accessJwk,signHarnessJwt,createAuditDb};
 if(require.main===module)(async()=>{
  let h=harness();
- for(const route of ['/api/acquire','/api/fulltext']){const res=await h.request(route,{method:'GET',env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined}});assert.equal(res.status,200);assert.equal(res.headers.get('referrer-policy'),'same-origin');const html=await res.text();assert(html.includes('method="post"'));assert(html.includes('autocomplete="current-password"'));assert(!html.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));}
+ const acquireForm=await h.request('/api/acquire',{method:'GET',env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined}});
+ assert.equal(acquireForm.status,200);assert.equal(acquireForm.headers.get('referrer-policy'),'same-origin');
+ const acquireHtml=await acquireForm.text();assert(acquireHtml.includes('method="post"'));assert(acquireHtml.includes('autocomplete="current-password"'));assert(!acquireHtml.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));
+ // Under Policy B, GET /api/fulltext never renders a password form: unauthenticated returns 403 login_required; rollback only when Access is unconfigured and PDF_PASSPHRASE_ROLLBACK=true.
+ await error(await h.request('/api/fulltext',{method:'GET',accessJwt:null,env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined}}),403,'login_required');
+ const rollbackForm=await h.request('/api/fulltext',{method:'GET',accessJwt:null,env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined,ACCESS_TEAM_DOMAIN:undefined,ACCESS_AUD:undefined,ACCESS_ALLOWED_EMAILS:undefined,PDF_PASSPHRASE_ROLLBACK:'true'}});
+ assert.equal(rollbackForm.status,200);assert((await rollbackForm.text()).includes('method="post"'));
  assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
  const missing=await h.request('/api/library',{method:'GET'});assert.deepEqual(await missing.json(),{ok:true,found:false,paused:false});assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
  for(const phrase of ['','wrong',baseEnv.PDF_DOWNLOAD_PASSPHRASE+'x']){h=harness();await error(await h.request('/api/acquire',{passphrase:phrase}),403,'pdf_passphrase_invalid');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);assert.equal(h.reads.length,0);}
@@ -90,7 +132,9 @@ if(require.main===module)(async()=>{
  {const g=harness();seed(g,record('manual_needed',{metadataStatus:'registration_title_only',titleSource:'registration'}));const p=(await (await g.request('/api/library',{method:'GET'})).json()).paper;assert.equal(p.metadataStatus,'registration_title_only');assert(!Object.hasOwn(p,'titleSource'));
   for(const status of [undefined,'made_up_status']){const legacy=record('manual_needed');if(status)legacy.paper.metadataStatus=status;else delete legacy.paper.metadataStatus;seed(g,legacy);assert.equal((await (await g.request('/api/library',{method:'GET'})).json()).paper.metadataStatus,'external_bibliography_checked');}}
  const download=await h.request('/api/fulltext');assert.equal(download.status,200);assert.equal(download.headers.get('content-type'),'application/pdf');assert(download.headers.get('content-disposition').startsWith('attachment;'));assert.deepEqual(Buffer.from(await download.arrayBuffer()),pdf);assert.equal(h.calls.length,before);
- await error(await h.request('/api/fulltext',{passphrase:'wrong'}),403,'pdf_passphrase_invalid');
+ const getDownload=await h.request('/api/fulltext',{method:'GET'});assert.equal(getDownload.status,200);assert.deepEqual(Buffer.from(await getDownload.arrayBuffer()),pdf);
+ await error(await h.request('/api/fulltext',{accessJwt:null}),403,'login_required');
+ await error(await h.request('/api/fulltext',{accessJwt:h.accessToken({email:'outsider@example.com'})}),403,'access_denied');
  h.values.set(stored.pdf.key,Buffer.from('%PDF-1.7\nChanged bytes\n%%EOF\n'));await error(await h.request('/api/fulltext'),502,'library_integrity');
  h.values.delete(stored.pdf.key);await error(await h.request('/api/fulltext'),503,'library_sync_pending');await error(await h.request('/api/acquire'),503,'library_sync_pending');assert.equal(h.calls.length,before);
 

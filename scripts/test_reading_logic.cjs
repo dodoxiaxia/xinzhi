@@ -35,12 +35,18 @@ assert.strictEqual(errors.aiErrorMessage({error:'budget_settlement_unknown'},'st
 assert.strictEqual(errors.aiErrorMessage({error:'model_failed',detail:'budget_settlement_unknown'},'brief'),'预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。');
 console.log('12 API error message regression assertions passed');
 
-const downloads=vm.createContext({PDF_LIBRARY_IDS:new Set(['known-id']),encodeURIComponent});
+const downloads=vm.createContext({PDF_LIBRARY_IDS:new Set(['known-id']),LIBRARY:{papers:[]},ftMaintainerMode:()=>false,encodeURIComponent});
 vm.runInContext(fn('pdfDownloadUrl'),downloads);
+assert.equal(downloads.pdfDownloadUrl({id:'known-id',doi:'10.1234/known'}),'');
+downloads.ftMaintainerMode=()=>true;
 assert.equal(downloads.pdfDownloadUrl({id:'known-id',doi:'10.1234/known'}),'/api/pdf?id=known-id');
 assert.equal(downloads.pdfDownloadUrl({id:'radar-id',doi:'10.1234/known'}),'');
 assert.equal(downloads.pdfDownloadUrl({id:'known-id',doi:'',title:'Exact title'}),'/api/pdf?id=known-id');
 assert.equal(downloads.pdfDownloadUrl(null),'');
+const emptyListDownloads=vm.createContext({PDF_LIBRARY_IDS:new Set(),LIBRARY:{papers:[{id:'known-id',doi:'10.1234/known'}]},ftMaintainerMode:()=>true,encodeURIComponent});
+vm.runInContext(fn('pdfDownloadUrl'),emptyListDownloads);
+assert.equal(emptyListDownloads.pdfDownloadUrl(emptyListDownloads.LIBRARY.papers[0]),'/api/pdf?id=known-id');
+assert.equal(emptyListDownloads.pdfDownloadUrl({id:'radar-id',doi:'10.1234/known'}),'');
 const idsLine=fs.readFileSync(require('path').join(__dirname,'../src/app/00-core-data.js'),'utf8').split('\n').filter((line,i,all)=>line.includes('const PDF_LIBRARY_IDS = ')).join('\n');
 assert(idsLine.startsWith('  const PDF_LIBRARY_IDS = new Set('));
 const idsFor=LIBRARY=>{const context=vm.createContext({LIBRARY});vm.runInContext(idsLine.replace('const PDF_LIBRARY_IDS','var PDF_LIBRARY_IDS'),context);return [...context.PDF_LIBRARY_IDS].sort();};

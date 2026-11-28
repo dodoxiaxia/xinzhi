@@ -186,7 +186,7 @@ async function run(name, options) {
     assert.equal(h.reads.filter(r => r.key === SWITCH).length, 2); }
 
   // 7. R2 is never read, listed or deleted by the site in this phase (the mock throws if it is) and downloads still come from KV.
-  { const {h} = await run('acquire', {on:true}); const download = await h.context.worker.fetch(new Request('https://site.test/api/fulltext?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({passphrase:h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()}), h.env);
+  { const {h} = await run('acquire', {on:true}); const download = await h.context.worker.fetch(new Request('https://site.test/api/fulltext?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded', ...h.accessHeaders()}, body:''}), h.env);
     assert.equal(download.status, 200); assert.deepEqual(Buffer.from(await download.arrayBuffer()), libPdf); }
   const source = fs.readFileSync(path.join(__dirname, '../edge/src/07b-pdf-archive.js'), 'utf8');
   assert(!/PDF_ARCHIVE\.(get|list|delete|createMultipartUpload)\b/.test(source), 'no read, list or delete call on the binding');

@@ -186,7 +186,7 @@ function museExpired(job) {
 function museRecoverable(job) {
   return job && (job.state === 'failed' || museExpired(job));
 }
-function museResponse(request, job, paper) {
+function museResponse(request, job, paper, env = null) {
   const publicJob = musePublicJob(job), statusUrl = '/api/muse/request?doi=' + encodeURIComponent(job.doi);
   const archive = {...libraryArchiveStatus(),executionClaimed:job.state !== 'queued',sides:{github:'pending',drive:job.driveFileId ? 'reported' : 'pending',mac:'pending'}};
   if (!(request.headers.get('accept') || '').includes('text/html')) return json({ok:true,status:publicJob.state,job:publicJob,...(paper ? {paper:libraryObservedPaper(paper,null,publicJob)} : {}),archive,statusUrl,
@@ -198,7 +198,8 @@ function museResponse(request, job, paper) {
     const done = i < view.step || (i === view.step && job.state === 'available');
     return '<li' + (done ? ' class="done"' : '') + (!view.stopped && i === view.step ? ' aria-current="step"' : '') + '>' + pdfEscape(label) + '</li>';
   }).join('');
-  const action = view.action === 'download' ? libraryDownloadForm(job.doi)
+  const action = view.action === 'download'
+    ? (pdfPassphraseRollbackMode(env) ? libraryDownloadForm(job.doi) : '<p><a class="primary" href="/api/fulltext?doi=' + pdfEscape(encodeURIComponent(job.doi)) + '">下载 PDF</a></p>')
     : view.action === 'refresh' ? '<p><a class="primary" href="' + pdfEscape(refreshUrl) + '">刷新状态</a></p>'
     : view.action === 'retry' ? '<p><a class="primary" href="/api/muse/retry?doi=' + pdfEscape(encodeURIComponent(job.doi)) + '">重新获取全文</a></p>'
     : view.action === 'upload' ? '<p><a class="primary" href="/api/muse/reader-upload?doi=' + pdfEscape(encodeURIComponent(job.doi)) + '">直接上传 PDF</a></p>' : '';
@@ -245,9 +246,12 @@ async function handleMuseRetry(request, env, ctx) {
     if (request.method === 'POST') await libraryAuthorize(request,env,parsed.url);
     const existing = museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + doi),doi);
     const record = await libraryGet(env.QL_KV,LIBRARY_PREFIX + doi), paper = libraryPaper(record,doi);
-    if (paper?.fulltextStatus === 'available') return request.method === 'POST' ? libraryAcquireResult(request,env,paper,parsed.download,'',true) : libraryResult(request,paper,'',true);
+    if (paper?.fulltextStatus === 'available') {
+      if (request.method === 'POST') return libraryAcquireResult(request,env,paper,parsed.download,'',true);
+      return libraryResult(request,paper,'',true,0,env);
+    }
     if (!existing || !paper) libraryFail('library_not_found',404);
-    if (!museRecoverable(existing)) return museResponse(request,existing,paper);
+    if (!museRecoverable(existing)) return museResponse(request,existing,paper,env);
     if (request.method === 'GET') return pdfHtml('<p>原任务已停止。确认没有仍在进行的下载后，把任务放回下载队列；请优先复用已下载 PDF，不会自动发起新的下载。</p><form method="post"><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit">确认重新入队</button></form>' + pdfOfficialLink(doi),200,'放回下载队列',doi);
     if (paper.fulltextStatus === 'review') libraryFail('library_identity',409);
     const attempt = await libraryGet(env.QL_KV,'library:attempt:' + doi);
@@ -256,12 +260,12 @@ async function handleMuseRetry(request, env, ctx) {
     release = await librarySoftGate(env.QL_KV,request,doi,true);
     const current = museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + doi),doi);
     if (!current) libraryFail('library_not_found',404);
-    if (!museRecoverable(current)) return museResponse(request,current,paper);
+    if (!museRecoverable(current)) return museResponse(request,current,paper,env);
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(),25000);
     let open = null; const oaRejected = [];
     try { const context = {signal:controller.signal}; open = await museOpenAccess(await libraryMetadata(doi,context),context,oaRejected); }
     catch { open = null; } finally { clearTimeout(timer); }
-    if (open) return museResponse(request,await museIntake(env,doi,open,'open_access',current),paper);
+    if (open) return museResponse(request,await museIntake(env,doi,open,'open_access',current),paper,env);
     const now = Date.now(), id = crypto.randomUUID();
     const job = {version:1,id,doi,state:'queued',createdAt:now,updatedAt:now,queueKey:MUSE_QUEUE_PREFIX + String(now).padStart(13,'0') + ':' + id,...(oaRejected.length ? {oaRejected} : {})};
     // An orphan pointer is discarded by claim; it never resurrects the old lease.
@@ -269,7 +273,7 @@ async function handleMuseRetry(request, env, ctx) {
     await musePut(env,job);
     await museDelete(env,current.queueKey);
     downloadNotify(env,ctx,doi,id); // optional webhook notice for the new task; never blocks or fails the response
-    return museResponse(request,job,paper);
+    return museResponse(request,job,paper,env);
   } catch (error) { return libraryError(request,error,doi,'/api/muse/retry'); }
   finally { if (release) await release(); }
 }

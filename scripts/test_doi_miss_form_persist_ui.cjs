@@ -46,7 +46,7 @@ const TEST_PASS = 'fake-doi-miss-pass';
     }
 
     if (u.pathname === '/api/ai' && u.searchParams.get('task') === 'status') {
-      return route.fulfill({ json: { ok: true, canGenerate: false, pdfSignedLink: false } });
+      return route.fulfill({ json: { ok: true, canGenerate: false } });
     }
     if (u.pathname === '/api/library') {
       if (u.searchParams.has('doi')) {

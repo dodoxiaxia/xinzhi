@@ -23,7 +23,7 @@ const nodes = {
   }),
   drawerHuddleToggleBtn: el(), drawerCopyShareBtn: el(), drawerExternalLink: el(),
   drawerInstitutionLink: el(), drawerInstitutionLoginLink: el(),
-  drawerPdfLink: el({ parentElement: null }), drawerPdfForm: el({ parentElement: null }),
+  drawerPdfLink: el({ parentElement: null }),
   drawerCloseBtn: el(),
   drawerFulltext: el({
     remove() {},
@@ -68,7 +68,7 @@ const c = vm.createContext({
   trKeyOf: p => p.id,
   fulltextStatusHtml: () => '',
   pdfDownloadUrl: () => '',
-  resetDlForm: () => {},
+  ftMaintainerMode: () => false,
   pushOverlay: () => {},
   hydratePreGenerated: () => {},
   refreshReadingContent: () => assert.fail('drawer fixture must not enter reading mode'),

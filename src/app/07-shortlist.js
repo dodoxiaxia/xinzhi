@@ -480,8 +480,7 @@
       const srcLabel = rec.sourceMode && modeNames[rec.sourceMode] ? modeNames[rec.sourceMode] : '';
       const checkedText = rec.lastCheckedAt ? ('最近核对 ' + rec.lastCheckedAt.slice(0, 16).replace('T', ' ')) : '';
       const dlHtml = v.dlUrl
-        ? `<a href="${esc(v.dlUrl)}" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download="1">下载 PDF</a>`
-          + `<form class="ft-form ft-dl-form" data-ft-dl-form data-doi="${esc(rec.doi)}" hidden><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="btn-sm btn-primary">下载</button><span class="ft-error" role="alert"></span></form>`
+        ? `<a href="${esc(v.dlUrl)}" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download="1" title="需实名登录后下载；仅内部成员可用">内部下载</a>`
         : '';
       const detailHtml = v.livePaper
         ? `<button type="button" class="btn-sm" data-action="open-request-paper" data-doi="${esc(rec.doi)}">阅读详情</button>`
@@ -497,7 +496,7 @@
           ${srcLabel ? `<span>· 来自${esc(srcLabel)}</span>` : ''}
           ${timeText ? `<span>· 申请于 ${esc(timeText)}</span>` : ''}
           ${checkedText ? `<span>· ${esc(checkedText)}</span>` : ''}
-          ${v.dlUrl ? '<span>· 全文可下载</span>' : ''}
+          ${v.dlUrl ? '<span>· 内部可下载</span>' : ''}
         </div>
         ${v.staticPaper ? `<p class="req-item-note req-classification">期刊档：${esc(v.staticPaper.clinicalTier || '未分类')} · 出版方：${esc(v.staticPaper.publisher || '未分类')} · 研究设计：${esc(v.staticPaper.studyDesign || '未分类')} · 主题标签：${esc(v.staticPaper.tags?.join('、') || '未分类')}</p>` : ''}
         ${v.otherDois.length ? `<p class="req-item-note req-possible-duplicate">题名相同但 DOI 不同，仅供人工核对：${esc(v.otherDois.join('、'))}</p>` : ''}

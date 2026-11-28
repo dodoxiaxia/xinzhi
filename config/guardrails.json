@@ -50,18 +50,6 @@
     },
     {
       "check": "secrets",
-      "path": "edge/_worker.js",
-      "reason": "Base64 编码字母表常量，不是随机凭据。",
-      "line_regex": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    },
-    {
-      "check": "secrets",
-      "path": "edge/src/00-header-pdf.js",
-      "reason": "Base64 编码字母表常量，不是随机凭据。",
-      "line_regex": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    },
-    {
-      "check": "secrets",
       "path": "scripts/test_d1_kv_reconcile.py",
       "reason": "测试用哨兵字符串，用于断言敏感值不会输出。",
       "line_regex": "present_secret ="
@@ -71,12 +59,6 @@
       "path": "scripts/test_doi_library_worker.cjs",
       "reason": "测试中的动态认证表达式，值由合成环境提供。",
       "line_regex": "baseEnv.GITHUB_LIBRARY_TOKEN"
-    },
-    {
-      "check": "secrets",
-      "path": "scripts/test_pdf_worker.cjs",
-      "reason": "Base64 编码字母表常量，不是随机凭据。",
-      "line_regex": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     },
     {
       "check": "secrets",

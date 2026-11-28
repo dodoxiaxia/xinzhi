@@ -2662,7 +2662,7 @@
         },
         {
           "id": "download-pdf",
-          "label": "下载 PDF",
+          "label": "内部下载",
           "selector": "a[data-ft-download]",
           "kind": "link",
           "visible": "conditional",
@@ -2671,10 +2671,10 @@
             "tablet",
             "desktop"
           ],
-          "condition": "完成所列操作后显示",
+          "condition": "仅维护者模式（?maintainer=1）下显示；匿名公开页隐藏，点击直连 /api/pdf 或 /api/fulltext（由 Access 鉴权）",
           "setup": [
             {
-              "goto": "/?mode=library&lane=all&ft=ready"
+              "goto": "/?mode=library&lane=all&maintainer=1"
             }
           ],
           "stable": true,
@@ -5054,33 +5054,6 @@
         "notes": ""
       },
       {
-        "id": "download-form",
-        "label": "全文口令",
-        "selector": "#drawerPdfForm",
-        "kind": "panel",
-        "visible": "conditional",
-        "viewports": [
-          "mobile",
-          "tablet",
-          "desktop"
-        ],
-        "condition": "需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果",
-        "setup": [
-          {
-            "goto": "/?mode=library&lane=all"
-          },
-          {
-            "click": "#articlesStream [data-action=\"open-drawer\"]"
-          },
-          {
-            "wait": "#readerDrawer[aria-hidden=\"false\"]"
-          }
-        ],
-        "stable": true,
-        "notes": "综述与提纲在原容器内展开；当前源码没有独立对话框",
-        "skip": "需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果"
-      },
-      {
         "id": "translation-zh",
         "label": "中文摘要",
         "selector": "[data-abs-tab=\"zh\"]",
@@ -6071,12 +6044,12 @@
       },
       {
         "id": "download-ready",
-        "label": "全文可下载",
+        "label": "内部可下载",
         "selector": ".ft-badge-ready",
-        "trigger": "按全文可下载筛选；徽标可能处于隐藏容器中，仅检查挂载状态",
+        "trigger": "仅维护者模式（?maintainer=1）下显示；匿名公开页不渲染可下载徽标",
         "setup": [
           {
-            "goto": "/?mode=library&lane=all&ft=ready"
+            "goto": "/?mode=library&lane=all&maintainer=1"
           }
         ],
         "expect": "attached"
@@ -6495,9 +6468,9 @@
         "id": "doi-existing-stale-submit",
         "label": "获取全文的旧表单：库里已有，不重复提交",
         "selector": "#articlesStream form[data-ft-form] .ft-error",
-        "trigger": "文献已可下载时尝试提交旧表单",
+        "trigger": "库里已有记录时尝试提交旧表单",
         "viewports": ["mobile", "tablet", "desktop"],
-        "expect": "text:库里已有，可直接下载",
+        "expect": "text:库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。",
         "stable": true,
         "skip": "需模拟旧表单，由 scripts/test_request_loop_ui.py 覆盖"
       }

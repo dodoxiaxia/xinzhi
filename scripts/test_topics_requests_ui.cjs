@@ -197,7 +197,7 @@ async function main() {
     }
 
     if (u.pathname === '/api/ai' && u.searchParams.get('task') === 'status') {
-      return route.fulfill({ json: { ok: true, canGenerate: false, pdfSignedLink: true } });
+      return route.fulfill({ json: { ok: true, canGenerate: false } });
     }
 
     if (u.pathname.startsWith('/api/')) {
@@ -412,22 +412,37 @@ async function main() {
     // Normal list stays on default lane=core and paginated 100 items, not containing overLimitNonCoreDoi
     assert.equal(await page.locator(`#articlesStream article[data-paper-id="${overLimitNonCoreRecord.id}"]`).count(), 0, 'Default lane=core and 100-item list stays unchanged');
 
-    // Open requests modal -> point lookup GET /api/library?doi=... finds it and marks 可下载
+    // Open requests modal in anonymous mode -> point lookup GET /api/library?doi=... finds it, hides download button/passphrase form, keeps official drawer link
     await page.locator('#openRequestsBtn').click();
     await page.locator('#requestsModalBackdrop.open').waitFor();
     const reqItem = page.locator(`#requestsModalBody .req-item[data-req-doi="${overLimitNonCoreDoi}"]`);
     await reqItem.waitFor();
-    await page.waitForFunction(doi => (document.querySelector(`#requestsModalBody .req-item[data-req-doi="${doi}"]`)?.textContent || '').includes('可下载'), overLimitNonCoreDoi);
-    const dlHref = await reqItem.locator('a[data-ft-download]').getAttribute('href');
-    assert.equal(dlHref, '/api/fulltext?doi=' + encodeURIComponent(overLimitNonCoreDoi), 'Available record links to gated /api/fulltext?doi=... download');
-    // Clicking download link reveals gated passphrase form rather than bypassing passphrase
-    await reqItem.locator('a[data-ft-download]').click();
-    assert.equal(await reqItem.locator('form[data-ft-dl-form] input[name="passphrase"]').isVisible(), true, 'Gated download uses existing passphrase form');
+    await page.waitForFunction(doi => (document.querySelector(`#requestsModalBody .req-item[data-req-doi="${doi}"]`)?.textContent || '').includes('已取得全文，待归类入库'), overLimitNonCoreDoi);
+    assert.equal(await reqItem.locator('a[data-ft-download]').count(), 0, 'Anonymous request modal renders no download button');
+    assert.equal(await reqItem.locator('form[data-ft-dl-form]').count(), 0, 'No passphrase download form');
+    assert(!(await reqItem.innerText()).includes('全文可下载'), 'Anonymous request modal shows no downloadable badge');
 
-    // Opening 阅读详情 connects to existing reader drawer and gated drawer download link
+    // Opening 阅读详情 connects to existing reader drawer; anonymous drawer keeps #drawerPdfLink hidden and shows publisher link
     await reqItem.locator('[data-action="open-request-paper"]').click();
     await page.locator('#readerDrawer.open').waitFor();
+    assert.equal(await page.locator('#drawerPdfLink').isVisible(), false, 'Anonymous drawer hides #drawerPdfLink');
+    assert.equal(await page.locator('#drawerExternalLink').isVisible(), true, 'Anonymous drawer keeps #drawerExternalLink');
+
+    // Switch to maintainer mode -> request modal & drawer show direct 内部下载 link without passphrase form
+    await page.goto(origin + '/?mode=library&maintainer=1');
+    await page.locator('.doi-library-notice').waitFor();
+    await page.locator('#openRequestsBtn').click();
+    await page.locator('#requestsModalBackdrop.open').waitFor();
+    const maintReqItem = page.locator(`#requestsModalBody .req-item[data-req-doi="${overLimitNonCoreDoi}"]`);
+    await maintReqItem.waitFor();
+    const dlHref = await maintReqItem.locator('a[data-ft-download]').getAttribute('href');
+    assert.equal(dlHref, '/api/fulltext?doi=' + encodeURIComponent(overLimitNonCoreDoi), 'Maintainer request modal links directly to /api/fulltext?doi=...');
+    assert.equal((await maintReqItem.locator('a[data-ft-download]').innerText()).trim(), '内部下载');
+    assert.equal(await maintReqItem.locator('form[data-ft-dl-form]').count(), 0, 'No passphrase form even in maintainer mode');
+    await maintReqItem.locator('[data-action="open-request-paper"]').click();
+    await page.locator('#readerDrawer.open').waitFor();
     assert.equal(await page.locator('#drawerPdfLink').getAttribute('href'), '/api/fulltext?doi=' + encodeURIComponent(overLimitNonCoreDoi));
+    assert.equal((await page.locator('#drawerPdfLink').innerText()).trim(), '内部下载');
 
     // "刷新全部状态" must cover every saved record, not a fixed prefix that then jumps to the front
     const manyDois = Array.from({ length: 30 }, (_, i) => '10.1000/refresh-' + String(i + 1).padStart(2, '0'));

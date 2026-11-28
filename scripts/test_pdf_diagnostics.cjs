@@ -134,10 +134,10 @@ async function failed(h, stage, reason, status) {
   });
   await test('legacy PDF honors a permanent pause before GitHub and preserves historical receipt', async () => {
     const h = manual({ registry: { fixture: {doi,title} }, lfsBatch: () => batch(null, { code: 403, message: secret }) });
-    const first = await h.context.handlePdf(new Request('https://site.test/api/pdf?id=fixture', { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:'passphrase=synthetic-passphrase' }),h.env);
+    const first = await h.context.handlePdf(new Request('https://site.test/api/pdf?id=fixture', { method:'POST', headers:h.accessHeaders() }),h.env);
     assert.equal(first.status,423); const receipt = (await first.json()).diagnostic; diagnostic(receipt,'lfs_batch','object_error',200);
     const calls = h.calls.length, writes = h.writes.length;
-    const again = await h.context.handlePdf(new Request('https://site.test/api/pdf?id=fixture', { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:'passphrase=synthetic-passphrase' }),h.env);
+    const again = await h.context.handlePdf(new Request('https://site.test/api/pdf?id=fixture', { method:'POST', headers:h.accessHeaders() }),h.env);
     assert.equal(again.status,423); assert.deepEqual((await again.json()).diagnostic,receipt); assert.equal(h.calls.length,calls); assert.equal(h.writes.length,writes);
   });
   await test('old generic cooldown does not create a new historical stage', async () => {

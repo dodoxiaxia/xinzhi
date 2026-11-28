@@ -1,0 +1,173 @@
+# 上线清单：全文 PDF 政策 B（Cloudflare Access 实名鉴权 + D1 按人审计）
+
+本清单记录「全文 PDF 政策 B」代码合并后，维护者在 Cloudflare 控制台与命令行手工生效所需的全部步骤。**任何实际域名、团队标识、AUD、邮箱白名单、D1 数据库 ID、盐值或密钥均不写入仓库。**
+
+## 1. 上线前现状与合并不配置时的线上行为
+
+### 1.1 上线前线上现状（政策 A / 过渡期）
+
+- 站内全文 PDF 采用共享口令（Secret `PDF_DOWNLOAD_PASSPHRASE`）校验，并曾可选启用 300 秒有效期的 `PDF_SIGNED_LINK` 签名短链（`link=1` / `t=`）。
+- 公开构建向静态数据包 `LIBRARY.pdfIds` 写入可下载文献 ID，匿名访客在卡片、阅读面板与列表页可直接看到「下载 PDF」按钮并展开/跳转口令表单。
+
+### 1.2 只合并不配置时的线上行为（安全默认状态）
+
+当本轮代码已合并并部署到 Cloudflare Pages，但下方 D1 审计绑定、盐值与 Cloudflare Access 配置尚未全部完成时，系统默认 **fail-closed**：
+
+- **公开页移除站内下载入口**：公开数据包 `LIBRARY.pdfIds` 固定为空数组 `[]`；匿名访客在首页、文献库、文献雷达与阅读面板中均不显示「下载 PDF」按钮、不显示「可下载/全文可下载」徽标，也不再提示输入全文口令，仅保留出版社 / DOI 官网链接（如 `官网原文 ↗`）与说明（「公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。」）。
+- **下载与绕过接口一律拒绝**：
+  - `/api/pdf`、`/api/fulltext`（含 `GET` 与 `POST`）以及带下载参数的 `/api/acquire?download=1` 不再展示口令表单，也不再接受共享口令，未完成 Access 与审计配置前一律拒绝（`403 login_required` 或 `503 audit_unavailable`），绝不发放任何 PDF 字节。
+  - 所有带 `link` 或 `t` 查询参数的请求一律立即返回 `404 pdf_link_disabled`。
+- **只读与公共功能不受影响**：文献浏览、出版社/DOI 外链跳转，以及已缓存的只读 `GET /api/ql`、`GET /api/ai` 查询继续正常服务。
+
+## 2. 人工生产步骤
+
+### 第一步：创建 D1 审计表并绑定 `PDF_AUDIT_DB`
+
+1. 确认使用的 D1 数据库：可复用与 `AI_BUDGET_DB`、`LIBRARY_DB` 相同的物理 D1 数据库（新建独立表 `pdf_download_audit`，与 `ai_budget_ledger`、`kv_mirror` 互不干扰），也可单独新建 D1 数据库。
+2. 在本地使用已授权的 Wrangler 手工执行幂等 DDL（本仓库与 CI 不自动执行）：
+   ```sh
+   wrangler d1 execute <database-name> --remote --file d1/pdf_download_audit.sql
+   ```
+3. 验证表与索引已创建：
+   ```sh
+   wrangler d1 execute <database-name> --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name='pdf_download_audit';"
+   ```
+4. 在 Cloudflare Dashboard → Workers & Pages → `dryz-xinzhi` → Settings → Bindings → Production：
+   - 添加 **D1 database** 绑定，Variable name 填写 **`PDF_AUDIT_DB`**，选择上述数据库。
+
+### 第二步：设置 Secret `AUDIT_HASH_SALT`
+
+1. 在本地终端生成强随机盐值（例如使用密码学随机生成器 `openssl rand -hex 32`；**切勿将生成结果粘贴到仓库、工单或聊天记录中**）。
+2. 在 `dryz-xinzhi` → Settings → Variables and Secrets → Production 新增变量：
+   - Name：**`AUDIT_HASH_SALT`**
+   - Type：选择 **Encrypt / Secret**
+   - Value：填入刚生成的随机盐值并保存。
+3. 约定说明：`AUDIT_HASH_SALT` 用于在服务端对已验签邮箱计算 `SHA-256(salt + '\0' + email.trim().toLowerCase())` 前 24 位十六进制短哈希，以及对非空 `User-Agent` 计算 `SHA-256(salt + '\0ua\0' + ua)` 前 12 位短哈希；数据库不存明文邮箱、不存 IP、不存 User-Agent 明文。`PDF_AUDIT_DB` 与 `AUDIT_HASH_SALT` 缺一即触发 `503 audit_unavailable`（fail-closed）。
+
+### 第三步：配置 Cloudflare Access 保护与「本科室核心成员」名单
+
+1. 进入 Cloudflare Zero Trust → Access → Applications → Add an application → **Self-hosted**。
+2. 保护路径配置：
+   - 为正式域名 `learn.dryz.info` 配置覆盖以下需要实名鉴权的站内全文下载路径：
+     - `/api/pdf*`
+     - `/api/fulltext*`
+     - 若需从页面直接触发带下载参数的 `/api/acquire`，按需覆盖对应受保护内部入口（或保持非下载的普通页面逻辑不变）。
+   - **重要：`*.pages.dev` 默认域名必须同样受 Cloudflare Access 保护，或直接在 Pages/Access 策略中关闭/拦截 `*.pages.dev` 访问**，防止外部通过默认 Pages 域名绕过主站 Access 门禁。
+   - **重要：确认未误拦公开页面与只读缓存接口**——必须确保首页 `/`、`index.html`、`/assets/*`、`/shards/*`、`/feed.xml`，以及只读缓存查询 `GET /api/ql`、`GET /api/ai` 继续允许匿名访客直接访问，不要用整站 `/*` Access 规则把公开文献站拦死。
+3. 创建 Access Policy（与 `ACCESS_ALLOWED_EMAILS` 保持最小权限一致）：
+   - Action：`Allow`
+   - Include：仅列入「本科室核心成员」授权邮箱（例如按具体邮箱列表规则配置；成员变动时同步增删 Access Policy 与 `ACCESS_ALLOWED_EMAILS`）。
+4. 在 `dryz-xinzhi` → Settings → Variables and Secrets → Production 核对或配置以下环境变量（若已按 [上线清单-AI权限与预算](上线清单-AI权限与预算.md) 共用同一 Access 应用，核对一致即可，真实值不进仓库）：
+   - `ACCESS_TEAM_DOMAIN`：Zero Trust 团队域名（如 `<team>.cloudflareaccess.com` 或 `https://<team>.cloudflareaccess.com`）
+   - `ACCESS_AUD`：该 Access 应用的 **Application Audience (AUD) Tag**
+   - `ACCESS_ALLOWED_EMAILS`：「本科室核心成员」邮箱白名单占位（逗号、分号或空白分隔，大小写不敏感；留空则全员拒绝）
+   - 同时确认 `PDF_DOWNLOAD_ENABLED=true` 与 `GITHUB_LIBRARY_TOKEN`（Secret）仍在 Production 环境中有效。
+
+### 第四步：在上线 B 的同一步关闭并清理旧口令与短链配置
+
+在完成上述三步并准备发布政策 B 的**同一步**，在 `dryz-xinzhi` → Settings → Variables and Secrets → Production 中执行以下清理：
+
+1. **关闭并删除 `PDF_SIGNED_LINK`**：删除变量 `PDF_SIGNED_LINK`（代码已永久下线签名短链逻辑，删除变量确保控制台无残留开关）。
+2. **删除 Secret `PDF_DOWNLOAD_PASSPHRASE`**：删除共享全文口令 Secret，彻底退出共享口令机制。
+3. **移除过渡回滚开关 `PDF_PASSPHRASE_ROLLBACK`**：确认未配置 `PDF_PASSPHRASE_ROLLBACK`（若此前因过渡或应急曾临时开启，务必在本步删除）。
+4. 通过 `daily.yml` 触发一次 Production 重新部署，使绑定与变量变更生效。
+
+## 3. 灰度验证步骤（Canary）
+
+部署完成后按以下顺序逐项验收（每项失败均视为未通过）：
+
+1. **匿名拒放验证（未带 Access JWT）**：
+   - 未登录状态下请求 `GET /api/pdf?id=<公开文献ID>`、`GET /api/fulltext?doi=<有效DOI>` 与 `POST /api/acquire?doi=<有效DOI>&download=1`（伪造 `cf-access-authenticated-user-email`、Cookie `xz_maintainer=1` 或 `?maintainer=1` 均无效）。
+   - 预期：一律返回 `403`（`login_required`），不展示口令表单、不输出任何 PDF 字节。
+   - 核查 D1 `pdf_download_audit`：对应时间出现 `email_hash = 'anon'`、`result_code = 'login_required'` 的审计行。
+2. **未在名单成员拒放验证**：
+   - 使用已通过 Access 登录、但邮箱**不在** `ACCESS_ALLOWED_EMAILS` 中的测试账号访问 `/api/pdf?id=<公开文献ID>` 或 `/api/fulltext?doi=<有效DOI>`。
+   - 预期：返回 `403`（`access_denied`），不发放 PDF。
+   - 核查 D1 `pdf_download_audit`：对应时间出现一条 `email_hash` 为 24 位十六进制非 `'anon'` 字符串、`result_code = 'access_denied'` 的审计行（无明文邮箱）。
+3. **签名短链参数拒放验证**：
+   - 分别请求 `/api/pdf?id=<公开文献ID>&link=1`、`/api/pdf?id=<公开文献ID>&t=<任意值>` 与 `/api/fulltext?doi=<有效DOI>&link=1`。
+   - 预期：一律返回 `404`（`pdf_link_disabled`），不发放 PDF。
+4. **实名下载成功与审计行核查**：
+   - 使用在 `ACCESS_ALLOWED_EMAILS` 白名单内的「本科室核心成员」账号通过 Access 登录。
+   - 在浏览器打开 `?maintainer=1` 维护者模式，验证卡片/阅读面板显示「内部下载」链接并点击下载（或直接访问 `GET /api/pdf?id=<公开文献ID>`、`GET /api/fulltext?doi=<有效DOI>`）。
+   - 预期：返回 `200`、`Content-Type: application/pdf`、`Cache-Control: private, no-store`，浏览器保存的 PDF 完整可打开。
+   - 核查 D1 `pdf_download_audit`：对应时间写入 `result_code = 'success'`、`entry_type` 为 `GET:/api/pdf` 或 `GET:/api/fulltext`、`paper_key` 为 `id:<公开文献ID>` 或 `doi:<规范化DOI>`、`email_hash` 为 24 位十六进制哈希。
+5. **公开页与只读 AI 缓存回查**：
+   - 匿名访问正式域名首页与文献库详情：确认页面无「下载 PDF」/「可下载」按钮、无「输入全文口令」提示，出版社 `官网原文 ↗` 链接正常打开；已有 `GET /api/ai` 与 `GET /api/ql` 缓存正常返回 `200`。
+
+## 4. 应急与回滚办法
+
+- **紧急停用站内下载（无需重新部署）**：
+  - 在 Production 环境变量中清空 `ACCESS_ALLOWED_EMAILS`，或将 `PDF_DOWNLOAD_ENABLED` 设为非 `true`（如 `false`），立即停止所有站内 PDF 下载；公开页与出版社外链完全不受影响。
+- **过渡回滚开关 `PDF_PASSPHRASE_ROLLBACK`（仅作应急说明，严禁长期保留）**：
+  - **触发条件**：仅在 `!accessConfig(env).configured`（即 `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` / `ACCESS_ALLOWED_EMAILS` 尚未配置完整）**且** Production 显式设置 `PDF_PASSPHRASE_ROLLBACK=true`（同时仍保留 `PDF_DOWNLOAD_PASSPHRASE`）时，`/api/pdf` 与 `/api/fulltext` 才会临时退回旧共享口令校验。
+  - **硬性边界**：一旦 Access 三项变量配置完整，即使设置 `PDF_PASSPHRASE_ROLLBACK=true` 也**绝不接受口令**；`PDF_SIGNED_LINK` 签名短链在任何情况下均已永久关闭，不会随该开关恢复。
+  - **拆除要求**：`PDF_PASSPHRASE_ROLLBACK` 仅用于上线切换或排查故障的短时应急；确认问题解决或切换完成后，**必须立即在同一步删除 `PDF_PASSPHRASE_ROLLBACK` 与 Secret `PDF_DOWNLOAD_PASSPHRASE`**，不得长期挂在生产环境。
+- **代码版本回滚**：
+  - 可通过 Cloudflare Pages 部署历史回滚到上一个已验证版本，或回退 Git 提交后经 `daily.yml` 发布；回滚代码不会删除 D1 中的 `pdf_download_audit` 表与已有审计日志。
+
+## 5. 审计抽查 SQL 示例与保留期建议
+
+### 5.1 保留期建议
+
+- 建议保留期为 **180 天至 365 天**。
+- 本仓库与 CI **暂不实现**自动删除或定时清理任务；需要清理超期记录时，由维护者根据实际保留天数手工执行按 `ts_utc_ms` 截止时间戳的条件 `DELETE`。
+
+### 5.2 审计抽查只读 SQL 示例
+
+以下查询均可直接通过 Wrangler 在远程 D1 库只读执行（将 `<database-name>` 替换为实际 D1 库名）：
+
+1. **按 UTC 日统计各结果码（成功 / 拒绝 / 异常）次数**：
+   ```sh
+   wrangler d1 execute <database-name> --remote --command "
+   SELECT date(ts_utc_ms / 1000, 'unixepoch') AS utc_day,
+          result_code,
+          COUNT(*) AS n
+   FROM pdf_download_audit
+   GROUP BY utc_day, result_code
+   ORDER BY utc_day DESC, n DESC
+   LIMIT 60;"
+   ```
+2. **按 `email_hash` 统计各成员（含 `'anon'`）成功与失败次数**：
+   ```sh
+   wrangler d1 execute <database-name> --remote --command "
+   SELECT email_hash,
+          SUM(CASE WHEN result_code = 'success' THEN 1 ELSE 0 END) AS ok_count,
+          SUM(CASE WHEN result_code != 'success' THEN 1 ELSE 0 END) AS fail_count,
+          MAX(datetime(ts_utc_ms / 1000, 'unixepoch')) AS last_seen_utc
+   FROM pdf_download_audit
+   GROUP BY email_hash
+   ORDER BY ok_count DESC, fail_count DESC
+   LIMIT 50;"
+   ```
+3. **按 `paper_key` 排查高频下载或文件异常文献**：
+   ```sh
+   wrangler d1 execute <database-name> --remote --command "
+   SELECT paper_key,
+          result_code,
+          COUNT(*) AS n
+   FROM pdf_download_audit
+   GROUP BY paper_key, result_code
+   ORDER BY n DESC
+   LIMIT 50;"
+   ```
+4. **查看最近 20 条审计明细（不含任何明文邮箱或 IP）**：
+   ```sh
+   wrangler d1 execute <database-name> --remote --command "
+   SELECT id,
+          datetime(ts_utc_ms / 1000, 'unixepoch') AS ts_utc,
+          email_hash,
+          paper_key,
+          result_code,
+          entry_type,
+          ua_hash
+   FROM pdf_download_audit
+   ORDER BY ts_utc_ms DESC
+   LIMIT 20;"
+   ```
+
+## 6. `config/pdf_index_keys.json` 作用域说明
+
+- **本任务不刷新 `config/pdf_index_keys.json` 快照**，继续沿用仓库当前提交的 schema 3 快照。
+- 公开构建仍使用该快照为 `_worker.js` 注入 `PDF_LIBRARY` 与 `SCOPE_UNCERTAIN_LIST` 供内部下载匹配与范围校验，同时在公开静态包中强制清空 `LIBRARY.pdfIds = []`。
+- 服务端在 Access 实名鉴权与审计校验通过后，仍从私有 `dodoxiaxia/AI-` 的当前索引执行实时匹配与文件完整性核验；若后续向 `AI-` 增补新 PDF 并需更新构建期索引键快照，另按既有维护流程运行 `python3 scripts/refresh_pdf_index_keys.py` 提交更新。

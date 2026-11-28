@@ -9,19 +9,20 @@ async function browserCheck() {
     const page=await browser.newPage(),h=harness(),requests=[],origin='https://doi-browser.invalid';
     await page.route(origin+'/**',async route=>{
       const req=route.request();requests.push({method:req.method(),url:req.url()});
-      const response=await h.context.worker.fetch(new Request(req.url(),{method:req.method(),headers:req.headers(),...(req.method()==='POST'?{body:req.postData()}:{})}),h.env);
+      const response=await h.context.worker.fetch(new Request(req.url(),{method:req.method(),headers:{...req.headers(),'cf-access-jwt-assertion':h.accessToken()},...(req.method()==='POST'?{body:req.postData()}:{})}),h.env);
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
     });
     await page.goto(origin+'/api/acquire?doi='+encodeURIComponent(doi));
     await page.locator('#passphrase').fill('synthetic-passphrase');
     const [download]=await Promise.all([page.waitForEvent('download'),page.locator('button[type="submit"]').click()]);
     assert.deepEqual(fs.readFileSync(await download.path()),pdf);
-    assert.equal(requests.filter(r=>r.method==='POST').length,1,'one form submission returns download without a second password prompt');
+    assert.equal(requests.filter(r=>r.method==='POST').length,1,'one acquire+download submission returns attachment under Access JWT + D1 audit');
     assert(requests.every(r=>!r.url.includes('synthetic-passphrase')));
-    assert(!requests.some(r=>r.url.includes('/api/fulltext?')),'no second download authorization request');
+    assert(!requests.some(r=>r.url.includes('/api/fulltext?')),'direct attachment without second request');
+    assert.equal(h.auditWrap.rows().filter(r=>r.result_code==='success').length,1);
     assert.equal(JSON.parse(h.values.get('library:paper:'+doi)).paper.fulltextStatus,'available');
     assert(!h.writes.some(w=>typeof w.value==='string' && w.value.includes('synthetic-passphrase')));
-    console.log('Offline browser direct download passed: real form/CSP, one password POST, attachment event and persisted cache. Synthetic sources only.');
+    console.log('Offline browser direct download passed: Access-gated /api/acquire?download=1 direct attachment, D1 audit row, and persisted cache. Synthetic sources only.');
   } finally { await browser.close(); }
 }
 const query = 'doi=' + encodeURIComponent(doi) + '&download=1';
@@ -38,15 +39,21 @@ async function downloaded(response) {
   const form=await h.request('/api/acquire',{method:'GET',headers:{accept:'text/html'}});
   const html=await form.text();assert(html.includes('&amp;download=1'));assert(html.includes('输入一次'));assert(!html.includes('<script'));
   assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
-  // One password-bearing POST persists the cache and directly returns the file.
-  await downloaded(await h.request('/api/acquire',{query}));
+  // Policy B: /api/acquire?download=1 enforces Access JWT + D1 audit (even if passphrase is wrong/absent), never bypassing auth.
+  await downloaded(await h.request('/api/acquire',{query,body:''}));
   assert.equal(JSON.parse(h.values.get('library:paper:'+doi)).paper.fulltextStatus,'available');
+  assert.equal(h.auditWrap.rows().filter(r=>r.result_code==='success').length,1);
   const calls=h.calls.length,writes=h.writes.length;
-  await downloaded(await h.request('/api/acquire',{query}));assert.equal(h.calls.length,calls);assert.equal(h.writes.length,writes);
+  await downloaded(await h.request('/api/acquire',{query,body:''}));assert.equal(h.calls.length,calls);assert.equal(h.writes.length,writes);
+  assert.equal(h.auditWrap.rows().filter(r=>r.result_code==='success').length,2);
   assert(!h.writes.some(w=>/passphrase|cookie|session/.test(w.key)));
   assert(!h.writes.some(w=>typeof w.value==='string' && w.value.includes('synthetic-passphrase')));
   h=harness({rows:[],oa:true});await downloaded(await h.request('/api/acquire',{query}));assert.equal(JSON.parse(h.values.get('library:paper:'+doi)).pdf.source,'oa');
-  h=harness();await error(await h.request('/api/acquire',{query,passphrase:'wrong'}),403,'pdf_passphrase_invalid');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
+  h=harness();await error(await h.request('/api/acquire',{query,accessJwt:null}),403,'login_required');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);assert.equal(h.auditWrap.rows()[0].result_code,'login_required');
+  h=harness();await error(await h.request('/api/acquire',{method:'GET',query,accessJwt:null}),403,'login_required');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
+  h=harness();await error(await h.request('/api/acquire',{query,accessJwt:h.accessToken({email:'outsider@example.com'})}),403,'access_denied');assert.equal(h.calls.length,0);assert.equal(h.auditWrap.rows()[0].result_code,'access_denied');
+  h=harness({noAuditDb:true});await error(await h.request('/api/acquire',{query}),503,'audit_unavailable');assert.equal(h.calls.length,0);
+  h=harness({auditOpts:{throwQuery:true}});seed(h);await error(await h.request('/api/acquire',{query}),503,'audit_unavailable');
   h=harness();await error(await h.request('/api/acquire',{query,headers:{origin:'https://attacker.invalid'}}),403,'pdf_origin');assert.equal(h.calls.length,0);
   for(const invalid of [query+'&download=1',query.replace('download=1','download=0'),query+'&url=https://attacker.invalid']){h=harness();await error(await h.request('/api/acquire',{query:invalid}),400,'library_bad_doi');assert.equal(h.calls.length,0);}
   for(const route of ['/api/library','/api/fulltext']){h=harness();await error(await h.request(route,{query,method:route==='/api/library'?'GET':'POST'}),400,'library_bad_doi');assert.equal(h.calls.length,0);}

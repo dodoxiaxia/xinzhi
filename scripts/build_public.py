@@ -568,8 +568,8 @@ def main():
     pdf_keys=pdf_identity.load_snapshot(ROOT)
     pdf_age=pdf_identity.snapshot_age_days(pdf_keys)
     if pdf_age>pdf_identity.STALE_AFTER_DAYS:print('PDF index snapshot is',pdf_age,'days old; run scripts/refresh_pdf_index_keys.py so newly indexed PDFs get a download button')
-    library['pdfIds']=pdf_identity.downloadable_ids(library['papers'],pdf_keys,set(library_quality['pdfBindingHoldIds']))
-    print('papers with a download button:',len(library['pdfIds']),'of',len(library['papers']))
+    internal_pdf_ids=set(pdf_identity.downloadable_ids(library['papers'],pdf_keys,set(library_quality['pdfBindingHoldIds'])))
+    print('papers with internal PDF match:',len(internal_pdf_ids),'of',len(library['papers']))
     candidates={'updatedAt':c.get('updatedAt'),'windowDays':c.get('windowDays',14),'items':[public_paper(p,editorial_drafts) for p in c['items']]}
     pubmed=load('data/pubmed.json') if (ROOT/'data/pubmed.json').is_file() else {}
     now=datetime.datetime.now(datetime.timezone.utc)
@@ -659,7 +659,8 @@ def main():
     candidates['items'],held_c,legacy_c,ledger=partition(candidates['items'],now,ledger,times)
     library_keys={paper_key(p) for p in library['papers'] if paper_key(p)}
     library['papers'],held_l,legacy_l,ledger=partition(library['papers'],now,ledger,times,legacy_keys=library_keys)
-    library['pdfIds']=pdf_identity.downloadable_ids(library['papers'],pdf_keys,set(library_quality['pdfBindingHoldIds']))
+    internal_pdf_ids=set(pdf_identity.downloadable_ids(library['papers'],pdf_keys,set(library_quality['pdfBindingHoldIds'])))
+    library['pdfIds']=[]
     held_w,legacy_w,held_cat,legacy_cat,held_r,legacy_r=[],[],[],[],[],[]
     if weekly:
         weekly['items'],held_w,legacy_w,ledger=partition(weekly['items'],now,ledger,times)
@@ -752,7 +753,7 @@ def main():
     placeholder='const PDF_LIBRARY = {};'
     if worker.count(placeholder)!=1:raise ValueError('PDF download allowlist placeholder missing')
     # A public DOI correction is not evidence for rebinding a private PDF.
-    pdf_ids=set(library['pdfIds'])
+    pdf_ids=internal_pdf_ids
     pdf_papers=[p for p in library['papers'] if p['id'] in pdf_ids and p['id'] not in library_quality['pdfBindingHoldIds']]
     worker=worker.replace(placeholder,'const PDF_LIBRARY = '+json.dumps(pdf_library_registry(pdf_papers),ensure_ascii=False,separators=(',',':'))+';')
     doi_placeholder='const DOI_ADJUDICATIONS = {};'
