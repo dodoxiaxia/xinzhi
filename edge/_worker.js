@@ -6493,68 +6493,53 @@ const AI_BUDGET_DEFAULT_DAILY_CENTS = 200;
 const AI_BUDGET_DEFAULT_MONTHLY_CENTS = 3000;
 const AI_BUDGET_INPUT_OVERHEAD_TOKENS = 64;
 const AI_BUDGET_MAX_BODY_BYTES = 524288; // 512 KiB UTF-8 hard limit on serialized upstream request JSON
-const AI_RECONCILE_TTL_SECONDS = 86400;
 const AI_RECONCILE_REASON = '本次生成的计费结果待核对，暂不能重新生成；已有缓存仍可正常阅读。';
+const AI_BUDGET_UNAVAILABLE_REASON = '预算账本暂不可用，暂不能生成；已有缓存仍可正常阅读。';
 
-// Pending-reconciliation locks live in QL_KV (ai:reconcile:<kvKey>, 24h TTL) rather than querying
-// D1 ai_budget_reservations WHERE status = 'reserved', because a committed D1 settlement whose
-// receipt/ACK was lost in transit already transitioned the D1 row to 'settled' while still
-// returning budget_settlement_unknown to the Worker/client.
+// Authoritative task-key occupation and pending-reconciliation locks live in strongly consistent D1
+// (ai_budget_reservations + ai_task_locks). QL_KV (ai:reconcile:<kvKey>) is written only as an
+// optional best-effort hint and is NEVER relied upon for admission decisions or GET status.
 function aiReconcileKey(kvKey) {
   return 'ai:reconcile:' + kvKey;
-}
-
-async function getAIReconcileLock(env, kvKey) {
-  if (!env || !env.QL_KV || !kvKey) return null;
-  let raw;
-  try {
-    raw = await env.QL_KV.get(aiReconcileKey(kvKey));
-  } catch {
-    return { version: 1, code: 'budget_reconcile_pending', reason: AI_RECONCILE_REASON };
-  }
-  if (!raw) return null;
-  if (typeof raw === 'object') {
-    if (Number.isFinite(raw.expiresAt) && raw.expiresAt <= Date.now()) return null;
-    return raw;
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && Number.isFinite(parsed.expiresAt) && parsed.expiresAt <= Date.now()) return null;
-    return parsed || { version: 1, code: 'budget_reconcile_pending', reason: AI_RECONCILE_REASON };
-  } catch {
-    return { version: 1, code: 'budget_reconcile_pending', reason: AI_RECONCILE_REASON };
-  }
-}
-
-async function markAIReconcilePending(env, kvKey, details = {}) {
-  if (!env || !env.QL_KV || !kvKey) return false;
-  const payload = {
-    version: 1,
-    code: 'budget_reconcile_pending',
-    kvKey,
-    reservationId: typeof details.reservationId === 'string' ? details.reservationId : '',
-    reason: AI_RECONCILE_REASON,
-    createdAt: new Date().toISOString(),
-    expiresAt: Date.now() + AI_RECONCILE_TTL_SECONDS * 1000
-  };
-  try {
-    await env.QL_KV.put(aiReconcileKey(kvKey), JSON.stringify(payload), { expirationTtl: AI_RECONCILE_TTL_SECONDS });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 const AI_BUDGET_SELECT_SQL =
   'SELECT window_key, window_type, cap_cents, spent_cents, reserved_cents FROM ai_budget_ledger WHERE window_key IN (?1, ?2)';
 
-// Dual-window atomic admission relies on D1/SQLite batch() transactional semantics:
+const AI_BUDGET_ACTIVE_RESERVATION_SQL =
+  'SELECT reservation_id, task_key, status, reconcile_pending, created_at, updated_at ' +
+  'FROM ai_budget_reservations ' +
+  "WHERE task_key = ?1 AND (status IN ('reserved', 'settle_unknown') OR reconcile_pending = 1) " +
+  'ORDER BY created_at DESC LIMIT 1';
+
+const AI_TASK_LOCK_SELECT_SQL =
+  'SELECT task_key, owner, status, deadline, updated_at FROM ai_task_locks WHERE task_key = ?1 LIMIT 1';
+
+const AI_TASK_LOCK_CLAIM_SQL =
+  'INSERT INTO ai_task_locks (task_key, owner, status, deadline, created_at, updated_at) ' +
+  "SELECT ?1, ?2, 'running', ?3, ?4, ?4 " +
+  'WHERE NOT EXISTS (' +
+  'SELECT 1 FROM ai_budget_reservations r ' +
+  "WHERE r.task_key = ?1 AND (r.status IN ('reserved', 'settle_unknown') OR r.reconcile_pending = 1)" +
+  ') ' +
+  'ON CONFLICT(task_key) DO UPDATE SET ' +
+  'owner = excluded.owner, ' +
+  "status = 'running', " +
+  'deadline = excluded.deadline, ' +
+  'created_at = excluded.created_at, ' +
+  'updated_at = excluded.updated_at ' +
+  "WHERE ai_task_locks.status = 'running' AND ai_task_locks.deadline <= ?4";
+
+const AI_TASK_LOCK_RELEASE_SQL =
+  "DELETE FROM ai_task_locks WHERE task_key = ?1 AND owner = ?2 AND status = 'running'";
+
+// Dual-window atomic admission + task_key occupation relies on D1/SQLite batch() transactional semantics:
 // 1. D1 batch() executes all statements inside a single implicit SQLite transaction (all-or-nothing).
-// 2. Neither upsert carries a skipping WHERE clause, so any window exceeding cap_cents directly violates
+// 2. Neither ledger upsert carries a skipping WHERE clause, so any window exceeding cap_cents directly violates
 //    ai_budget_ledger's CHECK (spent_cents + reserved_cents <= cap_cents) and raises SQLITE_CONSTRAINT.
-// 3. Because the CHECK error aborts the entire batch transaction, SQLite automatically rolls back any
-//    preceding statement (e.g. day_key succeeded before month_key failed), leaving zero leaked reservations
-//    and no row in ai_budget_reservations without needing a second compensating D1 release call.
+// 3. Inserting into ai_budget_reservations with task_key enforces the partial unique index
+//    ai_budget_reservations_active_task_key atomically inside the same batch().
+// 4. Any CHECK or UNIQUE failure aborts the entire batch transaction, rolling back all preceding statements.
 const AI_BUDGET_RESERVE_LEDGER_SQL =
   'INSERT INTO ai_budget_ledger (window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at, anomaly_count) ' +
   'VALUES (?1, ?2, ?3, 0, ?4, ?5, 0) ' +
@@ -6565,12 +6550,37 @@ const AI_BUDGET_RESERVE_LEDGER_SQL =
 
 const AI_BUDGET_INSERT_RESERVATION_SQL =
   'INSERT INTO ai_budget_reservations ' +
-  '(reservation_id, day_key, month_key, reserved_cents, actual_cents, status, capped_excess, created_at, updated_at, settled_at) ' +
-  "VALUES (?1, ?2, ?3, ?4, NULL, 'reserved', 0, ?5, ?5, NULL)";
+  '(reservation_id, task_key, day_key, month_key, reserved_cents, actual_cents, status, reconcile_pending, capped_excess, created_at, updated_at, settled_at) ' +
+  "VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'reserved', 0, 0, ?6, ?6, NULL)";
 
 // Settlement updates both windows and transitions the persistent reservation row atomically.
-// The WHERE EXISTS predicate binds (reservation_id, status='reserved', day_key, month_key, reserved_cents)
-// so duplicate settlement or replayed/tampered parameters produce 0 row changes across all three statements.
+// 1. AI_BUDGET_SETTLE_GUARD_SQL executes first inside the same batch() transaction and triggers a CHECK
+//    constraint error if the reservation or either ledger window is missing or has insufficient reserved_cents.
+// 2. Settlement keeps reconcile_pending = 1 inside the batch() so the task_key stays occupied in the partial
+//    unique index even if the receipt is lost; only after D1 confirms batch() success does settleAIBudget
+//    explicitly clear reconcile_pending = 0 by reservation_id.
+const AI_BUDGET_SETTLE_GUARD_SQL =
+  'INSERT INTO ai_budget_ledger (window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at, anomaly_count) ' +
+  "SELECT '__guard_invalid__', 'invalid', -1, 0, 0, 0, 0 " +
+  'WHERE NOT (' +
+  '?5 >= 0 AND ?5 <= ?4 ' +
+  'AND EXISTS (' +
+  'SELECT 1 FROM ai_budget_reservations r ' +
+  "WHERE r.reservation_id = ?1 AND r.status = 'reserved' " +
+  'AND r.day_key = ?2 AND r.month_key = ?3 AND r.reserved_cents = ?4' +
+  ') ' +
+  'AND EXISTS (' +
+  'SELECT 1 FROM ai_budget_ledger d ' +
+  "WHERE d.window_key = ?2 AND d.window_type = 'day' AND d.reserved_cents >= ?4 " +
+  'AND d.spent_cents + d.reserved_cents - ?4 + ?5 <= d.cap_cents' +
+  ') ' +
+  'AND EXISTS (' +
+  'SELECT 1 FROM ai_budget_ledger m ' +
+  "WHERE m.window_key = ?3 AND m.window_type = 'month' AND m.reserved_cents >= ?4 " +
+  'AND m.spent_cents + m.reserved_cents - ?4 + ?5 <= m.cap_cents' +
+  ')' +
+  ')';
+
 const AI_BUDGET_SETTLE_LEDGER_SQL =
   'UPDATE ai_budget_ledger ' +
   'SET reserved_cents = reserved_cents - ?4, ' +
@@ -6587,8 +6597,256 @@ const AI_BUDGET_SETTLE_LEDGER_SQL =
 
 const AI_BUDGET_SETTLE_RESERVATION_SQL =
   'UPDATE ai_budget_reservations ' +
-  "SET status = 'settled', actual_cents = ?4, capped_excess = ?5, updated_at = ?6, settled_at = ?6 " +
+  "SET status = 'settled', actual_cents = ?4, reconcile_pending = 1, capped_excess = ?5, updated_at = ?6, settled_at = ?6 " +
   "WHERE reservation_id = ?1 AND status = 'reserved' AND day_key = ?2 AND month_key = ?3 AND reserved_cents = ?7";
+
+const AI_BUDGET_UNLOCK_SETTLED_SQL =
+  'UPDATE ai_budget_reservations ' +
+  'SET reconcile_pending = 0, updated_at = ?2 ' +
+  "WHERE reservation_id = ?1 AND status = 'settled' AND reconcile_pending = 1";
+
+const AI_BUDGET_RELEASE_GUARD_SQL =
+  'INSERT INTO ai_budget_ledger (window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at, anomaly_count) ' +
+  "SELECT '__guard_invalid__', 'invalid', -1, 0, 0, 0, 0 " +
+  'WHERE NOT (' +
+  'EXISTS (' +
+  'SELECT 1 FROM ai_budget_reservations r ' +
+  "WHERE r.reservation_id = ?1 AND r.status = 'reserved' " +
+  'AND r.day_key = ?2 AND r.month_key = ?3 AND r.reserved_cents = ?4' +
+  ') ' +
+  'AND EXISTS (' +
+  'SELECT 1 FROM ai_budget_ledger d ' +
+  "WHERE d.window_key = ?2 AND d.window_type = 'day' AND d.reserved_cents >= ?4" +
+  ') ' +
+  'AND EXISTS (' +
+  'SELECT 1 FROM ai_budget_ledger m ' +
+  "WHERE m.window_key = ?3 AND m.window_type = 'month' AND m.reserved_cents >= ?4" +
+  ')' +
+  ')';
+
+const AI_BUDGET_RELEASE_LEDGER_SQL =
+  'UPDATE ai_budget_ledger ' +
+  'SET reserved_cents = reserved_cents - ?4, ' +
+  'updated_at = ?5 ' +
+  'WHERE window_key = ?1 ' +
+  'AND reserved_cents >= ?4 ' +
+  'AND EXISTS (' +
+  'SELECT 1 FROM ai_budget_reservations r ' +
+  "WHERE r.reservation_id = ?6 AND r.status = 'reserved' " +
+  'AND r.day_key = ?2 AND r.month_key = ?3 AND r.reserved_cents = ?4' +
+  ')';
+
+const AI_BUDGET_RELEASE_RESERVATION_SQL =
+  'UPDATE ai_budget_reservations ' +
+  "SET status = 'released', actual_cents = 0, reconcile_pending = 1, updated_at = ?4, settled_at = ?4 " +
+  "WHERE reservation_id = ?1 AND status = 'reserved' AND day_key = ?2 AND month_key = ?3 AND reserved_cents = ?5";
+
+const AI_BUDGET_UNLOCK_RELEASED_SQL =
+  'UPDATE ai_budget_reservations ' +
+  'SET reconcile_pending = 0, updated_at = ?2 ' +
+  "WHERE reservation_id = ?1 AND status = 'released' AND reconcile_pending = 1";
+
+const AI_BUDGET_MARK_RECONCILE_BY_ID_SQL =
+  'UPDATE ai_budget_reservations ' +
+  "SET status = CASE WHEN status = 'reserved' THEN 'settle_unknown' ELSE status END, " +
+  'reconcile_pending = 1, ' +
+  'updated_at = ?2 ' +
+  'WHERE reservation_id = ?1';
+
+const AI_BUDGET_MARK_RECONCILE_BY_TASK_KEY_SQL =
+  'UPDATE ai_budget_reservations ' +
+  "SET status = CASE WHEN status = 'reserved' THEN 'settle_unknown' ELSE status END, " +
+  'reconcile_pending = 1, ' +
+  'updated_at = ?2 ' +
+  "WHERE task_key = ?1 AND (status IN ('reserved', 'settle_unknown') OR reconcile_pending = 1)";
+
+async function readD1TaskState(env, taskKey) {
+  if (!aiBudgetBound(env)) {
+    return { ok: false, error: 'budget_unavailable', reservation: null, lock: null };
+  }
+  if (!taskKey || typeof taskKey !== 'string') {
+    return { ok: true, reservation: null, lock: null };
+  }
+  try {
+    const [resQ, lockQ] = await Promise.all([
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_ACTIVE_RESERVATION_SQL).bind(taskKey).all(),
+      env.AI_BUDGET_DB.prepare(AI_TASK_LOCK_SELECT_SQL).bind(taskKey).all()
+    ]);
+    if (!resQ || resQ.success === false || !Array.isArray(resQ.results) ||
+        !lockQ || lockQ.success === false || !Array.isArray(lockQ.results)) {
+      return { ok: false, error: 'budget_unavailable', reservation: null, lock: null };
+    }
+    return {
+      ok: true,
+      reservation: resQ.results[0] || null,
+      lock: lockQ.results[0] || null
+    };
+  } catch {
+    return { ok: false, error: 'budget_unavailable', reservation: null, lock: null };
+  }
+}
+
+function isD1RunningLockActive(lock, nowMs = Date.now()) {
+  return !!(lock && lock.status === 'running' && Number.isFinite(Number(lock.deadline)) && Number(lock.deadline) > nowMs);
+}
+
+async function getAIReconcileLock(env, kvKey) {
+  if (!kvKey) return null;
+  const state = await readD1TaskState(env, kvKey);
+  if (!state.ok) {
+    return { version: 1, code: 'budget_unavailable', unavailable: true, kvKey, reason: AI_BUDGET_UNAVAILABLE_REASON };
+  }
+  const res = state.reservation;
+  if (!res) return null;
+  if (Number(res.reconcile_pending) === 1 || res.status === 'settle_unknown') {
+    return {
+      version: 1,
+      code: 'budget_reconcile_pending',
+      kvKey,
+      reservationId: typeof res.reservation_id === 'string' ? res.reservation_id : '',
+      status: res.status,
+      reconcilePending: true,
+      reason: AI_RECONCILE_REASON
+    };
+  }
+  if (res.status === 'reserved' && !isD1RunningLockActive(state.lock)) {
+    return {
+      version: 1,
+      code: 'budget_reconcile_pending',
+      kvKey,
+      reservationId: typeof res.reservation_id === 'string' ? res.reservation_id : '',
+      status: res.status,
+      reconcilePending: true,
+      reason: AI_RECONCILE_REASON
+    };
+  }
+  return null;
+}
+
+async function checkD1TaskAdmission(env, kvKey) {
+  const state = await readD1TaskState(env, kvKey);
+  if (!state.ok) {
+    return { ok: false, status: 503, body: { ok: false, error: 'budget_unavailable', canGenerate: false } };
+  }
+  const res = state.reservation;
+  const running = isD1RunningLockActive(state.lock);
+  if (res) {
+    const rid = typeof res.reservation_id === 'string' ? res.reservation_id : '';
+    if (Number(res.reconcile_pending) === 1 || res.status === 'settle_unknown' || !running) {
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          ok: false,
+          error: 'budget_reconcile_pending',
+          reconcilePending: true,
+          canGenerate: false,
+          reservationId: rid,
+          reason: AI_RECONCILE_REASON
+        }
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        ok: false,
+        error: 'in_progress',
+        taskStatus: 'waiting',
+        task: { status: 'waiting', retryAfterSeconds: 3 },
+        retryAfterSeconds: 3,
+        reservationId: rid
+      }
+    };
+  }
+  if (running) {
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        ok: false,
+        error: 'in_progress',
+        taskStatus: 'waiting',
+        task: { status: 'waiting', retryAfterSeconds: 3 },
+        retryAfterSeconds: 3
+      }
+    };
+  }
+  return { ok: true };
+}
+
+async function claimD1TaskLock(env, kvKey, lease) {
+  if (!aiBudgetBound(env) || !kvKey || !lease || typeof lease.owner !== 'string') {
+    return { ok: false, status: 503, body: { ok: false, error: 'budget_unavailable', canGenerate: false } };
+  }
+  const nowMs = Date.now();
+  let result;
+  try {
+    result = await env.AI_BUDGET_DB.prepare(AI_TASK_LOCK_CLAIM_SQL)
+      .bind(kvKey, lease.owner, lease.deadline, nowMs)
+      .run();
+  } catch {
+    return { ok: false, status: 503, body: { ok: false, error: 'budget_unavailable', canGenerate: false } };
+  }
+  if (!result || result.success === false) {
+    return { ok: false, status: 503, body: { ok: false, error: 'budget_unavailable', canGenerate: false } };
+  }
+  if (!result.meta || result.meta.changes !== 1) {
+    const admission = await checkD1TaskAdmission(env, kvKey);
+    if (!admission.ok) return admission;
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        ok: false,
+        error: 'in_progress',
+        taskStatus: 'waiting',
+        task: { status: 'waiting', retryAfterSeconds: 3 },
+        retryAfterSeconds: 3
+      }
+    };
+  }
+  return { ok: true };
+}
+
+async function releaseD1TaskLock(env, kvKey, owner) {
+  if (!aiBudgetBound(env) || !kvKey || !owner) return false;
+  try {
+    const res = await env.AI_BUDGET_DB.prepare(AI_TASK_LOCK_RELEASE_SQL).bind(kvKey, owner).run();
+    return !!(res && res.success !== false);
+  } catch {
+    return false;
+  }
+}
+
+async function markAIReconcilePending(env, kvKey, details = {}) {
+  const reservationId = typeof details.reservationId === 'string' ? details.reservationId : '';
+  let d1Updated = false;
+  if (aiBudgetBound(env) && (reservationId || kvKey)) {
+    try {
+      const res = reservationId
+        ? await env.AI_BUDGET_DB.prepare(AI_BUDGET_MARK_RECONCILE_BY_ID_SQL).bind(reservationId, Date.now()).run()
+        : await env.AI_BUDGET_DB.prepare(AI_BUDGET_MARK_RECONCILE_BY_TASK_KEY_SQL).bind(kvKey, Date.now()).run();
+      d1Updated = !!(res && res.success !== false);
+    } catch {
+      d1Updated = false;
+    }
+  }
+  if (env && env.QL_KV && kvKey) {
+    const payload = {
+      version: 1,
+      code: 'budget_reconcile_pending',
+      kvKey,
+      reservationId,
+      reason: AI_RECONCILE_REASON,
+      createdAt: new Date().toISOString()
+    };
+    try {
+      await env.QL_KV.put(aiReconcileKey(kvKey), JSON.stringify(payload));
+    } catch { /* KV is advisory only; D1 holds the authoritative lock */ }
+  }
+  return d1Updated;
+}
 
 function aiBudgetBound(env) {
   try {
@@ -6715,6 +6973,11 @@ function isBudgetCheckConstraintError(err) {
   return /CHECK\s+constraint\s+failed|SQLITE_CONSTRAINT_CHECK|SQLITE_CONSTRAINT/i.test(msg);
 }
 
+function isTaskKeyUniqueConstraintError(err) {
+  const msg = String((err && (err.message || (err.cause && err.cause.message))) || err || '');
+  return /UNIQUE\s+constraint\s+failed|SQLITE_CONSTRAINT_UNIQUE/i.test(msg);
+}
+
 async function readWindowRows(env, dayKey, monthKey) {
   let result;
   try {
@@ -6755,7 +7018,7 @@ async function checkAIBudgetAvailable(env) {
   return { ok: true, exhausted: false };
 }
 
-async function reserveAIBudget(env, body) {
+async function reserveAIBudget(env, body, taskKeyOpt = null) {
   const cfg = readBudgetConfig(env);
   if (!aiBudgetBound(env) || !cfg.valid) return { ok: false, status: 503, error: 'budget_unavailable' };
   const validated = validateAIRequestBody(body);
@@ -6774,6 +7037,9 @@ async function reserveAIBudget(env, body) {
   if (cfg.monthlyCapCents < 1 || reserveCents > cfg.monthlyCapCents) {
     return { ok: false, status: 429, error: 'budget_exhausted', window: 'month' };
   }
+  const taskKey = typeof taskKeyOpt === 'string' && taskKeyOpt
+    ? taskKeyOpt
+    : (env && typeof env.AI_TASK_KEY === 'string' && env.AI_TASK_KEY ? env.AI_TASK_KEY : null);
   const { dayKey, monthKey, nowMs } = utcBudgetWindows();
   const reservationId = crypto.randomUUID();
   let batchResults;
@@ -6781,10 +7047,35 @@ async function reserveAIBudget(env, body) {
     batchResults = await env.AI_BUDGET_DB.batch([
       env.AI_BUDGET_DB.prepare(AI_BUDGET_RESERVE_LEDGER_SQL).bind(dayKey, 'day', cfg.dailyCapCents, reserveCents, nowMs),
       env.AI_BUDGET_DB.prepare(AI_BUDGET_RESERVE_LEDGER_SQL).bind(monthKey, 'month', cfg.monthlyCapCents, reserveCents, nowMs),
-      env.AI_BUDGET_DB.prepare(AI_BUDGET_INSERT_RESERVATION_SQL).bind(reservationId, dayKey, monthKey, reserveCents, nowMs)
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_INSERT_RESERVATION_SQL).bind(reservationId, taskKey, dayKey, monthKey, reserveCents, nowMs)
     ]);
   } catch (err) {
+    const uniqueErr = isTaskKeyUniqueConstraintError(err);
     const constraintErr = isBudgetCheckConstraintError(err);
+    if (taskKey && (uniqueErr || constraintErr)) {
+      const state = await readD1TaskState(env, taskKey);
+      if (!state.ok) {
+        return { ok: false, status: 503, error: 'budget_unavailable' };
+      }
+      if (state.reservation) {
+        const rid = typeof state.reservation.reservation_id === 'string' ? state.reservation.reservation_id : '';
+        if (Number(state.reservation.reconcile_pending) === 1 || state.reservation.status === 'settle_unknown') {
+          return {
+            ok: false,
+            status: 409,
+            error: 'budget_reconcile_pending',
+            reconcilePending: true,
+            canGenerate: false,
+            reservationId: rid,
+            reason: AI_RECONCILE_REASON
+          };
+        }
+        return { ok: false, status: 409, error: 'in_progress', reservationId: rid };
+      }
+      if (uniqueErr) {
+        return { ok: false, status: 409, error: 'in_progress' };
+      }
+    }
     const byKey = await readWindowRows(env, dayKey, monthKey);
     if (byKey) {
       for (const [windowType, key, cap] of [['day', dayKey, cfg.dailyCapCents], ['month', monthKey, cfg.monthlyCapCents]]) {
@@ -6799,6 +7090,9 @@ async function reserveAIBudget(env, body) {
         }
       }
     }
+    if (uniqueErr) {
+      return { ok: false, status: 409, error: 'in_progress' };
+    }
     if (constraintErr) {
       return { ok: false, status: 429, error: 'budget_exhausted', window: 'day' };
     }
@@ -6812,12 +7106,82 @@ async function reserveAIBudget(env, body) {
     ok: true,
     settled: false,
     reservationId,
+    taskKey,
     cents: reserveCents,
     dayKey,
     monthKey,
     inputCentsPerM: cfg.inputCentsPerM,
     outputCentsPerM: cfg.outputCentsPerM
   };
+}
+
+function guardBatchResultsOk(batchResults) {
+  return Array.isArray(batchResults) &&
+    batchResults.length === 4 &&
+    batchResults[0] &&
+    batchResults[0].success !== false &&
+    batchResults[0].meta &&
+    batchResults[0].meta.changes === 0 &&
+    batchResults.slice(1).every(r => r && r.success !== false && r.meta && r.meta.changes === 1);
+}
+
+async function unlockReservationById(env, sql, reservationId) {
+  let unlockRes;
+  try {
+    unlockRes = await env.AI_BUDGET_DB.prepare(sql)
+      .bind(reservationId, Date.now())
+      .run();
+  } catch {
+    return false;
+  }
+  return !!(unlockRes && unlockRes.success !== false && unlockRes.meta && unlockRes.meta.changes === 1);
+}
+
+async function releaseAIBudget(env, reservation) {
+  const res = reservation && reservation.reservation && typeof reservation.reservation === 'object' ? reservation.reservation : reservation;
+  if (!res || typeof res !== 'object') {
+    return { ok: false, released: false, error: 'budget_settlement_unknown' };
+  }
+  if (res.settled || res.released) {
+    return { ok: true, released: true, alreadyHandled: true };
+  }
+  if (typeof res.reservationId !== 'string' || !res.reservationId ||
+      !Number.isSafeInteger(res.cents) || res.cents <= 0 ||
+      typeof res.dayKey !== 'string' || !res.dayKey ||
+      typeof res.monthKey !== 'string' || !res.monthKey) {
+    return { ok: false, released: false, error: 'budget_settlement_unknown' };
+  }
+  if (!aiBudgetBound(env)) {
+    return { ok: false, released: false, error: 'budget_settlement_unknown' };
+  }
+  const nowMs = Date.now();
+  try {
+    const batchResults = await env.AI_BUDGET_DB.batch([
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_RELEASE_GUARD_SQL).bind(
+        res.reservationId, res.dayKey, res.monthKey, res.cents
+      ),
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_RELEASE_LEDGER_SQL).bind(
+        res.dayKey, res.dayKey, res.monthKey, res.cents, nowMs, res.reservationId
+      ),
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_RELEASE_LEDGER_SQL).bind(
+        res.monthKey, res.dayKey, res.monthKey, res.cents, nowMs, res.reservationId
+      ),
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_RELEASE_RESERVATION_SQL).bind(
+        res.reservationId, res.dayKey, res.monthKey, nowMs, res.cents
+      )
+    ]);
+    if (!guardBatchResultsOk(batchResults)) {
+      return { ok: false, released: false, error: 'budget_settlement_unknown' };
+    }
+    const unlocked = await unlockReservationById(env, AI_BUDGET_UNLOCK_RELEASED_SQL, res.reservationId);
+    if (!unlocked) {
+      return { ok: false, released: false, error: 'budget_settlement_unknown' };
+    }
+    res.released = true;
+    return { ok: true, released: true, reservationId: res.reservationId };
+  } catch {
+    return { ok: false, released: false, error: 'budget_settlement_unknown' };
+  }
 }
 
 function parseAIUsageTokens(usage) {
@@ -6888,6 +7252,9 @@ async function settleAIBudget(env, reservation, usageOrNull) {
   const nowMs = Date.now();
   try {
     const batchResults = await env.AI_BUDGET_DB.batch([
+      env.AI_BUDGET_DB.prepare(AI_BUDGET_SETTLE_GUARD_SQL).bind(
+        res.reservationId, res.dayKey, res.monthKey, res.cents, actualCents
+      ),
       env.AI_BUDGET_DB.prepare(AI_BUDGET_SETTLE_LEDGER_SQL).bind(
         res.dayKey, res.dayKey, res.monthKey, res.cents, actualCents, cappedExcess, nowMs, res.reservationId
       ),
@@ -6898,9 +7265,13 @@ async function settleAIBudget(env, reservation, usageOrNull) {
         res.reservationId, res.dayKey, res.monthKey, actualCents, cappedExcess, nowMs, res.cents
       )
     ]);
-    if (!Array.isArray(batchResults) || batchResults.length !== 3 ||
-        batchResults.some(r => !r || r.success === false || !r.meta || r.meta.changes !== 1)) {
+    if (!guardBatchResultsOk(batchResults)) {
       console.warn('ai budget: settlement unknown');
+      return { ok: false, settled: false, error: 'budget_settlement_unknown', actualCents, reservedCents: res.cents };
+    }
+    const unlocked = await unlockReservationById(env, AI_BUDGET_UNLOCK_SETTLED_SQL, res.reservationId);
+    if (!unlocked) {
+      console.warn('ai budget: settlement unlock unknown');
       return { ok: false, settled: false, error: 'budget_settlement_unknown', actualCents, reservedCents: res.cents };
     }
     res.settled = true;
@@ -7201,15 +7572,40 @@ async function requestModel(env, body) {
     }
     phase = 'budget';
     if (controller.signal.aborted) throw Error('model_timeout');
-    await reserveModelAttempt(env);
-    budgetRes = await reserveAIBudget(env, validatedBody.body);
+    budgetRes = await reserveAIBudget(env, validatedBody.body, env.AI_TASK_KEY);
     if (!budgetRes || !budgetRes.ok) {
+      if (budgetRes && budgetRes.error === 'budget_reconcile_pending') {
+        const recErr = Error('ai_budget_reconcile_pending');
+        if (typeof budgetRes.reservationId === 'string' && budgetRes.reservationId) recErr.reservationId = budgetRes.reservationId;
+        throw recErr;
+      }
+      if (budgetRes && budgetRes.error === 'in_progress') throw Error('ai_task_in_progress');
       if (budgetRes && budgetRes.error === 'budget_exhausted') throw Error('ai_budget_exhausted');
       if (budgetRes && budgetRes.error === 'request_too_large') throw Error('model_context_limit');
       if (budgetRes && (budgetRes.error === 'invalid_max_tokens' || budgetRes.error === 'invalid_request')) throw Error('model_request_invalid');
       throw Error('ai_budget_unavailable');
     }
-    if (controller.signal.aborted) throw Error('model_timeout');
+    try {
+      await reserveModelAttempt(env);
+      if (controller.signal.aborted) throw Error('model_timeout');
+    } catch (preFetchErr) {
+      let rel = null;
+      try {
+        rel = await releaseAIBudget(env, budgetRes);
+      } catch {
+        rel = { ok: false, released: false };
+      }
+      if (!rel || !rel.ok || !rel.released) {
+        const rid = budgetRes.reservationId;
+        await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: rid });
+        budgetRes = null;
+        const releaseErr = Error('ai_budget_settlement_unknown');
+        releaseErr.reservationId = rid;
+        throw releaseErr;
+      }
+      budgetRes = null;
+      throw preFetchErr;
+    }
     phase = 'fetch';
     let response;
     try {
@@ -7250,8 +7646,10 @@ async function requestModel(env, body) {
       settleRes = { ok: false, settled: false, error: 'budget_settlement_unknown' };
     }
     if (!settleRes || !settleRes.ok || !settleRes.settled) {
-      await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: budgetRes.reservationId });
+      const rid = budgetRes.reservationId;
+      await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: rid });
       const settleErr = Error('ai_budget_settlement_unknown');
+      settleErr.reservationId = rid;
       await saveModelDiagnostic(env, { phase: 'budget', code: safeModelError(settleErr), httpStatus, elapsedMs: Date.now() - started, timedOut: controller.signal.aborted });
       throw settleErr;
     }
@@ -7302,7 +7700,7 @@ async function handle(request, env) {
     const kvKey = `ql:${k.type}:${k.id.toLowerCase()}`;
     const hit = await env.QL_KV.get(kvKey, 'json');
     const status = await aiTaskStatus(env, kvKey, !!hit);
-    return json({ ...status, ok: true, found: !!hit, ql: hit || null, canGenerate: status.reconcilePending ? false : canGenerate(env) });
+    return json({ ...status, ok: true, found: !!hit, ql: hit || null, canGenerate: (status.reconcilePending || status.canGenerate === false) ? false : canGenerate(env) });
   }
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405);
   if ((request.headers.get('content-type') || '').indexOf('application/json') < 0) return json({ ok: false, error: 'content_type' }, 415);
@@ -7358,21 +7756,37 @@ function sanitizeAITask(value) {
 }
 async function aiTaskStatus(env, kvKey, found = false) {
   if (found) return { taskStatus: 'completed', task: { status: 'completed', retryAfterSeconds: 0 }, retryAfterSeconds: 0 };
-  const reconcile = await getAIReconcileLock(env, kvKey);
-  if (reconcile) {
-    const reason = (typeof reconcile.reason === 'string' && reconcile.reason) || AI_RECONCILE_REASON;
-    const task = {
-      status: 'failed',
-      error: 'budget_reconcile_pending',
-      detail: 'budget_settlement_unknown',
-      reason,
-      retryAfterSeconds: 0
-    };
-    return { taskStatus: 'failed', task, retryAfterSeconds: 0, reconcilePending: true, reason, canGenerate: false };
+  const d1State = await readD1TaskState(env, kvKey);
+  if (!d1State.ok) {
+    const task = { status: 'failed', error: 'budget_unavailable', retryAfterSeconds: 0 };
+    return { taskStatus: 'failed', task, retryAfterSeconds: 0, canGenerate: false, error: 'budget_unavailable' };
   }
-  const raw = await env.QL_KV.get('lock:' + kvKey);
+  const activeD1Running = isD1RunningLockActive(d1State.lock);
+  if (d1State.reservation) {
+    const rid = typeof d1State.reservation.reservation_id === 'string' ? d1State.reservation.reservation_id : '';
+    const isReconcile = Number(d1State.reservation.reconcile_pending) === 1 ||
+      d1State.reservation.status === 'settle_unknown' ||
+      (d1State.reservation.status === 'reserved' && !activeD1Running);
+    if (isReconcile) {
+      const task = {
+        status: 'failed',
+        error: 'budget_reconcile_pending',
+        detail: 'budget_settlement_unknown',
+        reason: AI_RECONCILE_REASON,
+        reservationId: rid,
+        retryAfterSeconds: 0
+      };
+      return { taskStatus: 'failed', task, retryAfterSeconds: 0, reconcilePending: true, reservationId: rid, reason: AI_RECONCILE_REASON, canGenerate: false };
+    }
+  }
+  if (activeD1Running) {
+    const task = { status: 'waiting', retryAfterSeconds: 3 };
+    return { taskStatus: 'waiting', task, retryAfterSeconds: 3 };
+  }
+  let raw = null, receipt = null;
+  try { raw = await env.QL_KV.get('lock:' + kvKey); } catch { raw = null; }
   const lease = parseAILease(raw);
-  const receipt = await env.QL_KV.get('ai:task:' + kvKey, 'json');
+  try { receipt = await env.QL_KV.get('ai:task:' + kvKey, 'json'); } catch { receipt = null; }
   let task = sanitizeAITask(receipt);
   if (raw) {
     // Unknown legacy locks retain their original TTL. A read never modifies them.
@@ -7380,7 +7794,7 @@ async function aiTaskStatus(env, kvKey, found = false) {
   } else if (task && task.status === 'waiting') {
     task = receipt.deadline <= Date.now() ? { status: 'failed', error: 'task_timeout', retryAfterSeconds: 0 } : { status: 'waiting', retryAfterSeconds: 3 };
   } else if (task && task.status === 'failed' && ['budget_settlement_unknown', 'budget_reconcile_pending'].includes(task.error)) {
-    // Once the authoritative reconcile lock has expired or been manually cleared, stale task receipts no longer block.
+    // Once the authoritative D1 reconcile lock has been manually reconciled, stale KV task receipts no longer block.
     task = { status: 'idle', retryAfterSeconds: 0 };
   }
   task = task || { status: 'idle', retryAfterSeconds: 0 };
@@ -7389,12 +7803,22 @@ async function aiTaskStatus(env, kvKey, found = false) {
 async function releaseAILease(env, request, kvKey, signal) {
   const lease = AI_LEASES.get(request);
   if (!lease) return;
-  if (await env.QL_KV.get('lock:' + kvKey) === JSON.stringify(lease) && !signal?.aborted) await env.QL_KV.delete('lock:' + kvKey);
+  await releaseD1TaskLock(env, kvKey, lease.owner);
+  try {
+    if (await env.QL_KV.get('lock:' + kvKey) === JSON.stringify(lease) && !signal?.aborted) await env.QL_KV.delete('lock:' + kvKey);
+  } catch { /* D1 lock already released; KV delete is best-effort */ }
   AI_LEASES.delete(request);
 }
 async function aiPut(env, key, value, options) {
   if (env.AI_TASK_SIGNAL && env.AI_TASK_SIGNAL.aborted) throw Error('task_timeout');
-  if (env.AI_TASK_LEASE && await env.QL_KV.get('lock:' + env.AI_TASK_KEY) !== JSON.stringify(env.AI_TASK_LEASE)) throw Error('task_cancelled');
+  if (env.AI_TASK_LEASE) {
+    const d1State = await readD1TaskState(env, env.AI_TASK_KEY);
+    if (!d1State.ok) throw Error('ai_budget_unavailable');
+    if (d1State.lock && d1State.lock.owner !== env.AI_TASK_LEASE.owner) throw Error('task_cancelled');
+    let kvLease = null;
+    try { kvLease = await env.QL_KV.get('lock:' + env.AI_TASK_KEY); } catch { kvLease = null; }
+    if (kvLease !== null && kvLease !== JSON.stringify(env.AI_TASK_LEASE)) throw Error('task_cancelled');
+  }
   if (env.AI_TASK_SIGNAL && env.AI_TASK_SIGNAL.aborted) throw Error('task_timeout');
   return env.QL_KV.put(key, value, options);
 }
@@ -7427,13 +7851,28 @@ async function runAITask(request, env, kvKey, work) {
     const receipt = { ...lease, status, error: payload.error, detail: payload.detail };
     if (payload.error === 'budget_settlement_unknown') {
       await aiHousekeeping(async () => {
-        if (!(await getAIReconcileLock(env, kvKey))) await markAIReconcilePending(env, kvKey);
+        const lock = await getAIReconcileLock(env, kvKey);
+        if (!lock || lock.unavailable) {
+          await markAIReconcilePending(env, kvKey, {
+            reservationId: typeof payload.reservationId === 'string' ? payload.reservationId : ''
+          });
+        }
       });
     }
-    // Only the observed owner may publish terminal status. KV is advisory, not CAS.
+    // Only the observed owner may publish terminal KV status. Authoritative lock lives in D1.
     await aiHousekeeping(async signal => {
-      if (lease && await env.QL_KV.get('lock:' + kvKey) === JSON.stringify(lease) && !signal.aborted) {
-        await env.QL_KV.put('ai:task:' + kvKey, JSON.stringify(receipt), { expirationTtl: 3600 });
+      if (!lease || signal.aborted) return;
+      let kvMatches = false;
+      try {
+        const kvVal = await env.QL_KV.get('lock:' + kvKey);
+        kvMatches = kvVal === JSON.stringify(lease);
+        if (kvVal === null) {
+          const d1State = await readD1TaskState(env, kvKey);
+          kvMatches = !!(d1State.ok && d1State.lock && d1State.lock.owner === lease.owner);
+        }
+      } catch { kvMatches = false; }
+      if (kvMatches && !signal.aborted) {
+        try { await env.QL_KV.put('ai:task:' + kvKey, JSON.stringify(receipt), { expirationTtl: 3600 }); } catch {}
       }
     });
     const task = sanitizeAITask(receipt) || { status, retryAfterSeconds: 0 };
@@ -7450,14 +7889,13 @@ async function gate(env, request, kvKey) {
   const auth = await verifyAccessIdentity(request, env);
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
   if (env.AI_ENABLED === 'off' || !env.LLM_API_KEY || !env.LLM_ENDPOINT || !env.LLM_MODEL) return json({ ok: false, error: 'generation_off' }, 503);
-  const reconcile = await getAIReconcileLock(env, kvKey);
-  if (reconcile) {
-    const reason = (typeof reconcile.reason === 'string' && reconcile.reason) || AI_RECONCILE_REASON;
-    return json({ ok: false, error: 'budget_reconcile_pending', reconcilePending: true, canGenerate: false, reason }, 409);
-  }
+  const d1Admission = await checkD1TaskAdmission(env, kvKey);
+  if (!d1Admission.ok) return json(d1Admission.body, d1Admission.status);
   const budget = await checkAIBudgetAvailable(env);
   if (!budget.ok) return json({ ok: false, error: budget.error }, budget.status);
-  if (await env.QL_KV.get('lock:' + kvKey)) return json({ ok: false, error: 'in_progress', ...await aiTaskStatus(env, kvKey) }, 409);
+  try {
+    if (await env.QL_KV.get('lock:' + kvKey)) return json({ ok: false, error: 'in_progress', ...await aiTaskStatus(env, kvKey) }, 409);
+  } catch { /* advisory KV lock read failure must not bypass D1 */ }
   const day = new Date().toISOString().slice(0, 10);
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const reservation = { dailyKey: `cap:${day}`, ipKey: `ip:${day}:${await sha(ip)}`, dailyReserved: false, ipReserved: false };
@@ -7471,14 +7909,21 @@ async function gate(env, request, kvKey) {
       return json({ ok: false, error: 'ip_cap' }, 429);
     }
     reservation.ipReserved = true;
-    if (await env.QL_KV.get('lock:' + kvKey)) {
-      await refund(env, request);
-      return json({ ok: false, error: 'in_progress', ...await aiTaskStatus(env, kvKey) }, 409);
-    }
+    try {
+      if (await env.QL_KV.get('lock:' + kvKey)) {
+        await refund(env, request);
+        return json({ ok: false, error: 'in_progress', ...await aiTaskStatus(env, kvKey) }, 409);
+      }
+    } catch { /* advisory KV lock read failure */ }
     const lease = { version: 1, owner: crypto.randomUUID(), deadline: Date.now() + AI_TASK_MS };
-    await env.QL_KV.put('lock:' + kvKey, JSON.stringify(lease), { expirationTtl: 180 });
+    const d1Claim = await claimD1TaskLock(env, kvKey, lease);
+    if (!d1Claim.ok) {
+      await refund(env, request);
+      return json(d1Claim.body, d1Claim.status);
+    }
     AI_LEASES.set(request, lease);
-    await env.QL_KV.put('ai:task:' + kvKey, JSON.stringify({ ...lease, status: 'waiting' }), { expirationTtl: 3600 });
+    try { await env.QL_KV.put('lock:' + kvKey, JSON.stringify(lease), { expirationTtl: 180 }); } catch {}
+    try { await env.QL_KV.put('ai:task:' + kvKey, JSON.stringify({ ...lease, status: 'waiting' }), { expirationTtl: 3600 }); } catch {}
     return null;
   } catch {
     await refund(env, request);
@@ -7505,6 +7950,8 @@ function safeModelError(error) {
   if (message === 'ai_budget_exhausted') return 'budget_exhausted';
   if (message === 'ai_budget_unavailable') return 'budget_unavailable';
   if (message === 'ai_budget_settlement_unknown') return 'budget_settlement_unknown';
+  if (message === 'ai_budget_reconcile_pending') return 'budget_reconcile_pending';
+  if (message === 'ai_task_in_progress') return 'in_progress';
   if (message === 'model_attempt_cap') return 'provider_budget';
   if (message === 'model_attempt_accounting') return 'budget_unavailable';
   if (/^model_http_(?:401|403)$/.test(message)) return 'provider_auth';
@@ -7517,14 +7964,25 @@ function safeModelError(error) {
 }
 function aiModelFailureResponse(error) {
   const message = String(error?.message || '');
+  const rid = error && typeof error.reservationId === 'string' && error.reservationId ? error.reservationId : '';
   if (message === 'ai_budget_exhausted') return json({ ok: false, error: 'budget_exhausted' }, 429);
-  if (message === 'ai_budget_unavailable') return json({ ok: false, error: 'budget_unavailable' }, 503);
-  if (message === 'ai_budget_settlement_unknown') return json({ ok: false, error: 'budget_settlement_unknown', canGenerate: false, reconcilePending: true, reason: AI_RECONCILE_REASON }, 503);
+  if (message === 'ai_budget_unavailable') return json({ ok: false, error: 'budget_unavailable', canGenerate: false }, 503);
+  if (message === 'ai_budget_reconcile_pending') {
+    const body = { ok: false, error: 'budget_reconcile_pending', canGenerate: false, reconcilePending: true, reason: AI_RECONCILE_REASON };
+    if (rid) body.reservationId = rid;
+    return json(body, 409);
+  }
+  if (message === 'ai_task_in_progress') return json({ ok: false, error: 'in_progress', taskStatus: 'waiting', task: { status: 'waiting', retryAfterSeconds: 3 }, retryAfterSeconds: 3 }, 409);
+  if (message === 'ai_budget_settlement_unknown') {
+    const body = { ok: false, error: 'budget_settlement_unknown', canGenerate: false, reconcilePending: true, reason: AI_RECONCILE_REASON };
+    if (rid) body.reservationId = rid;
+    return json(body, 503);
+  }
   return json({ ok: false, error: 'model_failed', detail: safeModelError(error) }, 502);
 }
 function retryableModelError(error) {
   const message = String(error?.message || '');
-  if (message === 'ai_budget_settlement_unknown') return false;
+  if (['ai_budget_settlement_unknown', 'ai_budget_reconcile_pending', 'ai_task_in_progress'].includes(message)) return false;
   return error instanceof SyntaxError || /^(?:model_(?:not_object|output_(?:json|truncated|shape|empty))|numbers_missing_from_translation|invalid_[a-z_]+|not_object|quote_not_in_abstract|numbers_not_in_(?:abstract|source):)/.test(message);
 }
 const hasCJK = s => /[一-鿿]/.test(s);
@@ -7880,7 +8338,7 @@ async function handleStudy(request, env, task, keys) {
   }
   if (request.method === 'GET') {
     const status = await aiTaskStatus(env, kvKey);
-    return json({ ...status, ok: true, found: false, [task]: null, cached: false, canGenerate: status.reconcilePending ? false : canGenerate(env) });
+    return json({ ...status, ok: true, found: false, [task]: null, cached: false, canGenerate: (status.reconcilePending || status.canGenerate === false) ? false : canGenerate(env) });
   }
   const blocked = await gate(env, request, kvKey);
   if (blocked) return blocked;
@@ -7975,7 +8433,7 @@ async function handleAI(request, env) {
     const kvKey = task === 'title' ? `tt:${k.type}:${k.id.toLowerCase()}` : `tr:v2:${k.type}:${k.id.toLowerCase()}`;
     const hit = await env.QL_KV.get(kvKey, 'json');
     const status = await aiTaskStatus(env, kvKey, !!hit);
-    return json({ ...status, ok: true, found: !!hit, [task === 'title' ? 'tt' : 'tr']: hit || null, canGenerate: status.reconcilePending ? false : canGenerate(env) });
+    return json({ ...status, ok: true, found: !!hit, [task === 'title' ? 'tt' : 'tr']: hit || null, canGenerate: (status.reconcilePending || status.canGenerate === false) ? false : canGenerate(env) });
   }
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405);
   if ((request.headers.get('content-type') || '').indexOf('application/json') < 0) return json({ ok: false, error: 'content_type' }, 415);

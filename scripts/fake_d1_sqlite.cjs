@@ -53,11 +53,12 @@ function splitStatements(sql) {
 
 const KEYWORDS = new Set([
   'SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'NOT', 'IN', 'IS', 'NULL', 'EXISTS',
-  'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'ORDER', 'BY', 'ASC', 'DESC', 'LIMIT',
+  'LIKE', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'ORDER', 'BY', 'ASC', 'DESC', 'LIMIT',
   'OFFSET', 'AS', 'INSERT', 'INTO', 'VALUES', 'ON', 'CONFLICT', 'DO', 'UPDATE',
   'SET', 'NOTHING', 'DELETE', 'CREATE', 'TABLE', 'IF', 'PRIMARY', 'KEY', 'UNIQUE',
-  'CHECK', 'DEFAULT', 'WITHOUT', 'ROWID', 'INDEX', 'DROP', 'TRUE', 'FALSE', 'PRAGMA',
-  'BEGIN', 'COMMIT', 'ROLLBACK', 'TRANSACTION', 'CONSTRAINT'
+  'CHECK', 'DEFAULT', 'WITHOUT', 'ROWID', 'INDEX', 'DROP', 'ALTER', 'RENAME', 'TO',
+  'ADD', 'COLUMN', 'TRUE', 'FALSE', 'PRAGMA', 'BEGIN', 'COMMIT', 'ROLLBACK',
+  'TRANSACTION', 'CONSTRAINT', 'UNION', 'ALL'
 ]);
 
 function tokenize(sql) {
@@ -216,6 +217,15 @@ class Parser {
       }
       if (this.matchKw('IN')) {
         left = { kind: 'in', expr: left, list: this.parseInList(), neg: false };
+        continue;
+      }
+      if (this.isKw('NOT') && this.isKw('LIKE', 1)) {
+        this.pos += 2;
+        left = { kind: 'like', expr: left, pattern: this.parseAdd(), neg: true };
+        continue;
+      }
+      if (this.matchKw('LIKE')) {
+        left = { kind: 'like', expr: left, pattern: this.parseAdd(), neg: false };
         continue;
       }
       const t = this.peek();
@@ -391,7 +401,59 @@ class Parser {
     if (this.matchKw('LIMIT')) {
       limit = this.parseExpr();
     }
-    return { kind: 'select', cols, from, where, orderBy, limit };
+    let union = null;
+    if (this.matchKw('UNION')) {
+      const all = this.matchKw('ALL');
+      union = { all, select: this.parseSelect() };
+    }
+    return { kind: 'select', cols, from, where, orderBy, limit, union };
+  }
+
+  parseColumnDef() {
+    const rawName = this.expectIdent();
+    const colName = rawName.toLowerCase();
+    let colType = '';
+    const nextTok = this.peek();
+    if (nextTok && nextTok.type === 'ident') {
+      colType = this.next().value.toUpperCase();
+    }
+    const colDef = {
+      name: colName,
+      rawName,
+      type: colType,
+      notNull: false,
+      hasDefault: false,
+      defaultExpr: null,
+      checks: [],
+      primaryKey: false,
+      unique: false
+    };
+    while (!this.isOp(',') && !this.isOp(')') && !this.eof()) {
+      if (this.matchKw('CONSTRAINT')) {
+        this.expectIdent();
+      } else if (this.matchKw('PRIMARY')) {
+        this.expectKw('KEY');
+        colDef.primaryKey = true;
+      } else if (this.matchKw('NOT')) {
+        this.expectKw('NULL');
+        colDef.notNull = true;
+      } else if (this.matchKw('NULL')) {
+        colDef.notNull = false;
+      } else if (this.matchKw('UNIQUE')) {
+        colDef.unique = true;
+      } else if (this.matchKw('DEFAULT')) {
+        colDef.hasDefault = true;
+        colDef.defaultExpr = this.parseUnary();
+      } else if (this.matchKw('CHECK')) {
+        this.expectOp('(');
+        colDef.checks.push(this.parseExpr());
+        this.expectOp(')');
+      } else {
+        // Consume unknown type modifier/constraint token safely.
+        this.next();
+      }
+    }
+    return colDef;
   }
 
   parseStatement() {
@@ -427,40 +489,9 @@ class Parser {
             this.expectOp(')');
             uniqueGroups.push(uCols);
           } else {
-            const colName = this.expectIdent().toLowerCase();
-            let colType = '';
-            const nextTok = this.peek();
-            if (nextTok && nextTok.type === 'ident') {
-              colType = this.next().value.toUpperCase();
-            }
-            const colDef = { name: colName, type: colType, notNull: false, hasDefault: false, defaultExpr: null, checks: [], primaryKey: false, unique: false };
-            while (!this.isOp(',') && !this.isOp(')')) {
-              if (this.matchKw('CONSTRAINT')) {
-                this.expectIdent();
-              } else if (this.matchKw('PRIMARY')) {
-                this.expectKw('KEY');
-                colDef.primaryKey = true;
-                primaryKey = [colName];
-              } else if (this.matchKw('NOT')) {
-                this.expectKw('NULL');
-                colDef.notNull = true;
-              } else if (this.matchKw('NULL')) {
-                colDef.notNull = false;
-              } else if (this.matchKw('UNIQUE')) {
-                colDef.unique = true;
-                uniqueGroups.push([colName]);
-              } else if (this.matchKw('DEFAULT')) {
-                colDef.hasDefault = true;
-                colDef.defaultExpr = this.parseUnary();
-              } else if (this.matchKw('CHECK')) {
-                this.expectOp('(');
-                colDef.checks.push(this.parseExpr());
-                this.expectOp(')');
-              } else {
-                // Consume unknown type modifier/constraint token safely.
-                this.next();
-              }
-            }
+            const colDef = this.parseColumnDef();
+            if (colDef.primaryKey) primaryKey = [colDef.name];
+            if (colDef.unique) uniqueGroups.push([colDef.name]);
             columns.push(colDef);
           }
           if (!this.matchOp(',')) break;
@@ -476,20 +507,46 @@ class Parser {
         const table = this.expectIdent().toLowerCase();
         this.expectOp('(');
         const cols = [];
+        const rawCols = [];
         do {
-          cols.push(this.expectIdent().toLowerCase());
+          const rawCol = this.expectIdent();
+          rawCols.push(rawCol);
+          cols.push(rawCol.toLowerCase());
           if (this.matchKw('ASC')) {} else if (this.matchKw('DESC')) {}
         } while (this.matchOp(','));
         this.expectOp(')');
-        return { kind: 'create_index', name, table, cols, unique, ifNotExists };
+        const where = this.matchKw('WHERE') ? this.parseExpr() : null;
+        return { kind: 'create_index', name, table, cols, rawCols, unique, ifNotExists, where };
       }
       throw new Error('Unsupported CREATE statement');
     }
     if (this.matchKw('DROP')) {
+      if (this.matchKw('TABLE')) {
+        const ifExists = this.matchKw('IF') ? (this.expectKw('EXISTS'), true) : false;
+        const name = this.expectIdent().toLowerCase();
+        return { kind: 'drop_table', name, ifExists };
+      }
+      if (this.matchKw('INDEX')) {
+        const ifExists = this.matchKw('IF') ? (this.expectKw('EXISTS'), true) : false;
+        const name = this.expectIdent().toLowerCase();
+        return { kind: 'drop_index', name, ifExists };
+      }
+      throw new Error('Unsupported DROP statement');
+    }
+    if (this.matchKw('ALTER')) {
       this.expectKw('TABLE');
-      const ifExists = this.matchKw('IF') ? (this.expectKw('EXISTS'), true) : false;
       const name = this.expectIdent().toLowerCase();
-      return { kind: 'drop_table', name, ifExists };
+      if (this.matchKw('RENAME')) {
+        this.expectKw('TO');
+        const newName = this.expectIdent().toLowerCase();
+        return { kind: 'alter_table', action: 'rename_to', name, newName };
+      }
+      if (this.matchKw('ADD')) {
+        this.matchKw('COLUMN');
+        const column = this.parseColumnDef();
+        return { kind: 'alter_table', action: 'add_column', name, column };
+      }
+      throw new Error('Unsupported ALTER TABLE statement');
     }
     if (this.isKw('SELECT')) return this.parseSelect();
     if (this.matchKw('INSERT')) {
@@ -599,6 +656,15 @@ function sqlEquals(a, b) {
   return a === b ? 1 : 0;
 }
 
+function sqlLike(val, pat) {
+  if (val === null || val === undefined || pat === null || pat === undefined) return null;
+  const regexStr = '^' + String(pat)
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/%/g, '[\\s\\S]*')
+    .replace(/_/g, '[\\s\\S]') + '$';
+  return new RegExp(regexStr, 'i').test(String(val)) ? 1 : 0;
+}
+
 class FakeSqliteEngine {
   constructor() {
     this.tables = new Map();
@@ -637,12 +703,18 @@ class FakeSqliteEngine {
         }
         if (expr.table) {
           const target = scope.aliases && scope.aliases[expr.table];
-          if (target && Object.prototype.hasOwnProperty.call(target, expr.col)) return target[expr.col];
+          if (target) {
+            if (Object.prototype.hasOwnProperty.call(target, expr.col)) return target[expr.col];
+            throw new Error('no such column: ' + expr.table + '.' + expr.rawCol);
+          }
           if (scope.row && (!scope.tableName || scope.tableName === expr.table)) {
             if (Object.prototype.hasOwnProperty.call(scope.row, expr.col)) return scope.row[expr.col];
+            if (scope.tableName === expr.table) {
+              throw new Error('no such column: ' + expr.table + '.' + expr.rawCol);
+            }
           }
           if (scope.parent) return this.evalExpr(expr, scope.parent, params);
-          return null;
+          throw new Error('no such column: ' + expr.table + '.' + expr.rawCol);
         }
         if (scope.row && Object.prototype.hasOwnProperty.call(scope.row, expr.col)) {
           return scope.row[expr.col];
@@ -660,6 +732,13 @@ class FakeSqliteEngine {
         const v = this.evalExpr(expr.expr, scope, params);
         const isNull = v === null || v === undefined;
         return (expr.neg ? !isNull : isNull) ? 1 : 0;
+      }
+      case 'like': {
+        const l = this.evalExpr(expr.expr, scope, params);
+        const r = this.evalExpr(expr.pattern, scope, params);
+        const matched = sqlLike(l, r);
+        if (matched === null) return null;
+        return expr.neg ? (matched ? 0 : 1) : matched;
       }
       case 'in': {
         const lhs = this.evalExpr(expr.expr, scope, params);
@@ -768,6 +847,111 @@ class FakeSqliteEngine {
     }
   }
 
+  validateIndexExprColumns(expr, tbl, colSet) {
+    if (!expr) return;
+    switch (expr.kind) {
+      case 'col': {
+        if (expr.table !== null && expr.table !== tbl.name) {
+          throw new Error('no such column: ' + expr.table + '.' + expr.rawCol);
+        }
+        if (!colSet.has(expr.col)) {
+          throw new Error('no such column: ' + (expr.table ? expr.table + '.' + expr.rawCol : expr.rawCol));
+        }
+        return;
+      }
+      case 'unary':
+      case 'isnull':
+        this.validateIndexExprColumns(expr.expr, tbl, colSet);
+        return;
+      case 'like':
+        this.validateIndexExprColumns(expr.expr, tbl, colSet);
+        this.validateIndexExprColumns(expr.pattern, tbl, colSet);
+        return;
+      case 'bin':
+        this.validateIndexExprColumns(expr.left, tbl, colSet);
+        this.validateIndexExprColumns(expr.right, tbl, colSet);
+        return;
+      case 'in':
+        this.validateIndexExprColumns(expr.expr, tbl, colSet);
+        if (expr.list.kind === 'subquery') {
+          throw new Error('subqueries prohibited in partial index WHERE clauses');
+        }
+        for (const it of expr.list.items) this.validateIndexExprColumns(it, tbl, colSet);
+        return;
+      case 'exists':
+      case 'scalar_subquery':
+        throw new Error('subqueries prohibited in partial index WHERE clauses');
+      case 'case':
+        if (expr.base) this.validateIndexExprColumns(expr.base, tbl, colSet);
+        for (const br of expr.branches) {
+          this.validateIndexExprColumns(br.cond, tbl, colSet);
+          this.validateIndexExprColumns(br.val, tbl, colSet);
+        }
+        if (expr.elseExpr) this.validateIndexExprColumns(expr.elseExpr, tbl, colSet);
+        return;
+      case 'call':
+        for (const arg of expr.args) this.validateIndexExprColumns(arg, tbl, colSet);
+        return;
+      default:
+        return;
+    }
+  }
+
+  validateIndexColumns(tbl, ast) {
+    const colSet = new Set(tbl.columns.map(c => c.name));
+    const rawCols = ast.rawCols || ast.cols;
+    for (let i = 0; i < ast.cols.length; i++) {
+      if (!colSet.has(ast.cols[i])) {
+        throw new Error('no such column: ' + rawCols[i]);
+      }
+    }
+    if (ast.where) {
+      this.validateIndexExprColumns(ast.where, tbl, colSet);
+    }
+  }
+
+  listSchemaRows() {
+    const rows = [];
+    for (const tbl of this.tables.values()) {
+      rows.push({
+        type: 'table',
+        name: tbl.name,
+        tbl_name: tbl.name,
+        rootpage: 2,
+        sql: tbl.sql || null
+      });
+    }
+    for (const idxAst of this.uniqueIndexes.values()) {
+      rows.push({
+        type: 'index',
+        name: idxAst.name,
+        tbl_name: idxAst.table,
+        rootpage: 3,
+        sql: idxAst.sql || null
+      });
+    }
+    return rows;
+  }
+
+  matchesPartialIndex(tbl, idxDef, row) {
+    if (!idxDef.where) return true;
+    const res = this.evalExpr(idxDef.where, { row, tableName: tbl.name }, []);
+    return sqlTruthy(res);
+  }
+
+  validateUniqueIndex(tbl, idxDef, row, ignoreIndex = -1) {
+    if (!this.matchesPartialIndex(tbl, idxDef, row)) return;
+    if (idxDef.cols.some(c => row[c] === null || row[c] === undefined)) return;
+    for (let i = 0; i < tbl.rows.length; i++) {
+      if (i === ignoreIndex) continue;
+      const other = tbl.rows[i];
+      if (!this.matchesPartialIndex(tbl, idxDef, other)) continue;
+      if (idxDef.cols.every(c => other[c] === row[c])) {
+        throw new Error(`SQLITE_CONSTRAINT: UNIQUE constraint failed: ${tbl.name}.${idxDef.cols.join(',')}`);
+      }
+    }
+  }
+
   validateRow(tbl, row, ignoreIndex = -1) {
     for (const col of tbl.columns) {
       const val = row[col.name];
@@ -797,14 +981,28 @@ class FakeSqliteEngine {
         }
       }
     }
+    for (const idxDef of (tbl.uniqueIndexes || [])) {
+      this.validateUniqueIndex(tbl, idxDef, row, ignoreIndex);
+    }
   }
 
   findConflictIndex(tbl, row, targetCols) {
-    const groups = targetCols ? [targetCols] : tbl.uniqueConstraints;
-    for (const grp of groups) {
+    const colsMatch = (a, b) => a.length === b.length && a.every((c, i) => c === b[i]);
+    for (const grp of tbl.uniqueConstraints) {
+      if (targetCols && !colsMatch(grp, targetCols)) continue;
       if (!grp.length || grp.some(c => row[c] === null || row[c] === undefined)) continue;
       for (let i = 0; i < tbl.rows.length; i++) {
         if (grp.every(c => tbl.rows[i][c] === row[c])) return i;
+      }
+    }
+    for (const idxDef of (tbl.uniqueIndexes || [])) {
+      if (targetCols && !colsMatch(idxDef.cols, targetCols)) continue;
+      if (!this.matchesPartialIndex(tbl, idxDef, row)) continue;
+      if (!idxDef.cols.length || idxDef.cols.some(c => row[c] === null || row[c] === undefined)) continue;
+      for (let i = 0; i < tbl.rows.length; i++) {
+        const other = tbl.rows[i];
+        if (!this.matchesPartialIndex(tbl, idxDef, other)) continue;
+        if (idxDef.cols.every(c => other[c] === row[c])) return i;
       }
     }
     return -1;
@@ -832,20 +1030,26 @@ class FakeSqliteEngine {
     return this.evalExpr(expr, scope, params);
   }
 
-  execSelect(stmt, params, parentScope = null) {
+  execSelect(stmt, params, parentScope = null, asTuples = false) {
     let sourceRows;
     let tableName = null;
     let aliasName = null;
+    let sourceCols = null;
     if (!stmt.from) {
       sourceRows = [{}];
     } else if (stmt.from.kind === 'subquery') {
-      sourceRows = this.execSelect(stmt.from.select, params, parentScope);
+      sourceRows = this.execSelect(stmt.from.select, params, parentScope, false);
       aliasName = stmt.from.alias;
+    } else if (stmt.from.table === 'sqlite_master' || stmt.from.table === 'sqlite_schema') {
+      tableName = stmt.from.table;
+      aliasName = stmt.from.alias;
+      sourceRows = this.listSchemaRows();
     } else {
       const tbl = this.tables.get(stmt.from.table);
       if (!tbl) throw new Error('no such table: ' + stmt.from.table);
       tableName = tbl.name;
       aliasName = stmt.from.alias;
+      sourceCols = tbl.columns.map(c => c.name);
       sourceRows = tbl.rows;
     }
 
@@ -857,59 +1061,93 @@ class FakeSqliteEngine {
       }
     }
 
+    let result;
     if (this.isAggregateSelect(stmt)) {
-      const outRow = {};
       const scope = { row: filtered[0] || {}, tableName, parent: parentScope };
-      stmt.cols.forEach((c, idx) => {
-        const key = c.alias || (c.expr.kind === 'col' ? c.expr.rawCol : `col_${idx}`);
-        outRow[key] = this.evalSelectExpr(c.expr, filtered, scope, params);
-      });
-      return [outRow];
-    }
-
-    const sorted = [...filtered];
-    if (stmt.orderBy.length) {
-      sorted.sort((ra, rb) => {
-        for (const ob of stmt.orderBy) {
-          const va = this.evalExpr(ob.expr, { row: ra, tableName, parent: parentScope }, params);
-          const vb = this.evalExpr(ob.expr, { row: rb, tableName, parent: parentScope }, params);
-          const cmp = sqlCompare(va, vb);
-          if (cmp !== 0) return ob.dir === 'DESC' ? -cmp : cmp;
-        }
-        return 0;
-      });
-    }
-
-    const limited = stmt.limit !== null
-      ? sorted.slice(0, Math.max(0, Number(this.evalExpr(stmt.limit, { row: {}, parent: parentScope }, params))))
-      : sorted;
-
-    return limited.map(r => {
-      const scope = { row: r, tableName, aliases: aliasName ? { [aliasName]: r } : null, parent: parentScope };
-      const out = {};
-      for (let i = 0; i < stmt.cols.length; i++) {
-        const c = stmt.cols[i];
-        if (c.expr.kind === 'star') {
-          Object.assign(out, r);
-          continue;
-        }
-        const key = c.alias || (c.expr.kind === 'col' ? c.expr.rawCol : `col_${i}`);
-        out[key] = this.evalExpr(c.expr, scope, params);
+      if (asTuples) {
+        result = [stmt.cols.map(c => this.evalSelectExpr(c.expr, filtered, scope, params))];
+      } else {
+        const outRow = {};
+        stmt.cols.forEach((c, idx) => {
+          const key = c.alias || (c.expr.kind === 'col' ? c.expr.rawCol : `col_${idx}`);
+          outRow[key] = this.evalSelectExpr(c.expr, filtered, scope, params);
+        });
+        result = [outRow];
       }
-      return out;
-    });
+    } else {
+      const sorted = [...filtered];
+      if (stmt.orderBy.length) {
+        sorted.sort((ra, rb) => {
+          for (const ob of stmt.orderBy) {
+            const va = this.evalExpr(ob.expr, { row: ra, tableName, parent: parentScope }, params);
+            const vb = this.evalExpr(ob.expr, { row: rb, tableName, parent: parentScope }, params);
+            const cmp = sqlCompare(va, vb);
+            if (cmp !== 0) return ob.dir === 'DESC' ? -cmp : cmp;
+          }
+          return 0;
+        });
+      }
+
+      const limited = stmt.limit !== null
+        ? sorted.slice(0, Math.max(0, Number(this.evalExpr(stmt.limit, { row: {}, parent: parentScope }, params))))
+        : sorted;
+
+      result = limited.map(r => {
+        const scope = { row: r, tableName, aliases: aliasName ? { [aliasName]: r } : null, parent: parentScope };
+        if (asTuples) {
+          const tuple = [];
+          for (const c of stmt.cols) {
+            if (c.expr.kind === 'star') {
+              const keys = sourceCols || Object.keys(r);
+              for (const k of keys) tuple.push(r[k] === undefined ? null : r[k]);
+              continue;
+            }
+            tuple.push(this.evalExpr(c.expr, scope, params));
+          }
+          return tuple;
+        }
+        const out = {};
+        for (let i = 0; i < stmt.cols.length; i++) {
+          const c = stmt.cols[i];
+          if (c.expr.kind === 'star') {
+            Object.assign(out, r);
+            continue;
+          }
+          const key = c.alias || (c.expr.kind === 'col' ? c.expr.rawCol : `col_${i}`);
+          out[key] = this.evalExpr(c.expr, scope, params);
+        }
+        return out;
+      });
+    }
+
+    if (stmt.union) {
+      const more = this.execSelect(stmt.union.select, params, parentScope, asTuples);
+      if (stmt.union.all) {
+        result = result.concat(more);
+      } else {
+        const seen = new Set(result.map(x => JSON.stringify(x)));
+        for (const item of more) {
+          const k = JSON.stringify(item);
+          if (!seen.has(k)) {
+            seen.add(k);
+            result.push(item);
+          }
+        }
+      }
+    }
+    return result;
   }
 
   exec(sql, params = []) {
     const stmts = splitStatements(sql);
     let last = { isSelect: false, rows: [], changes: 0 };
     for (const single of stmts) {
-      last = this.execSingle(parseSql(single), params);
+      last = this.execSingle(parseSql(single), params, single);
     }
     return last;
   }
 
-  execSingle(ast, params = []) {
+  execSingle(ast, params = [], rawSql = '') {
     switch (ast.kind) {
       case 'noop':
         return { isSelect: false, rows: [], changes: 0 };
@@ -926,7 +1164,9 @@ class FakeSqliteEngine {
           primaryKey: ast.primaryKey,
           tableChecks: ast.tableChecks,
           uniqueConstraints,
-          rows: []
+          uniqueIndexes: [],
+          rows: [],
+          sql: rawSql ? rawSql.replace(/;\s*$/, '') : null
         });
         return { isSelect: false, rows: [], changes: 0 };
       }
@@ -937,8 +1177,15 @@ class FakeSqliteEngine {
           if (ast.ifNotExists) return { isSelect: false, rows: [], changes: 0 };
           throw new Error(`index ${ast.name} already exists`);
         }
-        this.uniqueIndexes.set(ast.name, ast);
-        if (ast.unique) tbl.uniqueConstraints.push(ast.cols);
+        this.validateIndexColumns(tbl, ast);
+        if (ast.unique) {
+          const idxDef = { name: ast.name, cols: ast.cols, where: ast.where || null };
+          for (let i = 0; i < tbl.rows.length; i++) {
+            this.validateUniqueIndex(tbl, idxDef, tbl.rows[i], i);
+          }
+          tbl.uniqueIndexes.push(idxDef);
+        }
+        this.uniqueIndexes.set(ast.name, { ...ast, sql: rawSql ? rawSql.replace(/;\s*$/, '') : null });
         return { isSelect: false, rows: [], changes: 0 };
       }
       case 'drop_table': {
@@ -947,7 +1194,63 @@ class FakeSqliteEngine {
           throw new Error('no such table: ' + ast.name);
         }
         this.tables.delete(ast.name);
+        for (const [idxName, idxAst] of this.uniqueIndexes.entries()) {
+          if (idxAst.table === ast.name) this.uniqueIndexes.delete(idxName);
+        }
         return { isSelect: false, rows: [], changes: 0 };
+      }
+      case 'drop_index': {
+        const idxAst = this.uniqueIndexes.get(ast.name);
+        if (!idxAst) {
+          if (ast.ifExists) return { isSelect: false, rows: [], changes: 0 };
+          throw new Error('no such index: ' + ast.name);
+        }
+        this.uniqueIndexes.delete(ast.name);
+        const tbl = this.tables.get(idxAst.table);
+        if (tbl && tbl.uniqueIndexes) {
+          tbl.uniqueIndexes = tbl.uniqueIndexes.filter(idx => idx.name !== ast.name);
+        }
+        return { isSelect: false, rows: [], changes: 0 };
+      }
+      case 'alter_table': {
+        const tbl = this.tables.get(ast.name);
+        if (!tbl) throw new Error('no such table: ' + ast.name);
+        if (ast.action === 'rename_to') {
+          if (this.tables.has(ast.newName) || this.uniqueIndexes.has(ast.newName)) {
+            throw new Error(`there is already another table or index with this name: ${ast.newName}`);
+          }
+          this.tables.delete(ast.name);
+          tbl.name = ast.newName;
+          if (tbl.sql) {
+            const escaped = ast.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            tbl.sql = tbl.sql.replace(
+              new RegExp(`(CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?)["'\`]?${escaped}["'\`]?`, 'i'),
+              `$1${ast.newName}`
+            );
+          }
+          this.tables.set(ast.newName, tbl);
+          for (const idxAst of this.uniqueIndexes.values()) {
+            if (idxAst.table === ast.name) idxAst.table = ast.newName;
+          }
+          return { isSelect: false, rows: [], changes: 0 };
+        }
+        if (ast.action === 'add_column') {
+          if (tbl.columns.some(c => c.name === ast.column.name)) {
+            throw new Error('duplicate column name: ' + (ast.column.rawName || ast.column.name));
+          }
+          const defVal = ast.column.hasDefault ? this.evalExpr(ast.column.defaultExpr, { row: {} }, []) : null;
+          if (ast.column.notNull && defVal === null) {
+            throw new Error(`Cannot add a NOT NULL column with default value NULL`);
+          }
+          tbl.columns.push(ast.column);
+          if (ast.column.unique) tbl.uniqueConstraints.push([ast.column.name]);
+          for (let i = 0; i < tbl.rows.length; i++) {
+            tbl.rows[i][ast.column.name] = defVal;
+            this.validateRow(tbl, tbl.rows[i], i);
+          }
+          return { isSelect: false, rows: [], changes: 0 };
+        }
+        throw new Error('Unsupported ALTER TABLE action: ' + ast.action);
       }
       case 'select': {
         const rows = this.execSelect(ast, params);
@@ -969,9 +1272,8 @@ class FakeSqliteEngine {
             return exprs.map(e => this.evalExpr(e, { row: {} }, params));
           });
         } else {
-          const selected = this.execSelect(ast.source, params);
-          inputRows = selected.map(obj => {
-            const vals = Object.values(obj);
+          const selected = this.execSelect(ast.source, params, null, true);
+          inputRows = selected.map(vals => {
             if (vals.length !== colNames.length) {
               throw new Error(`table ${tbl.name} has ${colNames.length} columns but ${vals.length} values were supplied`);
             }

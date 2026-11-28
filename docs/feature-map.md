@@ -484,8 +484,8 @@
 | brief-completed | 已生成综述或讨论提纲 | `.brief-done` | visible | SKIP: 需要远程模型任务状态；离线遍历不提交生成请求 |
 | ai-brief-read-only | 匿名或未开放生成时保留讨论提纲只读读取入口 | `#huddleModalBody .brief-box [data-action="brief-check"][data-mode="huddle"]` | visible | SKIP: 需要模拟 /api/ai?task=status 返回 canGenerate:false；由 scripts/test_brief_feedback_ui.py 覆盖 |
 | ai-digest-read-only | 匿名或未开放生成时保留综述只读缓存读取入口 | `#aiDigest .brief-box [data-action="brief-check"][data-mode="digest"]` | attached | SKIP: 需要模拟 /api/ai?task=status 返回 canGenerate:false；由 scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖 |
-| ai-access-budget-blocked | 权限、预算或结算未知拦截后隐藏生成与重试并提示原因 | `.study-box .study-error[role="status"]` | visible | SKIP: 需要模拟 POST 拦截响应；由 scripts/test_ai_waiting_ui.cjs 与 scripts/test_study_ui.cjs 覆盖 |
-| ai-brief-blocked | 综述或讨论提纲被权限、预算或结算未知拦截时禁用重试并保留只读读取 | `.brief-box .ql-meta[role="status"]` | visible | SKIP: 需要模拟 POST 拦截响应；由 scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖 |
+| ai-access-budget-blocked | 权限、预算或待对账锁定后隐藏生成与重试并提示原因 | `.study-box .study-error[role="status"]` | visible | SKIP: 需要模拟 POST/GET 拦截响应；由 scripts/test_ai_access_budget.cjs、scripts/test_ai_waiting_ui.cjs 与 scripts/test_study_ui.cjs 覆盖 |
+| ai-brief-blocked | 综述或讨论提纲被权限、预算或待对账锁定拦截时禁用重试并保留只读读取 | `.brief-box .ql-meta[role="status"]` | visible | SKIP: 需要模拟 POST/GET 拦截响应；由 scripts/test_ai_access_budget.cjs、scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖 |
 | topic-pop-open | 展开文章主题筛选 | `[data-qf-topic-all]` | visible | [{"goto":"/?mode=library&lane=all"},{"click":"[data-qf=\"topic\"]"}] |
 | requests-empty | 本浏览器申请记录为空 | `#requestsModalBody .empty-state` | text:当前浏览器还没有已确认的全文申请记录 | [{"click":"#openRequestsBtn"}] |
 | request-ingested | 申请：已入库、显示真实归类和阅读详情 | `.req-item:has(.req-classification) .req-status-badge` | text:已入库 | SKIP: 需要本地申请记录和模拟任务/快照，由 scripts/test_request_loop_ui.py 覆盖 |

@@ -282,15 +282,40 @@ async function requestModel(env, body) {
     }
     phase = 'budget';
     if (controller.signal.aborted) throw Error('model_timeout');
-    await reserveModelAttempt(env);
-    budgetRes = await reserveAIBudget(env, validatedBody.body);
+    budgetRes = await reserveAIBudget(env, validatedBody.body, env.AI_TASK_KEY);
     if (!budgetRes || !budgetRes.ok) {
+      if (budgetRes && budgetRes.error === 'budget_reconcile_pending') {
+        const recErr = Error('ai_budget_reconcile_pending');
+        if (typeof budgetRes.reservationId === 'string' && budgetRes.reservationId) recErr.reservationId = budgetRes.reservationId;
+        throw recErr;
+      }
+      if (budgetRes && budgetRes.error === 'in_progress') throw Error('ai_task_in_progress');
       if (budgetRes && budgetRes.error === 'budget_exhausted') throw Error('ai_budget_exhausted');
       if (budgetRes && budgetRes.error === 'request_too_large') throw Error('model_context_limit');
       if (budgetRes && (budgetRes.error === 'invalid_max_tokens' || budgetRes.error === 'invalid_request')) throw Error('model_request_invalid');
       throw Error('ai_budget_unavailable');
     }
-    if (controller.signal.aborted) throw Error('model_timeout');
+    try {
+      await reserveModelAttempt(env);
+      if (controller.signal.aborted) throw Error('model_timeout');
+    } catch (preFetchErr) {
+      let rel = null;
+      try {
+        rel = await releaseAIBudget(env, budgetRes);
+      } catch {
+        rel = { ok: false, released: false };
+      }
+      if (!rel || !rel.ok || !rel.released) {
+        const rid = budgetRes.reservationId;
+        await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: rid });
+        budgetRes = null;
+        const releaseErr = Error('ai_budget_settlement_unknown');
+        releaseErr.reservationId = rid;
+        throw releaseErr;
+      }
+      budgetRes = null;
+      throw preFetchErr;
+    }
     phase = 'fetch';
     let response;
     try {
@@ -331,8 +356,10 @@ async function requestModel(env, body) {
       settleRes = { ok: false, settled: false, error: 'budget_settlement_unknown' };
     }
     if (!settleRes || !settleRes.ok || !settleRes.settled) {
-      await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: budgetRes.reservationId });
+      const rid = budgetRes.reservationId;
+      await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: rid });
       const settleErr = Error('ai_budget_settlement_unknown');
+      settleErr.reservationId = rid;
       await saveModelDiagnostic(env, { phase: 'budget', code: safeModelError(settleErr), httpStatus, elapsedMs: Date.now() - started, timedOut: controller.signal.aborted });
       throw settleErr;
     }
@@ -383,7 +410,7 @@ async function handle(request, env) {
     const kvKey = `ql:${k.type}:${k.id.toLowerCase()}`;
     const hit = await env.QL_KV.get(kvKey, 'json');
     const status = await aiTaskStatus(env, kvKey, !!hit);
-    return json({ ...status, ok: true, found: !!hit, ql: hit || null, canGenerate: status.reconcilePending ? false : canGenerate(env) });
+    return json({ ...status, ok: true, found: !!hit, ql: hit || null, canGenerate: (status.reconcilePending || status.canGenerate === false) ? false : canGenerate(env) });
   }
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405);
   if ((request.headers.get('content-type') || '').indexOf('application/json') < 0) return json({ ok: false, error: 'content_type' }, 415);

@@ -332,7 +332,7 @@ async function handleStudy(request, env, task, keys) {
   }
   if (request.method === 'GET') {
     const status = await aiTaskStatus(env, kvKey);
-    return json({ ...status, ok: true, found: false, [task]: null, cached: false, canGenerate: status.reconcilePending ? false : canGenerate(env) });
+    return json({ ...status, ok: true, found: false, [task]: null, cached: false, canGenerate: (status.reconcilePending || status.canGenerate === false) ? false : canGenerate(env) });
   }
   const blocked = await gate(env, request, kvKey);
   if (blocked) return blocked;
@@ -427,7 +427,7 @@ async function handleAI(request, env) {
     const kvKey = task === 'title' ? `tt:${k.type}:${k.id.toLowerCase()}` : `tr:v2:${k.type}:${k.id.toLowerCase()}`;
     const hit = await env.QL_KV.get(kvKey, 'json');
     const status = await aiTaskStatus(env, kvKey, !!hit);
-    return json({ ...status, ok: true, found: !!hit, [task === 'title' ? 'tt' : 'tr']: hit || null, canGenerate: status.reconcilePending ? false : canGenerate(env) });
+    return json({ ...status, ok: true, found: !!hit, [task === 'title' ? 'tt' : 'tr']: hit || null, canGenerate: (status.reconcilePending || status.canGenerate === false) ? false : canGenerate(env) });
   }
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405);
   if ((request.headers.get('content-type') || '').indexOf('application/json') < 0) return json({ ok: false, error: 'content_type' }, 415);

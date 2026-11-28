@@ -2080,7 +2080,7 @@
         else if (j.error === 'in_progress' || aiTaskStatus(j) === 'waiting') { paper._ttState = 'waiting'; paper._ttMsg = aiWaitingMessage(j); }
         else {
           const blocked = aiGenerationBlocked(j) || j.canGenerate === false;
-          paper._ttState = blocked ? 'off' : '';
+          paper._ttState = blocked ? 'off' : 'ready';
           paper._ttMsg = aiErrorMessage(j, 'title');
           if (blocked && !aiReconcileBlocked(j) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
         }
@@ -2090,6 +2090,7 @@
   }
   function aiTitleCheck(paper) {
     const k = trKeyOf(paper); if (!k || paper._ttState === 'checking' || paper._ttState === 'loading') return;
+    const previous = paper._ttState;
     const current = paperTask(paper, '_tt'); paper._ttState = 'checking';
     aiRun({ url: '/api/ai?task=title&k=' + encodeURIComponent(k), current,
       ok: j => {
@@ -2097,11 +2098,25 @@
         if (!j?.ok && !reconcile) throw Error('Title lookup unavailable');
         const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
         const canGen = aiAvail && !reconcile && j.canGenerate !== false;
+        const status = aiTaskStatus(j);
         if (j.found && j.tt?.title_zh) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; }
-        else if (reconcile || ['idle', 'failed'].includes(aiTaskStatus(j))) {
-          paper._ttState = !canGen ? 'off' : '';
-          paper._ttMsg = (reconcile || aiTaskStatus(j) === 'failed') ? aiErrorMessage({...j, ...(j.task || {})}, 'title') : (!canGen ? '' : '上次任务已结束，未查到标题译文。可点击重试。');
-        } else { paper._ttState = 'waiting'; paper._ttMsg = aiWaitingMessage(j); }
+        else if (reconcile) {
+          paper._ttState = 'off';
+          paper._ttMsg = aiErrorMessage({ ...j, ...(j.task || {}) }, 'title');
+        } else if (status === 'waiting' || status === 'completed' || (previous === 'waiting' && !status)) {
+          paper._ttState = 'waiting';
+          paper._ttMsg = aiWaitingMessage(j);
+        } else if (!canGen) {
+          paper._ttState = 'off';
+          paper._ttMsg = status === 'failed'
+            ? aiErrorMessage({ ...j, ...(j.task || {}) }, 'title')
+            : (j.canGenerate === false ? (typeof j.reason === 'string' && j.reason ? j.reason : '当前暂不可生成标题译文；已有缓存仍可阅读。') : '');
+        } else {
+          paper._ttState = 'ready';
+          paper._ttMsg = status === 'failed'
+            ? aiErrorMessage({ ...j, ...(j.task || {}) }, 'title')
+            : (previous === 'waiting' ? '上次任务已结束，未查到标题译文。可点击重试。' : '');
+        }
       },
       fail: () => { paper._ttState = 'waiting'; paper._ttMsg = '已有标题译文读取失败，请重查；没有重新调用模型。'; },
       after: () => rerenderReader(paper) });
@@ -3944,9 +3959,32 @@
         if (s === 'off') return paper._aiMsg
           ? `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" style="color:#b45309;" role="status">${esc(paper._aiMsg)}</p></div>`
           : '';
-        if (s === 'noabs') return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
+        if (s === 'noabs') {
+          const ttKey = typeof trKeyOf === 'function' ? trKeyOf(paper) : (paper.pmid ? 'pmid:' + paper.pmid : (paper.doi ? 'doi:' + String(paper.doi).toLowerCase() : ''));
+          const ts = paper._ttState;
+          let ttControl = '';
+          if (!paper.titleZh && ttKey) {
+            if (ts === 'ready') {
+              ttControl = aiAvail
+                ? `<button class="btn-sm" data-action="ai-title" data-paper-id="${esc(paper.id)}">只翻译标题</button>`
+                : '<span class="ql-meta" role="status">当前暂不可生成标题译文；已有缓存仍可阅读。</span>';
+            } else if (ts === 'loading') {
+              ttControl = `<button class="btn-sm" data-action="ai-title" data-paper-id="${esc(paper.id)}" disabled>只翻译标题</button>`;
+            } else if (ts === 'waiting') {
+              ttControl = `<button class="btn-sm" data-action="title-check" data-paper-id="${esc(paper.id)}">读取已有标题译文</button>`;
+            } else if (ts === 'off') {
+              if (!paper._ttMsg) {
+                ttControl = `<span class="ql-meta" role="status">${typeof AI_AVAIL !== 'undefined' && AI_AVAIL === null ? '正在检查服务状态…' : '当前暂不可生成标题译文；已有缓存仍可阅读。'}</span>`;
+              }
+            } else {
+              ttControl = '<span class="ql-meta" role="status">正在检查已有标题译文…</span>';
+            }
+          }
+          const ttMsgHtml = paper._ttMsg ? `<span class="ql-meta" style="color:#b45309;" role="status"> ${esc(paper._ttMsg)}</span>` : '';
+          return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
           <p class="ql-meta">本次已完成的公开来源查询未取得可用摘要，因此未生成 AI 速览。请查看官方原文；页面展示的摘要与服务本次可验证的来源可能不同。</p>
-          ${!paper.titleZh && paper._ttState !== 'off' && (aiAvail || ['waiting','checking'].includes(paper._ttState)) ? `<button class="btn-sm" data-action="${['waiting','checking'].includes(paper._ttState) ? 'title-check' : 'ai-title'}" data-paper-id="${esc(paper.id)}"${['loading','checking'].includes(paper._ttState) ? ' disabled' : ''}>${['waiting','checking'].includes(paper._ttState) ? '读取已有标题译文' : '只翻译标题'}</button>` : ''}${paper._ttMsg ? `<span class="ql-meta" style="color:#b45309;" role="status"> ${esc(paper._ttMsg)}</span>` : ''}</div>`;
+          ${ttControl}${ttMsgHtml}</div>`;
+        }
         if (s === 'waiting' || s === 'lookup-error') return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" role="status">${esc(paper._aiMsg || aiWaitingMessage())}</p><button class="btn-sm" data-action="ai-check" data-paper-id="${esc(paper.id)}">读取已有 AI 速览</button></div>`;
         if (s === 'checking') return '<div class="drawer-section quicklook ai-ask"><p class="ql-meta" role="status">正在读取已有 AI 速览…</p></div>';
         if (s === 'loading') return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta">正在读取公开摘要并生成 AI 速览，请稍候…${paper._aiSlow ? '用时较长，无需重复点击。' : ''}</p></div>`;
@@ -4105,6 +4143,9 @@
 
     if (!paper.weeklyPick) {
       if (!paper.hasDraft && !quicklookOf(paper) && partsReady('quicklooks', 'pregenerated')) aiApiCheck(paper);
+      if (!paper.hasDraft && !quicklookOf(paper) && !paper.titleZh && paper._aiState === 'noabs' && !paper._ttState && (paper.summary || (paper.abstractSections || []).some(sec => sec && sec.text)) && partsReady('quicklooks', 'pregenerated') && typeof aiTitleCheck === 'function') {
+        aiTitleCheck(paper);
+      }
       if (partsReady('pregenerated')) {
         trCheck(paper);
         studyCheck(paper);

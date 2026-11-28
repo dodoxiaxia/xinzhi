@@ -847,7 +847,7 @@ async function runBackend(backend) {
     // must NOT trigger a second upstream call via withRetry and must return 503 budget_settlement_unknown!
     const hUnknown = openHarness({
       jwksKeys: [keyA.jwk],
-      d1Opts: { failBatchUnknown: (_sql, stmts) => Array.isArray(stmts) && stmts[0] && /UPDATE ai_budget_ledger/i.test(stmts[0]._sql) },
+      d1Opts: { failBatchUnknown: (_sql, stmts) => Array.isArray(stmts) && stmts.some(s => s && /UPDATE ai_budget_ledger/i.test(s._sql)) },
       onModel: () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{bad-json' } }] })
     });
     const jwtU = await tokenFor(keyA, hUnknown.getNowSec());
@@ -1017,7 +1017,7 @@ async function runBackend(backend) {
       usage: { prompt_tokens: 1000, completion_tokens: 500 },
       d1Opts: {
         failBatchUnknown: (_sql, stmts) =>
-          dropSettlementReceipt && Array.isArray(stmts) && stmts[0] && /UPDATE ai_budget_ledger/i.test(stmts[0]._sql)
+          dropSettlementReceipt && Array.isArray(stmts) && stmts.some(s => s && /UPDATE ai_budget_ledger/i.test(s._sql))
       }
     });
     const jwt = await tokenFor(keyA, h.getNowSec());
@@ -1084,8 +1084,25 @@ async function runBackend(backend) {
     assert.equal(h.stats.model, 3);
     assert.equal(h.d1Wrap.reservations().length, 3);
 
-    // Manual deletion of KV lock restores GET & POST even within 1h when ai:task:<kvKey> is still present.
+    // Deleting only the advisory KV lock MUST NOT unlock GET or POST when D1 still holds reconcile_pending = 1.
     h.stores.delete('ai:reconcile:study:v1:pmid:111');
+    h.stores.delete('ai:task:study:v1:pmid:111');
+    const getStillLocked = await h.call('/api/ai?task=study&k=pmid:111');
+    assert.equal(getStillLocked.body.canGenerate, false);
+    assert.equal(getStillLocked.body.reconcilePending, true);
+    assert.equal(getStillLocked.body.reservationId, resAfterFirst[0].reservation_id);
+    const postStillLocked = await h.call('/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwt },
+      body: JSON.stringify({ task: 'study', pmid: '111' })
+    });
+    assert.equal(postStillLocked.status, 409);
+    assert.equal(postStillLocked.body.error, 'budget_reconcile_pending');
+    assert.equal(h.stats.model, 3, 'Deleting KV lock must not permit second paid model call');
+
+    // Manual D1 reconciliation clears reconcile_pending = 0 and immediately restores GET & POST.
+    h.d1Wrap.db.prepare('UPDATE ai_budget_reservations SET reconcile_pending = 0, updated_at = ? WHERE reservation_id = ?')
+      .run(Date.now(), resAfterFirst[0].reservation_id);
     const getCleared = await h.call('/api/ai?task=study&k=pmid:111');
     assert.equal(getCleared.body.canGenerate, true);
     assert.equal(getCleared.body.taskStatus, 'idle');
@@ -1097,7 +1114,9 @@ async function runBackend(backend) {
     assert.equal(postCleared.status, 200);
     assert.equal(postCleared.body.found, true);
 
-    // Cover all 6 generation paths (ql, translate, title, brief, study, compare) for reconcile lock + expiry + cache-hit compatibility.
+    // Cover all 6 generation paths (ql, translate, title, brief[digest+huddle], study, compare)
+    // for D1 reconcile lock (both committed-lost-receipt AND pre-commit failure), no auto-expiry after 24h,
+    // manual D1 reconciliation recovery, and cache-hit compatibility.
     const sixLockCases = [
       {
         name: 'ql',
@@ -1130,11 +1149,21 @@ async function runBackend(backend) {
         expectCanGenOnHit: true
       },
       {
-        name: 'brief',
+        name: 'brief-digest',
         postUrl: '/api/ai',
         postBody: { task: 'brief', mode: 'digest', items: [{ pmid: '111' }, { pmid: '222' }] },
         getUrl: '/api/ai?task=brief&mode=digest&keys=' + encodeURIComponent(JSON.stringify(['pmid:111', 'pmid:222'])),
         kvKey: 'br:digest:' + await h.ctx.sha('pmid:111|pmid:222'),
+        cacheVal: { theme: '主题', papers: [{ n: 1, point: '一' }, { n: 2, point: '二' }], refs: [{ n: 1, title: 'A' }, { n: 2, title: 'B' }], compare: '对比', questions: ['q1', 'q2', 'q3'], caveat: '边界' },
+        field: 'brief',
+        expectCanGenOnHit: false
+      },
+      {
+        name: 'brief-huddle',
+        postUrl: '/api/ai',
+        postBody: { task: 'brief', mode: 'huddle', items: [{ pmid: '111' }, { pmid: '222' }] },
+        getUrl: '/api/ai?task=brief&mode=huddle&keys=' + encodeURIComponent(JSON.stringify(['pmid:111', 'pmid:222'])),
+        kvKey: 'br:huddle:' + await h.ctx.sha('pmid:111|pmid:222'),
         cacheVal: { theme: '主题', papers: [{ n: 1, point: '一' }, { n: 2, point: '二' }], refs: [{ n: 1, title: 'A' }, { n: 2, title: 'B' }], compare: '对比', questions: ['q1', 'q2', 'q3'], caveat: '边界' },
         field: 'brief',
         expectCanGenOnHit: false
@@ -1167,7 +1196,7 @@ async function runBackend(backend) {
         usage: { prompt_tokens: 100, completion_tokens: 50 },
         d1Opts: {
           failBatchUnknown: (_sql, stmts) =>
-            dropThis && Array.isArray(stmts) && stmts[0] && /UPDATE ai_budget_ledger/i.test(stmts[0]._sql)
+            dropThis && Array.isArray(stmts) && stmts.some(s => s && /UPDATE ai_budget_ledger/i.test(s._sql))
         }
       });
       const jwt6 = await tokenFor(keyA, h6.getNowSec());
@@ -1179,9 +1208,12 @@ async function runBackend(backend) {
       assert.equal(p1.status, 503, `${tc.name} first POST must be 503`);
       assert.equal(p1.body.error, 'budget_settlement_unknown', `${tc.name} error`);
       assert.equal(h6.stats.model, 1, `${tc.name} model count after 1st POST`);
-      assert.equal(h6.d1Wrap.reservations().length, 1, `${tc.name} reservation count after 1st POST`);
-      assert.equal(h6.d1Wrap.reservations()[0].status, 'settled', `${tc.name} committed settled`);
-      assert(h6.stores.has('ai:reconcile:' + tc.kvKey), `${tc.name} reconcile KV lock created`);
+      const resRows6 = h6.d1Wrap.reservations();
+      assert.equal(resRows6.length, 1, `${tc.name} reservation count after 1st POST`);
+      assert.equal(resRows6[0].status, 'settled', `${tc.name} committed settled`);
+      assert.equal(resRows6[0].task_key, tc.kvKey, `${tc.name} D1 lock carries task_key`);
+      assert.equal(resRows6[0].reconcile_pending, 1, `${tc.name} D1 lock carries reconcile_pending=1`);
+      assert(typeof resRows6[0].reservation_id === 'string' && resRows6[0].reservation_id.length > 0);
 
       dropThis = false;
       const gLocked = await h6.call(tc.getUrl);
@@ -1189,6 +1221,7 @@ async function runBackend(backend) {
       assert.equal(gLocked.body.found, false);
       assert.equal(gLocked.body.canGenerate, false, `${tc.name} locked GET must return canGenerate:false`);
       assert.equal(gLocked.body.reconcilePending, true);
+      assert.equal(gLocked.body.reservationId, resRows6[0].reservation_id);
       assert(typeof gLocked.body.reason === 'string' && gLocked.body.reason.length > 0);
 
       // Anonymous POST on locked key still fails closed with 403 login_required.
@@ -1208,6 +1241,7 @@ async function runBackend(backend) {
       assert.equal(p2.status, 409, `${tc.name} second POST must be 409`);
       assert.equal(p2.body.error, 'budget_reconcile_pending');
       assert.equal(p2.body.canGenerate, false);
+      assert.equal(p2.body.reservationId, resRows6[0].reservation_id);
       assert.equal(h6.stats.model, 1, `${tc.name} second POST must not call model`);
       assert.equal(h6.d1Wrap.reservations().length, 1, `${tc.name} second POST must not reserve D1`);
 
@@ -1230,22 +1264,711 @@ async function runBackend(backend) {
         h6.stores.delete(tc.kvKey);
       }
 
-      // Advance clock past 24h TTL -> lock expires -> GET recovers canGenerate & POST succeeds!
-      h6.setNowMs(Date.UTC(2026, 10, 16, 12, 0, 1));
-      const jwtExpired = await tokenFor(keyA, h6.getNowSec());
-      const gExpired = await h6.call(tc.getUrl);
-      assert.equal(gExpired.status, 200);
-      assert.equal(gExpired.body.found, false);
-      if (tc.expectCanGenOnHit) assert.equal(gExpired.body.canGenerate, true, `${tc.name} GET recovers after TTL`);
-      assert.equal(gExpired.body.reconcilePending, undefined);
-      const pRecovered = await h6.call(tc.postUrl, {
+      // Advance clock past 24h+ -> D1 lock MUST NOT auto-expire! Only manual D1 reconciliation releases it.
+      h6.setNowMs(Date.UTC(2026, 10, 17, 12, 0, 1));
+      const jwtLater = await tokenFor(keyA, h6.getNowSec());
+      const gStillBlocked = await h6.call(tc.getUrl);
+      assert.equal(gStillBlocked.status, 200);
+      assert.equal(gStillBlocked.body.canGenerate, false, `${tc.name} D1 lock must NOT auto-expire after 24h`);
+      assert.equal(gStillBlocked.body.reconcilePending, true);
+      const pStillBlocked = await h6.call(tc.postUrl, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtExpired },
+        headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtLater },
         body: JSON.stringify(tc.postBody)
       });
-      assert.equal(pRecovered.status, 200, `${tc.name} POST succeeds after TTL expiry`);
+      assert.equal(pStillBlocked.status, 409, `${tc.name} POST remains 409 until manual D1 reconciliation`);
+      assert.equal(h6.stats.model, 1);
+
+      // Manual D1 reconciliation restores GET & POST.
+      h6.d1Wrap.db.prepare('UPDATE ai_budget_reservations SET reconcile_pending = 0, updated_at = ? WHERE reservation_id = ?')
+        .run(Date.now(), resRows6[0].reservation_id);
+      const gRecovered = await h6.call(tc.getUrl);
+      assert.equal(gRecovered.status, 200);
+      assert.equal(gRecovered.body.found, false);
+      if (tc.expectCanGenOnHit) assert.equal(gRecovered.body.canGenerate, true, `${tc.name} GET recovers after manual D1 reconciliation`);
+      assert.equal(gRecovered.body.reconcilePending, undefined);
+      const pRecovered = await h6.call(tc.postUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtLater },
+        body: JSON.stringify(tc.postBody)
+      });
+      assert.equal(pRecovered.status, 200, `${tc.name} POST succeeds after manual D1 reconciliation`);
       assert.equal(h6.stats.model, 2);
     }
+  }
+
+  // 11. Atomic D1 task_key occupation & concurrency:
+  //     a) N concurrent reserveAIBudget calls for the same AI_TASK_KEY: exactly 1 succeeds, N-1 return 409,
+  //        zero leaked reserved_cents or duplicate reservation rows.
+  //     b) N concurrent HTTP POST requests across all 6 paths with stale KV (always returns null) and failing KV lock writes:
+  //        only 1 wins and calls model; N-1 receive 409 with zero extra model calls or D1 reservations.
+  {
+    const h = openHarness({ jwksKeys: [keyA.jwk] });
+    const envWithTask = { ...h.env, AI_TASK_KEY: 'tt:pmid:111' };
+    const sampleBody = { messages: [{ role: 'user', content: 'concurrent task key test' }], max_tokens: 100 };
+    const concurrentRes = await Promise.all(
+      Array.from({ length: 6 }, () => h.ctx.reserveAIBudget(envWithTask, sampleBody))
+    );
+    const winners = concurrentRes.filter(r => r.ok);
+    const conflicts = concurrentRes.filter(r => !r.ok && r.status === 409);
+    assert.equal(winners.length, 1, `Expected exactly 1 winner for concurrent AI_TASK_KEY reserve, got ${winners.length}`);
+    assert.equal(conflicts.length, 5, `Expected 5 409 conflicts, got ${JSON.stringify(concurrentRes)}`);
+    assert.equal(h.d1Wrap.reservations().length, 1);
+    assert.equal(h.d1Wrap.reservations()[0].task_key, 'tt:pmid:111');
+    assert.equal(h.d1Wrap.reservations()[0].reservation_id, winners[0].reservationId);
+    assert.equal(h.d1Wrap.row('day:2026-11-15').reserved_cents, winners[0].cents);
+    assert.equal(h.d1Wrap.row('month:2026-11').reserved_cents, winners[0].cents);
+
+    // After settlement, the same AI_TASK_KEY can be reserved cleanly again.
+    const settled = await h.ctx.settleAIBudget(envWithTask, winners[0], { prompt_tokens: 10, completion_tokens: 10 });
+    assert.equal(settled.settled, true);
+    const nextRes = await h.ctx.reserveAIBudget(envWithTask, sampleBody);
+    assert.equal(nextRes.ok, true);
+    assert.notEqual(nextRes.reservationId, winners[0].reservationId);
+    // Releasing unused reservation (0 model calls) frees ledger & task_key cleanly.
+    const rel = await h.ctx.releaseAIBudget(envWithTask, nextRes);
+    assert.equal(rel.ok, true);
+    assert.equal(rel.released, true);
+    assert.equal(h.d1Wrap.reservation(nextRes.reservationId).status, 'released');
+    assert.equal(h.d1Wrap.reservation(nextRes.reservationId).actual_cents, 0);
+    assert.equal(h.d1Wrap.row('day:2026-11-15').reserved_cents, 0);
+
+    // End-to-end concurrent HTTP POST with stale KV reads (null) and failing KV lock writes:
+    const sixConcurrentPaths = [
+      ['/api/ql', { pmid: '111' }],
+      ['/api/ai', { task: 'translate', pmid: '111' }],
+      ['/api/ai', { task: 'title', pmid: '111' }],
+      ['/api/ai', { task: 'brief', mode: 'digest', items: [{ pmid: '111' }, { pmid: '222' }] }],
+      ['/api/ai', { task: 'brief', mode: 'huddle', items: [{ pmid: '111' }, { pmid: '222' }] }],
+      ['/api/ai', { task: 'study', pmid: '901' }],
+      ['/api/ai', { task: 'compare', items: [{ pmid: '901' }, { pmid: '902' }] }]
+    ];
+    for (const [urlPath, payload] of sixConcurrentPaths) {
+      let releaseModel;
+      const modelGate = new Promise(resolve => { releaseModel = resolve; });
+      const hc = openHarness({
+        jwksKeys: [keyA.jwk],
+        onModel: async (_u, fetchOpts) => {
+          await modelGate;
+          const body = JSON.parse(fetchOpts.body);
+          const sys = body.messages[0].content || '';
+          const usr = body.messages[1].content || '';
+          if (sys.includes('one_line')) {
+            return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+              title_zh: 'Alpha预防性试验', one_line: '预防性干预降低2年心血管事件。', design: '随机临床研究', limits: '需更大队列验证。', why_read: '提供斑块干预定量结果。',
+              findings: [
+                { text: '纳入598例患者。', quote: 'This randomized clinical study enrolled 598 patients with vulnerable coronary plaques.' },
+                { text: '事件率5.5%对8.2%，P=0.039。', quote: 'Preventive intervention reduced events compared with medical therapy (5.5% versus 8.2%, P=0.039).' }
+              ]
+            }) } }] });
+          }
+          if (sys.includes('标题忠实译为中文')) {
+            return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ title_zh: 'Alpha预防性试验2026' }) } }] });
+          }
+          if (sys.includes('专业译者')) {
+            return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+              title_zh: 'Alpha预防性试验2026',
+              abstract_zh: '这项随机临床研究纳入598例冠状动脉易损斑块患者，评估2年靶血管失败主要终点。与药物治疗相比，预防性干预减少了事件发生（5.5%对8.2%，P=0.039）。随访期间未观察到安全性过量事件，相关结果仍需在更广泛的人群队列中进一步验证。'
+            }) } }] });
+          }
+          return Response.json(makeModelPayload(usr));
+        }
+      });
+      // Inject stale KV null reads and failing KV lock/reconcile writes!
+      const staleFailingKv = {
+        get: async (k, type) => {
+          if (k.startsWith('lock:') || k.startsWith('ai:task:') || k.startsWith('ai:reconcile:')) return null;
+          return hc.env.QL_KV.get(k, type);
+        },
+        put: async (k, v, o) => {
+          if (k.startsWith('lock:') || k.startsWith('ai:task:') || k.startsWith('ai:reconcile:')) {
+            throw new Error('synthetic KV write failure');
+          }
+          return hc.env.QL_KV.put(k, v, o);
+        },
+        delete: async k => hc.env.QL_KV.delete(k)
+      };
+      const envDegradedKv = { ...hc.env, QL_KV: staleFailingKv };
+      const jwtC = await tokenFor(keyA, hc.getNowSec());
+      const reqs = Array.from({ length: 4 }, (_, i) =>
+        hc.ctx.worker.fetch(new Request('https://site.fixture' + urlPath, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtC, 'cf-connecting-ip': `198.51.100.${50 + i}` },
+          body: JSON.stringify(payload)
+        }), envDegradedKv).then(async res => ({ status: res.status, body: await res.json() }))
+      );
+      setTimeout(() => releaseModel(), 30);
+      const resps = await Promise.all(reqs);
+      assert.equal(resps.filter(r => r.status === 200).length, 1, `Concurrent ${payload.task || 'ql'} must have 1 winner: ${JSON.stringify(resps)}`);
+      assert.equal(resps.filter(r => r.status === 409).length, 3, `Concurrent ${payload.task || 'ql'} must return 409 to others`);
+      assert.equal(hc.stats.model, 1, `Concurrent ${payload.task || 'ql'} must call model only once`);
+      assert.equal(hc.d1Wrap.reservations().length, 1);
+    }
+  }
+
+  // 12. KV write failure & stale KV null reads after settlement failure/unknown MUST NEVER allow second paid call,
+  //     AND Worker abort after model call keeps D1 lock ('reserved') with reservation_id, blocking GET & POST!
+  {
+    // a) Pre-commit settlement D1 failure + KV write failure + KV stale null read:
+    let failSettle = true;
+    const hSettleFail = openHarness({
+      jwksKeys: [keyA.jwk],
+      d1Opts: {
+        failResult: (_sql, _params, _phase) =>
+          failSettle && typeof _sql === 'string' && /UPDATE ai_budget_ledger/i.test(_sql)
+      }
+    });
+    const degradedKv = {
+      get: async (k, type) => {
+        if (k.startsWith('ai:reconcile:') || k.startsWith('lock:') || k.startsWith('ai:task:')) return null;
+        return hSettleFail.env.QL_KV.get(k, type);
+      },
+      put: async (k, v, o) => {
+        if (k.startsWith('ai:reconcile:') || k.startsWith('lock:') || k.startsWith('ai:task:')) {
+          throw new Error('synthetic KV write failure');
+        }
+        return hSettleFail.env.QL_KV.put(k, v, o);
+      },
+      delete: async k => hSettleFail.env.QL_KV.delete(k)
+    };
+    const jwtSF = await tokenFor(keyA, hSettleFail.getNowSec());
+    const rFail = await hSettleFail.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtSF },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hSettleFail.env, QL_KV: degradedKv });
+    assert.equal(rFail.status, 503);
+    assert.equal((await rFail.json()).error, 'budget_settlement_unknown');
+    assert.equal(hSettleFail.stats.model, 1);
+    const resRow = hSettleFail.d1Wrap.reservations()[0];
+    assert.equal(resRow.status, 'settle_unknown');
+    assert.equal(resRow.reconcile_pending, 1);
+    assert.equal(resRow.task_key, 'tt:pmid:111');
+    assert(typeof resRow.reservation_id === 'string' && resRow.reservation_id.length > 0);
+    assert.equal(hSettleFail.stores.has('ai:reconcile:tt:pmid:111'), false, 'KV write failed as simulated');
+
+    failSettle = false;
+    const gAfter = await hSettleFail.ctx.worker.fetch(
+      new Request('https://site.fixture/api/ai?task=title&k=pmid:111'),
+      { ...hSettleFail.env, QL_KV: degradedKv }
+    );
+    const gAfterBody = await gAfter.json();
+    assert.equal(gAfterBody.canGenerate, false);
+    assert.equal(gAfterBody.reconcilePending, true);
+    assert.equal(gAfterBody.reservationId, resRow.reservation_id);
+
+    const pAfter = await hSettleFail.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtSF },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hSettleFail.env, QL_KV: degradedKv });
+    assert.equal(pAfter.status, 409);
+    assert.equal((await pAfter.json()).error, 'budget_reconcile_pending');
+    assert.equal(hSettleFail.stats.model, 1, 'KV write failure + stale null must NOT permit second paid call');
+
+    // b) Simulate Worker aborting AFTER model call (before settleAIBudget runs):
+    //    D1 row stays status = 'reserved' with reservation_id and task_key;
+    //    even after running lease expires or is cleared, GET returns canGenerate:false and POST returns 409!
+    const hAbort = openHarness({ jwksKeys: [keyA.jwk] });
+    const jwtAb = await tokenFor(keyA, hAbort.getNowSec());
+    const abReq = new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtAb },
+      body: JSON.stringify({ task: 'translate', pmid: '111' })
+    });
+    assert.equal(await hAbort.ctx.gate(hAbort.env, abReq, 'tr:v2:pmid:111'), null);
+    const abTaskEnv = { ...hAbort.env, AI_TASK_KEY: 'tr:v2:pmid:111' };
+    const abRes = await hAbort.ctx.reserveAIBudget(abTaskEnv, { messages: [{ role: 'user', content: 'translate' }], max_tokens: 3000 });
+    assert.equal(abRes.ok, true);
+    // Simulate Worker crashing right after model call before settleAIBudget, and later lease expires / is released:
+    hAbort.setNowMs(hAbort.ctx.Date.now() + 200000);
+    hAbort.stores.delete('lock:tr:v2:pmid:111');
+    hAbort.stores.delete('ai:task:tr:v2:pmid:111');
+    const persistedAbortRow = hAbort.d1Wrap.reservation(abRes.reservationId);
+    assert.equal(persistedAbortRow.status, 'reserved');
+    assert.equal(persistedAbortRow.task_key, 'tr:v2:pmid:111');
+    assert.equal(persistedAbortRow.reservation_id, abRes.reservationId);
+
+    const gAbort = await hAbort.call('/api/ai?task=translate&k=pmid:111');
+    assert.equal(gAbort.status, 200);
+    assert.equal(gAbort.body.canGenerate, false);
+    assert.equal(gAbort.body.reconcilePending, true);
+    assert.equal(gAbort.body.reservationId, abRes.reservationId);
+
+    const jwtAb2 = await tokenFor(keyA, hAbort.getNowSec());
+    const pAbort = await hAbort.call('/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtAb2 },
+      body: JSON.stringify({ task: 'translate', pmid: '111' })
+    });
+    assert.equal(pAbort.status, 409);
+    assert.equal(pAbort.body.error, 'budget_reconcile_pending');
+    assert.equal(pAbort.body.reservationId, abRes.reservationId);
+    assert.equal(hAbort.stats.model, 0);
+
+    // c) Reading D1 lock failure MUST fail closed on both GET (canGenerate:false) and POST (503 budget_unavailable)!
+    let failD1LockRead = true;
+    const hReadErr = openHarness({
+      jwksKeys: [keyA.jwk],
+      d1Opts: {
+        throwQuery: sql => failD1LockRead && typeof sql === 'string' && /FROM ai_budget_reservations|FROM ai_task_locks/i.test(sql)
+      }
+    });
+    const jwtRE = await tokenFor(keyA, hReadErr.getNowSec());
+    for (const [getPath, postPath, postBody] of [
+      ['/api/ql?k=pmid:111', '/api/ql', { pmid: '111' }],
+      ['/api/ai?task=translate&k=pmid:111', '/api/ai', { task: 'translate', pmid: '111' }],
+      ['/api/ai?task=title&k=pmid:111', '/api/ai', { task: 'title', pmid: '111' }],
+      ['/api/ai?task=brief&mode=digest&keys=' + encodeURIComponent(JSON.stringify(['pmid:111', 'pmid:222'])), '/api/ai', { task: 'brief', mode: 'digest', items: [{ pmid: '111' }, { pmid: '222' }] }],
+      ['/api/ai?task=study&k=pmid:111', '/api/ai', { task: 'study', pmid: '111' }],
+      ['/api/ai?task=compare&keys=' + encodeURIComponent(JSON.stringify(['pmid:111', 'pmid:222'])), '/api/ai', { task: 'compare', items: [{ pmid: '111' }, { pmid: '222' }] }]
+    ]) {
+      const gFail = await hReadErr.call(getPath);
+      assert.equal(gFail.status, 200);
+      assert.equal(gFail.body.canGenerate, false, `D1 lock read failure on GET ${getPath} must fail closed`);
+      const pFail = await hReadErr.call(postPath, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtRE },
+        body: JSON.stringify(postBody)
+      });
+      assert.equal(pFail.status, 503, `D1 lock read failure on POST ${postPath} must return 503`);
+      assert.equal(pFail.body.error, 'budget_unavailable');
+    }
+    assert.equal(hReadErr.stats.model, 0);
+
+    // d) Pre-model metadata failure releases D1 in-flight lock without creating a reservation;
+    //    pre-fetch MODEL_CALL_CAP rejection releases the D1 reservation cleanly as 'released'.
+    const hMeta = openHarness({ jwksKeys: [keyA.jwk] });
+    const jwtMeta = await tokenFor(keyA, hMeta.getNowSec());
+    const metaFail = await hMeta.call('/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtMeta },
+      body: JSON.stringify({ task: 'title', pmid: '999999' })
+    });
+    assert.equal(metaFail.status, 422);
+    assert.equal(hMeta.d1Wrap.reservations().length, 0);
+    assert.equal(hMeta.stats.model, 0);
+
+    const capZeroRes = await hMeta.call('/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtMeta },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }, { MODEL_CALL_CAP: '0' });
+    assert.equal(capZeroRes.status, 502);
+    assert.equal(capZeroRes.body.detail, 'provider_budget');
+    assert.equal(hMeta.stats.model, 0);
+    assert.equal(hMeta.d1Wrap.reservations().length, 1);
+    assert.equal(hMeta.d1Wrap.reservations()[0].status, 'released');
+    assert.equal(hMeta.d1Wrap.reservations()[0].actual_cents, 0);
+    assert.equal(hMeta.d1Wrap.row('day:2026-11-15').reserved_cents, 0);
+    // Task key is unlocked after pre-fetch release!
+    const afterCapRecover = await hMeta.call('/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtMeta },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    });
+    assert.equal(afterCapRecover.status, 200);
+    assert.equal(hMeta.stats.model, 1);
+
+    // e) DDL idempotency: executing d1/ai_budget.sql repeatedly must succeed without losing data or partial index.
+    const ddl = fs.readFileSync(DDL_PATH, 'utf8');
+    const hDdl = openHarness({ jwksKeys: [keyA.jwk] });
+    hDdl.d1Wrap.db.exec(ddl);
+    const rSeed = await hDdl.ctx.reserveAIBudget({ ...hDdl.env, AI_TASK_KEY: 'ql:pmid:111' }, { messages: [{ role: 'user', content: 'ddl' }], max_tokens: 50 });
+    assert.equal(rSeed.ok, true);
+    hDdl.d1Wrap.db.exec(ddl);
+    hDdl.d1Wrap.db.exec(ddl);
+    assert.equal(hDdl.d1Wrap.reservation(rSeed.reservationId).status, 'reserved');
+    const rBlocked = await hDdl.ctx.reserveAIBudget({ ...hDdl.env, AI_TASK_KEY: 'ql:pmid:111' }, { messages: [{ role: 'user', content: 'ddl' }], max_tokens: 50 });
+    assert.equal(rBlocked.ok, false);
+    assert.equal(rBlocked.status, 409);
+  }
+
+  // 13. Committed-but-lost-receipt & unlock failure with markAIReconcilePending disabled (both settle & release):
+  //     a) Settlement batch commits (settled, reconcile_pending=1) and loses receipt, while markAIReconcilePending,
+  //        explicit unlock, and KV writes ALL fail -> first POST 503, GET canGenerate:false + reservationId,
+  //        second same-key POST stays 409 budget_reconcile_pending, model calls stay 1.
+  //     b) Direct settleAIBudget when batch commits but explicit unlock fails -> returns ok:false, settled:false,
+  //        res.settled stays falsy, D1 keeps status='settled' & reconcile_pending=1 blocking same task_key.
+  //     c) Pre-model zero-cost releaseAIBudget commits (released, reconcile_pending=1) and loses receipt / unlock fails
+  //        with markAIReconcilePending & KV failing -> first POST 503, model=0, D1 stays released & reconcile_pending=1,
+  //        second POST 409; manual D1 reconcile_pending=0 restores generation without touching ledger.
+  {
+    let dropSettleBatch = true;
+    let failMarkOrUnlock = true;
+    const hHardDrop = openHarness({
+      jwksKeys: [keyA.jwk],
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+      d1Opts: {
+        failBatchUnknown: (_sql, stmts) =>
+          dropSettleBatch && Array.isArray(stmts) && stmts.some(s => s && /UPDATE ai_budget_ledger/i.test(s._sql)),
+        throwQuery: sql =>
+          failMarkOrUnlock && typeof sql === 'string' && /UPDATE ai_budget_reservations\s+SET\s+(?:status\s*=\s*CASE|reconcile_pending\s*=\s*0)/i.test(sql)
+      }
+    });
+    const noKvDegraded = {
+      get: async (k, type) => {
+        if (k.startsWith('ai:reconcile:') || k.startsWith('lock:') || k.startsWith('ai:task:')) return null;
+        return hHardDrop.env.QL_KV.get(k, type);
+      },
+      put: async (k, v, o) => {
+        if (k.startsWith('ai:reconcile:') || k.startsWith('lock:') || k.startsWith('ai:task:')) {
+          throw new Error('synthetic KV write failure');
+        }
+        return hHardDrop.env.QL_KV.put(k, v, o);
+      },
+      delete: async k => hHardDrop.env.QL_KV.delete(k)
+    };
+    const jwtHD = await tokenFor(keyA, hHardDrop.getNowSec());
+    const p1 = await hHardDrop.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtHD },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hHardDrop.env, QL_KV: noKvDegraded });
+    assert.equal(p1.status, 503);
+    const p1Body = await p1.json();
+    assert.equal(p1Body.error, 'budget_settlement_unknown');
+    assert.equal(p1Body.canGenerate, false);
+    assert.equal(hHardDrop.stats.model, 1);
+
+    const row1 = hHardDrop.d1Wrap.reservations()[0];
+    assert(row1 && row1.reservation_id);
+    assert.equal(row1.status, 'settled');
+    assert.equal(row1.reconcile_pending, 1);
+    assert.equal(p1Body.reservationId, row1.reservation_id);
+    assert.equal(hHardDrop.d1Wrap.row('day:2026-11-15').reserved_cents, 0);
+    assert(hHardDrop.d1Wrap.row('day:2026-11-15').spent_cents >= 1);
+
+    dropSettleBatch = false;
+    failMarkOrUnlock = false;
+    const g1 = await hHardDrop.ctx.worker.fetch(
+      new Request('https://site.fixture/api/ai?task=title&k=pmid:111'),
+      { ...hHardDrop.env, QL_KV: noKvDegraded }
+    );
+    const g1Body = await g1.json();
+    assert.equal(g1.status, 200);
+    assert.equal(g1Body.canGenerate, false);
+    assert.equal(g1Body.reconcilePending, true);
+    assert.equal(g1Body.reservationId, row1.reservation_id);
+
+    const p2 = await hHardDrop.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtHD },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hHardDrop.env, QL_KV: noKvDegraded });
+    assert.equal(p2.status, 409);
+    const p2Body = await p2.json();
+    assert.equal(p2Body.error, 'budget_reconcile_pending');
+    assert.equal(p2Body.reservationId, row1.reservation_id);
+    assert.equal(hHardDrop.stats.model, 1, 'Committed-but-lost-receipt with failed mark+unlock must still block second paid call');
+    assert.equal(hHardDrop.d1Wrap.reservations().length, 1);
+
+    // b) Explicit unlock failure after batch() commit in settleAIBudget:
+    const hUnlockFail = openHarness({ jwksKeys: [keyA.jwk] });
+    const envUF = { ...hUnlockFail.env, AI_TASK_KEY: 'ql:pmid:111' };
+    const resUF = await hUnlockFail.ctx.reserveAIBudget(envUF, { messages: [{ role: 'user', content: 'unlock fail' }], max_tokens: 100 });
+    assert.equal(resUF.ok, true);
+    hUnlockFail.d1Wrap.state.throwQuery = sql => typeof sql === 'string' && /SET\s+reconcile_pending\s*=\s*0/i.test(sql);
+    const settleUF = await hUnlockFail.ctx.settleAIBudget(envUF, resUF, { prompt_tokens: 10, completion_tokens: 10 });
+    hUnlockFail.d1Wrap.state.throwQuery = false;
+    assert.equal(settleUF.ok, false);
+    assert.equal(settleUF.settled, false);
+    assert.equal(settleUF.error, 'budget_settlement_unknown');
+    assert.equal(resUF.settled, false);
+    assert.equal(hUnlockFail.d1Wrap.reservation(resUF.reservationId).status, 'settled');
+    assert.equal(hUnlockFail.d1Wrap.reservation(resUF.reservationId).reconcile_pending, 1);
+    const blockedAfterUF = await hUnlockFail.ctx.reserveAIBudget(envUF, { messages: [{ role: 'user', content: 'unlock fail' }], max_tokens: 100 });
+    assert.equal(blockedAfterUF.ok, false);
+    assert.equal(blockedAfterUF.status, 409);
+    assert.equal(blockedAfterUF.error, 'budget_reconcile_pending');
+
+    // c) Zero-cost releaseAIBudget commits (released, reconcile_pending=1) and loses receipt + mark/unlock fail:
+    let dropReleaseBatch = true;
+    let failReleaseMarkOrUnlock = true;
+    const hRelDrop = openHarness({
+      jwksKeys: [keyA.jwk],
+      d1Opts: {
+        failBatchUnknown: (_sql, stmts) =>
+          dropReleaseBatch && Array.isArray(stmts) && stmts.some(s => s && /UPDATE ai_budget_ledger/i.test(s._sql)),
+        throwQuery: sql =>
+          failReleaseMarkOrUnlock && typeof sql === 'string' && /UPDATE ai_budget_reservations\s+SET\s+(?:status\s*=\s*CASE|reconcile_pending\s*=\s*0)/i.test(sql)
+      }
+    });
+    const relNoKv = {
+      get: async (k, type) => {
+        if (k.startsWith('ai:reconcile:') || k.startsWith('lock:') || k.startsWith('ai:task:')) return null;
+        return hRelDrop.env.QL_KV.get(k, type);
+      },
+      put: async (k, v, o) => {
+        if (k.startsWith('ai:reconcile:') || k.startsWith('lock:') || k.startsWith('ai:task:')) {
+          throw new Error('synthetic KV write failure');
+        }
+        return hRelDrop.env.QL_KV.put(k, v, o);
+      },
+      delete: async k => hRelDrop.env.QL_KV.delete(k)
+    };
+    const jwtRD = await tokenFor(keyA, hRelDrop.getNowSec());
+    const relP1 = await hRelDrop.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtRD },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hRelDrop.env, QL_KV: relNoKv, MODEL_CALL_CAP: '0' });
+    assert.equal(relP1.status, 503);
+    const relP1Body = await relP1.json();
+    assert.equal(relP1Body.error, 'budget_settlement_unknown');
+    assert.equal(hRelDrop.stats.model, 0);
+    const relRow = hRelDrop.d1Wrap.reservations()[0];
+    assert.equal(relRow.status, 'released');
+    assert.equal(relRow.actual_cents, 0);
+    assert.equal(relRow.reconcile_pending, 1);
+    assert.equal(hRelDrop.d1Wrap.row('day:2026-11-15').reserved_cents, 0);
+    assert.equal(hRelDrop.d1Wrap.row('day:2026-11-15').spent_cents, 0);
+    assert.equal(hRelDrop.d1Wrap.row('month:2026-11').reserved_cents, 0);
+    assert.equal(hRelDrop.d1Wrap.row('month:2026-11').spent_cents, 0);
+
+    dropReleaseBatch = false;
+    failReleaseMarkOrUnlock = false;
+    const relG1 = await hRelDrop.ctx.worker.fetch(
+      new Request('https://site.fixture/api/ai?task=title&k=pmid:111'),
+      { ...hRelDrop.env, QL_KV: relNoKv }
+    );
+    const relG1Body = await relG1.json();
+    assert.equal(relG1Body.canGenerate, false);
+    assert.equal(relG1Body.reconcilePending, true);
+    assert.equal(relG1Body.reservationId, relRow.reservation_id);
+
+    const relP2 = await hRelDrop.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtRD },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hRelDrop.env, QL_KV: relNoKv });
+    assert.equal(relP2.status, 409);
+    assert.equal((await relP2.json()).error, 'budget_reconcile_pending');
+    assert.equal(hRelDrop.stats.model, 0);
+
+    // Manual exit C: clear only reconcile_pending=0 for released row, without touching ledger.
+    const clr = hRelDrop.d1Wrap.db.prepare("UPDATE ai_budget_reservations SET reconcile_pending = 0, updated_at = ? WHERE reservation_id = ? AND status = 'released' AND reconcile_pending = 1")
+      .run(Date.now(), relRow.reservation_id);
+    assert.equal(clr.changes, 1);
+    const relP3 = await hRelDrop.ctx.worker.fetch(new Request('https://site.fixture/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwtRD },
+      body: JSON.stringify({ task: 'title', pmid: '111' })
+    }), { ...hRelDrop.env, QL_KV: relNoKv });
+    assert.equal(relP3.status, 200);
+    assert.equal(hRelDrop.stats.model, 1);
+  }
+
+  // 14. Online settleAIBudget & releaseAIBudget atomic batch() guard counterexamples:
+  //     Missing month window OR insufficient reserved_cents in either window MUST trigger CHECK constraint failure
+  //     inside the batch transaction and roll back all changes (day ledger untouched, reservation stays reserved).
+  {
+    for (const op of ['settle', 'release']) {
+      for (const anomaly of ['missing_month', 'insufficient_month_reserve', 'insufficient_day_reserve']) {
+        const hAtom = openHarness({ jwksKeys: [keyA.jwk] });
+        const envAtom = { ...hAtom.env, AI_TASK_KEY: `ql:pmid:atom-${op}-${anomaly}` };
+        const resAtom = await hAtom.ctx.reserveAIBudget(envAtom, { messages: [{ role: 'user', content: 'atomic guard' }], max_tokens: 100 });
+        assert.equal(resAtom.ok, true);
+
+        if (anomaly === 'missing_month') {
+          hAtom.d1Wrap.db.prepare('DELETE FROM ai_budget_ledger WHERE window_key = ?').run(resAtom.monthKey);
+        } else if (anomaly === 'insufficient_month_reserve') {
+          hAtom.d1Wrap.db.prepare('UPDATE ai_budget_ledger SET reserved_cents = reserved_cents - 1 WHERE window_key = ?').run(resAtom.monthKey);
+        } else {
+          hAtom.d1Wrap.db.prepare('UPDATE ai_budget_ledger SET reserved_cents = reserved_cents - 1 WHERE window_key = ?').run(resAtom.dayKey);
+        }
+
+        const dayBefore = hAtom.d1Wrap.row(resAtom.dayKey);
+        const monthBefore = hAtom.d1Wrap.row(resAtom.monthKey);
+        const rollbacksBefore = hAtom.d1Wrap.state.rollbacks;
+
+        const out = op === 'settle'
+          ? await hAtom.ctx.settleAIBudget(envAtom, resAtom, { prompt_tokens: 10, completion_tokens: 10 })
+          : await hAtom.ctx.releaseAIBudget(envAtom, resAtom);
+
+        assert.equal(out.ok, false, `${op}/${anomaly} must fail`);
+        assert.equal(out.error, 'budget_settlement_unknown');
+        assert(hAtom.d1Wrap.state.rollbacks > rollbacksBefore, `${op}/${anomaly} must roll back batch transaction`);
+
+        assert.deepEqual(hAtom.d1Wrap.row(resAtom.dayKey), dayBefore, `${op}/${anomaly} day ledger must be completely unchanged`);
+        assert.deepEqual(hAtom.d1Wrap.row(resAtom.monthKey), monthBefore, `${op}/${anomaly} month ledger must be completely unchanged`);
+        const resAfter = hAtom.d1Wrap.reservation(resAtom.reservationId);
+        assert.equal(resAfter.status, 'reserved', `${op}/${anomaly} reservation must stay reserved`);
+        assert.equal(resAfter.reconcile_pending, 0, `${op}/${anomaly} reconcile_pending must stay 0`);
+        assert.equal(resAfter.actual_cents, null, `${op}/${anomaly} actual_cents must stay null`);
+      }
+    }
+  }
+
+  // 15. Legacy b6cba81 schema migration counterexamples & documented data-preserving migration (fake & real SQLite):
+  //     a) Executing d1/ai_budget.sql on empty OR populated legacy tables lacking task_key/reconcile_pending
+  //        MUST fail with 'no such column: task_key' (including CREATE INDEX IF NOT EXISTS), never silently pass.
+  //     b) Creating an index referencing missing indexed or WHERE predicate columns MUST fail with 'no such column'.
+  //     c) Following docs/上线清单-AI权限与预算.md section 2 migration steps (reconcile old hanging reservations,
+  //        rebuild tables preserving historical ledger amounts and reservation_ids, create partial unique index)
+  //        succeeds on both fake and real SQLite, sqlite_master records the partial index predicate, and the
+  //        migrated DB enforces atomic task_key exclusivity and budget CHECK invariants.
+  {
+    const legacyDdl = [
+      'CREATE TABLE IF NOT EXISTS ai_budget_ledger (',
+      '  window_key     TEXT PRIMARY KEY NOT NULL,',
+      "  window_type    TEXT NOT NULL CHECK (window_type IN ('day', 'month')),",
+      '  cap_cents      INTEGER NOT NULL,',
+      '  spent_cents    INTEGER NOT NULL DEFAULT 0,',
+      '  reserved_cents INTEGER NOT NULL DEFAULT 0,',
+      '  updated_at     INTEGER NOT NULL',
+      ') WITHOUT ROWID;',
+      'CREATE TABLE IF NOT EXISTS ai_budget_reservations (',
+      '  reservation_id TEXT PRIMARY KEY NOT NULL,',
+      '  day_key        TEXT NOT NULL,',
+      '  month_key      TEXT NOT NULL,',
+      '  reserved_cents INTEGER NOT NULL CHECK (reserved_cents > 0),',
+      '  actual_cents   INTEGER CHECK (actual_cents IS NULL OR (actual_cents >= 0 AND actual_cents <= reserved_cents)),',
+      "  status         TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'released')),",
+      '  created_at     INTEGER NOT NULL,',
+      '  updated_at     INTEGER NOT NULL,',
+      '  settled_at     INTEGER',
+      ') WITHOUT ROWID;'
+    ].join('\n');
+    const currentDdl = fs.readFileSync(DDL_PATH, 'utf8');
+
+    for (const withRows of [false, true]) {
+      const legacyWrap = createD1Adapter(legacyDdl, { backend });
+      if (withRows) {
+        legacyWrap.db.exec(
+          "INSERT INTO ai_budget_ledger (window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at) VALUES " +
+          "('day:2026-11-15', 'day', 200, 10, 5, 1000), ('month:2026-11', 'month', 3000, 10, 5, 1000);"
+        );
+        legacyWrap.db.exec(
+          "INSERT INTO ai_budget_reservations (reservation_id, day_key, month_key, reserved_cents, actual_cents, status, created_at, updated_at, settled_at) VALUES " +
+          "('old-res-settled', 'day:2026-11-15', 'month:2026-11', 10, 10, 'settled', 900, 950, 950), " +
+          "('old-res-hanging', 'day:2026-11-15', 'month:2026-11', 5, NULL, 'reserved', 1000, 1000, NULL);"
+        );
+      }
+      assert.throws(
+        () => legacyWrap.db.exec(currentDdl),
+        /no such column:\s*task_key/i,
+        `Legacy ${withRows ? 'populated' : 'empty'} table (${backend}) must reject new d1/ai_budget.sql`
+      );
+      assert.throws(
+        () => legacyWrap.db.exec('CREATE INDEX IF NOT EXISTS idx_legacy_missing ON ai_budget_reservations (reconcile_pending);'),
+        /no such column:\s*reconcile_pending/i,
+        `Missing indexed column (${backend}) must fail even with IF NOT EXISTS`
+      );
+      assert.throws(
+        () => legacyWrap.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_legacy_where_missing ON ai_budget_reservations (reservation_id) WHERE reservation_id IS NOT NULL OR missing_flag = 1;"),
+        /no such column:\s*missing_flag/i,
+        `Missing WHERE predicate column (${backend}) must fail even with OR short-circuit`
+      );
+    }
+
+    // Populated legacy DB migrated per docs/上线清单-AI权限与预算.md section 2 (case C):
+    const migWrap = createD1Adapter(legacyDdl, { backend });
+    migWrap.db.exec(
+      "INSERT INTO ai_budget_ledger (window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at) VALUES " +
+      "('day:2026-11-15', 'day', 200, 10, 5, 1000), ('month:2026-11', 'month', 3000, 40, 5, 1000);"
+    );
+    migWrap.db.exec(
+      "INSERT INTO ai_budget_reservations (reservation_id, day_key, month_key, reserved_cents, actual_cents, status, created_at, updated_at, settled_at) VALUES " +
+      "('old-res-settled', 'day:2026-11-15', 'month:2026-11', 10, 10, 'settled', 900, 950, 950), " +
+      "('old-res-hanging', 'day:2026-11-15', 'month:2026-11', 5, NULL, 'reserved', 1000, 1000, NULL);"
+    );
+
+    // Step C.2: reconcile old unkeyed hanging reservation before table rebuild.
+    migWrap.db.exec([
+      "UPDATE ai_budget_ledger SET reserved_cents = reserved_cents - 5, spent_cents = spent_cents + 3, updated_at = 1100 WHERE window_key = 'day:2026-11-15' AND reserved_cents >= 5;",
+      "UPDATE ai_budget_ledger SET reserved_cents = reserved_cents - 5, spent_cents = spent_cents + 3, updated_at = 1100 WHERE window_key = 'month:2026-11' AND reserved_cents >= 5;",
+      "UPDATE ai_budget_reservations SET status = 'settled', actual_cents = 3, updated_at = 1100, settled_at = 1100 WHERE reservation_id = 'old-res-hanging' AND status = 'reserved';"
+    ].join('\n'));
+    const pendingRow = migWrap.db.prepare("SELECT COUNT(*) AS pending_cnt FROM ai_budget_reservations WHERE status = 'reserved'").get();
+    assert.equal(pendingRow.pending_cnt, 0);
+
+    // Step C.3: rebuild ledger & reservations preserving historical amounts & reservation_ids, add ai_task_locks & partial unique index.
+    migWrap.db.exec([
+      'CREATE TABLE ai_budget_ledger_new (',
+      '  window_key     TEXT PRIMARY KEY NOT NULL,',
+      "  window_type    TEXT NOT NULL CHECK (window_type IN ('day', 'month')),",
+      '  cap_cents      INTEGER NOT NULL,',
+      '  spent_cents    INTEGER NOT NULL DEFAULT 0,',
+      '  reserved_cents INTEGER NOT NULL DEFAULT 0,',
+      '  updated_at     INTEGER NOT NULL,',
+      '  anomaly_count  INTEGER NOT NULL DEFAULT 0 CHECK (anomaly_count >= 0),',
+      '  CHECK (cap_cents >= 0 AND spent_cents >= 0 AND reserved_cents >= 0 AND spent_cents + reserved_cents <= cap_cents)',
+      ') WITHOUT ROWID;',
+      'INSERT INTO ai_budget_ledger_new (window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at, anomaly_count)',
+      'SELECT window_key, window_type, cap_cents, spent_cents, reserved_cents, updated_at, 0 FROM ai_budget_ledger;',
+      'DROP TABLE ai_budget_ledger;',
+      'ALTER TABLE ai_budget_ledger_new RENAME TO ai_budget_ledger;',
+      'CREATE INDEX IF NOT EXISTS ai_budget_ledger_type_updated ON ai_budget_ledger (window_type, updated_at);',
+      'CREATE TABLE ai_budget_reservations_new (',
+      '  reservation_id    TEXT PRIMARY KEY NOT NULL,',
+      '  task_key          TEXT,',
+      '  day_key           TEXT NOT NULL,',
+      '  month_key         TEXT NOT NULL,',
+      '  reserved_cents    INTEGER NOT NULL CHECK (reserved_cents > 0),',
+      '  actual_cents      INTEGER CHECK (actual_cents IS NULL OR (actual_cents >= 0 AND actual_cents <= reserved_cents)),',
+      "  status            TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'released', 'settle_unknown')),",
+      '  reconcile_pending INTEGER NOT NULL DEFAULT 0 CHECK (reconcile_pending IN (0, 1)),',
+      '  capped_excess     INTEGER NOT NULL DEFAULT 0 CHECK (capped_excess IN (0, 1)),',
+      '  created_at        INTEGER NOT NULL,',
+      '  updated_at        INTEGER NOT NULL,',
+      '  settled_at        INTEGER',
+      ') WITHOUT ROWID;',
+      'INSERT INTO ai_budget_reservations_new (reservation_id, task_key, day_key, month_key, reserved_cents, actual_cents, status, reconcile_pending, capped_excess, created_at, updated_at, settled_at)',
+      'SELECT reservation_id, NULL, day_key, month_key, reserved_cents, actual_cents, status, 0, 0, created_at, updated_at, settled_at FROM ai_budget_reservations;',
+      'DROP TABLE ai_budget_reservations;',
+      'ALTER TABLE ai_budget_reservations_new RENAME TO ai_budget_reservations;',
+      'CREATE UNIQUE INDEX IF NOT EXISTS ai_budget_reservations_active_task_key ON ai_budget_reservations (task_key) WHERE task_key IS NOT NULL AND (status IN (\'reserved\', \'settle_unknown\') OR reconcile_pending = 1);',
+      'CREATE INDEX IF NOT EXISTS ai_budget_reservations_status_created ON ai_budget_reservations (status, created_at);',
+      'CREATE INDEX IF NOT EXISTS ai_budget_reservations_reconcile_created ON ai_budget_reservations (reconcile_pending, created_at);',
+      'CREATE INDEX IF NOT EXISTS ai_budget_reservations_task_created ON ai_budget_reservations (task_key, created_at);',
+      'CREATE INDEX IF NOT EXISTS ai_budget_reservations_day_status ON ai_budget_reservations (day_key, status);',
+      'CREATE INDEX IF NOT EXISTS ai_budget_reservations_month_status ON ai_budget_reservations (month_key, status);',
+      'CREATE TABLE IF NOT EXISTS ai_task_locks (',
+      '  task_key   TEXT PRIMARY KEY NOT NULL,',
+      '  owner      TEXT NOT NULL,',
+      "  status     TEXT NOT NULL CHECK (status IN ('running')),",
+      '  deadline   INTEGER NOT NULL,',
+      '  created_at INTEGER NOT NULL,',
+      '  updated_at INTEGER NOT NULL',
+      ') WITHOUT ROWID;',
+      'CREATE INDEX IF NOT EXISTS ai_task_locks_deadline ON ai_task_locks (deadline);'
+    ].join('\n'));
+
+    // Verify historical amounts & reservation_ids preserved:
+    assert.equal(migWrap.row('day:2026-11-15').spent_cents, 13);
+    assert.equal(migWrap.row('day:2026-11-15').reserved_cents, 0);
+    assert.equal(migWrap.row('month:2026-11').spent_cents, 43);
+    assert.equal(migWrap.row('month:2026-11').reserved_cents, 0);
+    assert.equal(migWrap.reservation('old-res-settled').actual_cents, 10);
+    assert.equal(migWrap.reservation('old-res-hanging').status, 'settled');
+    assert.equal(migWrap.reservation('old-res-hanging').actual_cents, 3);
+
+    // Verify sqlite_master contains partial unique index predicate:
+    const masterRows = migWrap.db.prepare(
+      "SELECT type, name, sql FROM sqlite_master WHERE (type='table' AND name IN ('ai_budget_ledger', 'ai_budget_reservations', 'ai_task_locks')) OR (type='index' AND name = 'ai_budget_reservations_active_task_key') ORDER BY type, name"
+    ).all();
+    assert.equal(masterRows.length, 4);
+    const idxMaster = masterRows.find(r => r.type === 'index' && r.name === 'ai_budget_reservations_active_task_key');
+    assert(idxMaster && idxMaster.sql, 'sqlite_master must contain index sql');
+    assert(/WHERE\s+task_key\s+IS\s+NOT\s+NULL\s+AND\s*\(\s*status\s+IN\s*\(\s*'reserved'\s*,\s*'settle_unknown'\s*\)\s+OR\s+reconcile_pending\s*=\s*1\s*\)/i.test(idxMaster.sql));
+
+    // Verify migrated DB enforces CHECK invariant and active partial unique index via reserveAIBudget/settleAIBudget:
+    assert.throws(
+      () => migWrap.db.exec("UPDATE ai_budget_ledger SET reserved_cents = 500 WHERE window_key = 'day:2026-11-15';"),
+      /CHECK constraint failed/i
+    );
+    const hMig = openHarness({ jwksKeys: [keyA.jwk] });
+    const migEnv = { ...hMig.env, AI_BUDGET_DB: migWrap.d1, AI_TASK_KEY: 'ql:pmid:migrated-1' };
+    const rMig1 = await hMig.ctx.reserveAIBudget(migEnv, { messages: [{ role: 'user', content: 'mig' }], max_tokens: 50 });
+    assert.equal(rMig1.ok, true);
+    const rMigDup = await hMig.ctx.reserveAIBudget(migEnv, { messages: [{ role: 'user', content: 'mig' }], max_tokens: 50 });
+    assert.equal(rMigDup.ok, false);
+    assert.equal(rMigDup.status, 409);
+    const sMig1 = await hMig.ctx.settleAIBudget(migEnv, rMig1, { prompt_tokens: 10, completion_tokens: 10 });
+    assert.equal(sMig1.ok, true);
+    const rMig2 = await hMig.ctx.reserveAIBudget(migEnv, { messages: [{ role: 'user', content: 'mig' }], max_tokens: 50 });
+    assert.equal(rMig2.ok, true);
   }
 
   console.log(`AI Access & D1 budget red-team suite (${backend}) passed.`);
@@ -1275,13 +1998,41 @@ async function runFrontendReconcileTests() {
   const state = { huddle: ['p-a', 'p-b'], huddleCompare: ['p-a', 'p-b'], activeDrawerPaper: paperA, mode: 'candidates', search: '' };
   let replyFn = () => Promise.resolve({ json: async () => ({ ok: true, found: false, canGenerate: true }) });
   const calls = [];
+  const drawerBodyEl = {
+    innerHTML: '',
+    dataset: {},
+    scrollTop: 0,
+    querySelector: sel => (sel === '[data-drawer-region="fulltext"]' ? { appendChild: () => {} } : null),
+    querySelectorAll: () => []
+  };
+  const drawerEl = {
+    classList: { contains: () => false, add: () => {}, remove: () => {} },
+    setAttribute: () => {},
+    contains: () => false
+  };
+  const ftEl = { querySelector: () => null, remove: () => {}, appendChild: () => {} };
+  const noopEl = {
+    prepend: () => {},
+    after: () => {},
+    classList: { toggle: () => {}, add: () => {}, remove: () => {} },
+    setAttribute: () => {},
+    appendChild: () => {}
+  };
   const c = vm.createContext({
-    DEFERRED: false, partsReady: () => true, PART_STATE: {},
+    DEFERRED: false, partsReady: () => true, partsPending: () => false, PART_STATE: {},
     AbortController, URL, Date, console, Set, Map, JSON, Promise, setTimeout, clearTimeout,
+    document: { activeElement: null, body: { classList: { add: () => {}, remove: () => {} } } },
     state, allPapersMap: new Map([['p-a', paperA], ['p-b', paperB]]),
     huddlePaper: id => ({ 'p-a': paperA, 'p-b': paperB })[id] || null,
-    $: () => ({ prepend: () => {}, after: () => {}, classList: { toggle: () => {} } }),
-    showToast: () => {}, openReaderDrawer: () => {}, openHuddleModal: () => {}, forgetPaper: () => {},
+    $: sel => ({ '#readerDrawer': drawerEl, '#drawerBody': drawerBodyEl, '#drawerFulltext': ftEl }[sel] || noopEl),
+    showToast: () => {}, openHuddleModal: () => {}, forgetPaper: () => {},
+    hydratePreGenerated: () => {}, getPublisherClass: () => '', getDesignClass: () => '',
+    cardJournalName: p => p.journal || '', dateLabel: () => '', officialArticleUrl: () => '',
+    designBadgeHtml: () => '', authorAffilHtml: () => '', cardTakeaway: () => '',
+    prioritizedDesign: () => '', publicationStatusHtml: () => '', abstractMayBeIncomplete: () => false,
+    fulltextStatusHtml: () => '', huddleStarSvg: () => '', pdfDownloadUrl: () => '',
+    resetDlForm: () => {}, pushOverlay: () => {}, refreshReadingContent: () => {},
+    trCheck: () => {}, studyCheck: () => {}, fetchPublicAbstract: async () => null, openBodyOnly: () => {},
     preGeneratedOf: () => null, quicklookOf: () => null, qlKey: p => p.doi, contentDate: x => x,
     safeSourceUrl: () => '', journalMetricBadge: () => '', journalMetricDetails: () => '', journalMetricText: () => '',
     hasAbstract: p => !!(p && p.summary),
@@ -1291,16 +2042,17 @@ async function runFrontendReconcileTests() {
   const exactDoiFn = appSrc.match(/  function exactDoi\([^]*?\n  }/)[0];
   const code = [
     exactDoiFn,
-    'let AI_AVAIL = true;',
+    'let AI_AVAIL = true, lastFocus = null, drawerRegionHtml = {};',
     'const LIVE_TR = {}, LIVE_QL = {}, BRIEFS = {};',
     'const trKeyOf = p => p.pmid ? "pmid:" + p.pmid : "doi:" + p.doi;',
     ...['aiRequest', 'aiTaskStatus', 'aiWaitingMessage', 'aiReconcileBlocked', 'aiLookupRecord', 'aiGenerationBlocked', 'aiPostRecord', 'aiRun', 'aiUnconfirmed', 'paperTask', 'recordTask', 'rerenderReader', 'aiApiCheck', 'validTranslation', 'aiTitle', 'aiTitleCheck', 'aiErrorMessage', 'aiInterpret'].map(fn),
     cs('AI_ERR'), cs('AI_MODEL_ERR'),
     appSrc.slice(briefStart, briefEnd),
     appSrc.slice(studyStart, studyEnd),
+    fn('openReaderDrawer'),
+    fn('renderDrawerRegions'),
     'function renderAiBoxForTest(paper) { const ql = null, draft = null, readerQlPending = false, readerQlFailed = false;\n' + readerBoxMatch[0] + '\nreturn aiBox;\n}',
-    'function renderTitleBarForTest(paper) { const aiAvail = typeof AI_AVAIL === "undefined" || AI_AVAIL === true; return (!paper.titleZh && paper._ttState !== "off" && (aiAvail || ["waiting","checking"].includes(paper._ttState)) ? `<button class="btn-sm" data-action="${["waiting","checking"].includes(paper._ttState) ? "title-check" : "ai-title"}">只翻译标题</button>` : "") + (paper._ttMsg ? `<span role="status">${esc(paper._ttMsg)}</span>` : ""); }',
-    'Object.assign(globalThis, { STUDY_RESULTS, COMPARE_RESULTS, BRIEFS, LIVE_TR, LIVE_QL, renderAiBoxForTest, renderTitleBarForTest });',
+    'Object.assign(globalThis, { STUDY_RESULTS, COMPARE_RESULTS, BRIEFS, LIVE_TR, LIVE_QL, renderAiBoxForTest, openReaderDrawer });',
     'globalThis.getAiAvail = () => AI_AVAIL; globalThis.setAiAvail = v => { AI_AVAIL = v; };'
   ].join('\n');
   vm.runInContext(code, c);
@@ -1310,10 +2062,14 @@ async function runFrontendReconcileTests() {
   const reset = () => {
     calls.length = 0;
     c.setAiAvail(true);
+    drawerBodyEl.innerHTML = '';
+    drawerBodyEl.dataset = {};
+    state.activeDrawerPaper = paperA;
     for (const cache of [c.STUDY_RESULTS, c.COMPARE_RESULTS, c.BRIEFS]) {
       for (const k of Object.keys(cache)) delete cache[k];
     }
     for (const p of [paperA, paperB]) {
+      delete p.titleZh;
       for (const k of Object.keys(p)) if (k.startsWith('_')) delete p[k];
     }
   };
@@ -1426,13 +2182,14 @@ async function runFrontendReconcileTests() {
       assert.equal(c.getAiAvail(), true);
     }
 
-    // 4) Title: aiTitleCheck (GET) + aiTitle (POST) + title bar render
+    // 4) Title: aiTitleCheck (GET) + aiTitle (POST) + actual 06-reader.js noabs branch render
     reset();
+    paperA._aiState = 'noabs';
     replyFn = () => jsonReply(postPayload);
     c.aiTitle(paperA); await flush();
     assert.equal(paperA._ttState, 'off');
     assert(paperA._ttMsg.includes(expectedText));
-    const ttPostHtml = c.renderTitleBarForTest(paperA);
+    const ttPostHtml = c.renderAiBoxForTest(paperA);
     assert(ttPostHtml.includes(expectedText));
     assert(!ttPostHtml.includes('data-action="ai-title"'));
     assertNoRegenerateControls(ttPostHtml, `title POST ${errCode}`);
@@ -1440,16 +2197,103 @@ async function runFrontendReconcileTests() {
 
     for (const gp of getPayloads) {
       reset();
+      paperA._aiState = 'noabs';
       replyFn = () => jsonReply(gp);
       c.aiTitleCheck(paperA); await flush();
       assert.equal(paperA._ttState, 'off');
       assert(paperA._ttMsg.includes(expectedText));
-      const ttGetHtml = c.renderTitleBarForTest(paperA);
+      const ttGetHtml = c.renderAiBoxForTest(paperA);
       assert(ttGetHtml.includes(expectedText));
       assert(!ttGetHtml.includes('data-action="ai-title"'));
       assertNoRegenerateControls(ttGetHtml, `title GET ${errCode}`);
       assert.equal(c.getAiAvail(), true);
     }
+  }
+
+  // 5) Reader drawer "只翻译标题" pre-GET gate using actual openReaderDrawer & 06-reader.js aiBox branch:
+  //    a) Uninitialized _ttState before GET resolves must NOT render paid ai-title button,
+  //       and must trigger a single GET /api/ai?task=title;
+  //    b) GET returning reconcile lock keeps button hidden and renders read-only message;
+  //    c) GET returning canGenerate:false keeps button hidden and renders read-only message;
+  //    d) GET returning canGenerate:true & no titleZh transitions to _ttState='ready' and renders ai-title button;
+  //    e) GET returning cached title_zh populates paper.titleZh and hides ai-title button.
+  {
+    const aiRegionHtml = () => {
+      const m = drawerBodyEl.innerHTML.match(/<div class="drawer-region" data-drawer-region="ai">([\s\S]*?)<\/div><div class="drawer-region"/);
+      assert(m, 'Drawer must render ai region: ' + drawerBodyEl.innerHTML);
+      return m[1];
+    };
+    reset();
+    paperA._aiState = 'noabs';
+    paperA._aiChecked = 1;
+    let resolveTitleGet;
+    replyFn = url => url.includes('task=title')
+      ? new Promise(resolve => { resolveTitleGet = resolve; })
+      : jsonReply({ ok: true, found: false, canGenerate: true, taskStatus: 'idle' });
+    c.openReaderDrawer(paperA);
+    const titleCalls = () => calls.filter(r => r.url.includes('task=title'));
+    assert.equal(titleCalls().length, 1, 'Opening noabs drawer must trigger title GET once');
+    assert.equal(titleCalls()[0].url, '/api/ai?task=title&k=pmid%3A1001');
+    assert.equal(titleCalls()[0].options.method, undefined);
+    assert(calls.every(r => !r.options?.method), 'Opening drawer must only issue GET requests');
+    assert(aiRegionHtml().includes('正在检查已有标题译文'), 'Before GET resolves, drawer shows checking status');
+    assert(!aiRegionHtml().includes('data-action="ai-title"'), 'Before GET resolves, must not render ai-title');
+    assertNoRegenerateControls(aiRegionHtml(), 'noabs pre-GET drawer');
+
+    // Re-rendering while checking must not trigger a duplicate GET or expose ai-title.
+    c.openReaderDrawer(paperA);
+    assert.equal(titleCalls().length, 1);
+    assertNoRegenerateControls(aiRegionHtml(), 'noabs checking drawer');
+
+    resolveTitleGet({ json: async () => ({
+      ok: true, found: false, canGenerate: false, reconcilePending: true,
+      reason: '本次生成的计费结果待核对，暂不能重新生成；已有缓存仍可正常阅读。',
+      taskStatus: 'failed', task: { status: 'failed', error: 'budget_reconcile_pending' }
+    }) });
+    await flush();
+    assert.equal(paperA._ttState, 'off');
+    assert(aiRegionHtml().includes('计费结果待核对'));
+    assert(!aiRegionHtml().includes('data-action="ai-title"'));
+    assertNoRegenerateControls(aiRegionHtml(), 'noabs GET reconcile lock');
+
+    reset();
+    paperA._aiState = 'noabs';
+    paperA._aiChecked = 1;
+    replyFn = () => jsonReply({ ok: true, found: false, canGenerate: false, taskStatus: 'idle' });
+    c.openReaderDrawer(paperA);
+    await flush();
+    assert.equal(paperA._ttState, 'off');
+    assert(aiRegionHtml().includes('当前暂不可生成标题译文'));
+    assert(!aiRegionHtml().includes('data-action="ai-title"'));
+    assertNoRegenerateControls(aiRegionHtml(), 'noabs GET canGenerate:false');
+
+    reset();
+    paperA._aiState = 'noabs';
+    paperA._aiChecked = 1;
+    let resolveReadyGet;
+    replyFn = url => url.includes('task=title')
+      ? new Promise(resolve => { resolveReadyGet = resolve; })
+      : jsonReply({ ok: true, found: false, canGenerate: true, taskStatus: 'idle' });
+    c.openReaderDrawer(paperA);
+    assert(!aiRegionHtml().includes('data-action="ai-title"'), 'Still hidden before ready GET resolves');
+    assertNoRegenerateControls(aiRegionHtml(), 'noabs before ready GET');
+    resolveReadyGet({ json: async () => ({ ok: true, found: false, canGenerate: true, taskStatus: 'idle' }) });
+    await flush();
+    assert.equal(paperA._ttState, 'ready');
+    assert.equal(paperA._ttMsg, '');
+    assert(aiRegionHtml().includes('data-action="ai-title"'), 'Renders ai-title only after GET confirms canGenerate:true');
+    assert(aiRegionHtml().includes('只翻译标题'));
+
+    reset();
+    paperA._aiState = 'noabs';
+    paperA._aiChecked = 1;
+    replyFn = () => jsonReply({ ok: true, found: true, tt: { title_zh: '已有中文标题' }, taskStatus: 'completed', canGenerate: true });
+    c.openReaderDrawer(paperA);
+    await flush();
+    assert.equal(paperA.titleZh, '已有中文标题');
+    assert(drawerBodyEl.innerHTML.includes('已有中文标题'));
+    assert(!aiRegionHtml().includes('data-action="ai-title"'));
+    assertNoRegenerateControls(aiRegionHtml(), 'noabs GET found title_zh');
   }
   console.log('Frontend reconcile lock rendering & state suite passed.');
 }

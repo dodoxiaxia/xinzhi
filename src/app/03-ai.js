@@ -139,7 +139,7 @@
         else if (j.error === 'in_progress' || aiTaskStatus(j) === 'waiting') { paper._ttState = 'waiting'; paper._ttMsg = aiWaitingMessage(j); }
         else {
           const blocked = aiGenerationBlocked(j) || j.canGenerate === false;
-          paper._ttState = blocked ? 'off' : '';
+          paper._ttState = blocked ? 'off' : 'ready';
           paper._ttMsg = aiErrorMessage(j, 'title');
           if (blocked && !aiReconcileBlocked(j) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
         }
@@ -149,6 +149,7 @@
   }
   function aiTitleCheck(paper) {
     const k = trKeyOf(paper); if (!k || paper._ttState === 'checking' || paper._ttState === 'loading') return;
+    const previous = paper._ttState;
     const current = paperTask(paper, '_tt'); paper._ttState = 'checking';
     aiRun({ url: '/api/ai?task=title&k=' + encodeURIComponent(k), current,
       ok: j => {
@@ -156,11 +157,25 @@
         if (!j?.ok && !reconcile) throw Error('Title lookup unavailable');
         const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
         const canGen = aiAvail && !reconcile && j.canGenerate !== false;
+        const status = aiTaskStatus(j);
         if (j.found && j.tt?.title_zh) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; }
-        else if (reconcile || ['idle', 'failed'].includes(aiTaskStatus(j))) {
-          paper._ttState = !canGen ? 'off' : '';
-          paper._ttMsg = (reconcile || aiTaskStatus(j) === 'failed') ? aiErrorMessage({...j, ...(j.task || {})}, 'title') : (!canGen ? '' : '上次任务已结束，未查到标题译文。可点击重试。');
-        } else { paper._ttState = 'waiting'; paper._ttMsg = aiWaitingMessage(j); }
+        else if (reconcile) {
+          paper._ttState = 'off';
+          paper._ttMsg = aiErrorMessage({ ...j, ...(j.task || {}) }, 'title');
+        } else if (status === 'waiting' || status === 'completed' || (previous === 'waiting' && !status)) {
+          paper._ttState = 'waiting';
+          paper._ttMsg = aiWaitingMessage(j);
+        } else if (!canGen) {
+          paper._ttState = 'off';
+          paper._ttMsg = status === 'failed'
+            ? aiErrorMessage({ ...j, ...(j.task || {}) }, 'title')
+            : (j.canGenerate === false ? (typeof j.reason === 'string' && j.reason ? j.reason : '当前暂不可生成标题译文；已有缓存仍可阅读。') : '');
+        } else {
+          paper._ttState = 'ready';
+          paper._ttMsg = status === 'failed'
+            ? aiErrorMessage({ ...j, ...(j.task || {}) }, 'title')
+            : (previous === 'waiting' ? '上次任务已结束，未查到标题译文。可点击重试。' : '');
+        }
       },
       fail: () => { paper._ttState = 'waiting'; paper._ttMsg = '已有标题译文读取失败，请重查；没有重新调用模型。'; },
       after: () => rerenderReader(paper) });
