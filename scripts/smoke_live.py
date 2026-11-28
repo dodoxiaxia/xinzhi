@@ -278,7 +278,9 @@ class PublicSite:
         refs = dict.fromkeys([*self.critical[0], *self.parts.values(), self.radar_src])
         require(any(path.endswith('.css') for path in refs), 'hashed stylesheet', 'no stylesheet')
         shards = self.readings['shards'] if self.readings is not None else {}
-        paths = dict.fromkeys([*refs, *shards.values()])
+        ql_part = self.part('quicklooks') if 'quicklooks' in self.parts else None
+        ql_shards = (ql_part.get('shards') or {}) if isinstance(ql_part, dict) else {}
+        paths = dict.fromkeys([*refs, *shards.values(), *ql_shards.values()])
         failures = []
         for path in paths:
             if not ASSET.fullmatch('/' + path):

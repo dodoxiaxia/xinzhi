@@ -32,6 +32,7 @@ const nodes = {
   })
 };
 const c = vm.createContext({
+  ensurePartLoading: () => {},
   URL, encodeURIComponent, decodeURIComponent, esc,
   state: { huddle: [], search: '', activeDrawerPaper: null },
   LIVE_TR: {},
@@ -41,6 +42,8 @@ const c = vm.createContext({
   getDesignClass: () => 'design-other',
   dateLabel: () => '2026-10-01',
   quicklookOf: () => null,
+  quicklookFullOf: () => null,
+  quicklookShardFor: () => '',
   publicationStatusHtml: () => '',
   doiStatusBlock: () => '',
   journalMetricBadge: () => '',
@@ -48,9 +51,11 @@ const c = vm.createContext({
   designBadgeHtml: () => '',
   topicBadgeHtml: () => '',
   DEFERRED: false,
+  TIER1_FEEDS: null,
   PART_STATE: {},
   prioritizeParts: () => {},
   pumpPartQueue: () => {},
+  loadPart: () => {},
   partsReady: () => true,
   partsPending: () => false,
   cardTakeaway: () => '',
@@ -83,7 +88,7 @@ const c = vm.createContext({
 vm.runInContext(src.match(/  const SEARCH_APOSTROPHES = [^\n]+/)[0] + '\n' + src.match(/  const SEARCH_QUOTES = [^\n]+/)[0] + '\n' + fn('foldSearch'), c);
 vm.runInContext([
   'exactDoi', 'safeSourceUrl', 'officialArticleUrl',
-  'renderArticleCard', 'renderCompactRow', 'openReaderDrawer'
+  'renderArticleCard', 'renderCompactRow', 'readerAbstractState', 'openReaderDrawer'
 ].map(fn).join('\n'), c);
 vm.runInContext(
   'function cardSideActionsHtml(p) {' +

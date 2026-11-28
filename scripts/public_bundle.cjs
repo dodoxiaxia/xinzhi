@@ -21,7 +21,14 @@ function globals(directory) {
 }
 function bundleFiles(directory) {
   const {window} = globals(directory);
-  return [appFile(directory), ...Object.values(window.XINZHI_PARTS.parts).map(p => p.src), window.RADAR_SRC].map(p => path.join(directory, p));
+  const shardFiles = [];
+  if (window.XINZHI_PARTS.parts.quicklooks) {
+    const tmp = {XINZHI_PART: (name, payload) => {
+      if (name === 'quicklooks' && payload && payload.shards) shardFiles.push(...Object.values(payload.shards));
+    }};
+    vm.runInNewContext(read(directory, window.XINZHI_PARTS.parts.quicklooks.src), {window: tmp});
+  }
+  return [appFile(directory), ...Object.values(window.XINZHI_PARTS.parts).map(p => p.src), ...shardFiles, window.RADAR_SRC].map(p => path.join(directory, p));
 }
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -50,10 +57,38 @@ function bundleText(directory) {
   window.XINZHI_PART = (name, payload) => {
     if (name === 'feeds') {
       const feed = window.FEEDS, ordered = [];
-      feed.order.at.forEach((at, i) => { ordered[at] = feed.items[i]; });
+      const patch = payload.patch || {};
+      const fieldOrder = payload.fieldOrder || {};
+      feed.order.at.forEach((at, i) => {
+        const key = String(at);
+        if (Object.prototype.hasOwnProperty.call(patch, key) && isPlainObject(feed.items[i]) && isPlainObject(patch[key])) {
+          const merged = {...feed.items[i], ...patch[key]};
+          ordered[at] = fieldOrder[key] ? reorderKeys(merged, fieldOrder[key]) : merged;
+        } else {
+          ordered[at] = feed.items[i];
+        }
+      });
       payload.at.forEach((at, i) => { ordered[at] = payload.items[i]; });
       feed.items = ordered; delete feed.order;
-    } else if (name === 'quicklooks') Object.assign(window.QUICKLOOKS, payload.items);
+    } else if (name === 'quicklooks') {
+      if (payload && payload.shards && typeof payload.shards === 'object' && Object.keys(payload.shards).length) {
+        const merged = {};
+        const shardWindow = {XINZHI_PART: (sName, sPayload) => {
+          if (sName.startsWith('quicklooks-') && sPayload && sPayload.items) Object.assign(merged, sPayload.items);
+        }};
+        for (const shardSrc of Object.values(payload.shards)) {
+          vm.runInNewContext(read(directory, shardSrc), {window: shardWindow});
+        }
+        for (const k of Object.keys(payload.items || {})) {
+          if (Object.prototype.hasOwnProperty.call(merged, k)) window.QUICKLOOKS[k] = merged[k];
+        }
+        for (const [k, v] of Object.entries(merged)) {
+          if (!Object.prototype.hasOwnProperty.call(window.QUICKLOOKS, k)) window.QUICKLOOKS[k] = v;
+        }
+      } else {
+        Object.assign(window.QUICKLOOKS, payload.items);
+      }
+    } else if (name.startsWith('quicklooks-')) Object.assign(window.QUICKLOOKS, payload.items || {});
     else if (name === 'pregenerated') {
       const store = window.PREGENERATED;
       const fieldOrder = payload.fieldOrder || {};

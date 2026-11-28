@@ -9,7 +9,7 @@ from pathlib import Path
 
 from public_bundle import app_file
 from public_split import tier1_data_statements
-from release_integrity import is_reading_shard
+from release_integrity import is_published_file, is_reading_shard
 from text_hygiene import artifact_counts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +50,54 @@ def payload_at(text, marker):
     return JSON.raw_decode(text.split(marker, 1)[1])[0]
 
 
+def _expected_quicklook_meta(entry, shard_id):
+    meta = {'s': str(shard_id)}
+    if isinstance(entry, dict):
+        if entry.get('title_zh'):
+            meta['title_zh'] = entry['title_zh']
+        if entry.get('one_line'):
+            meta['one_line'] = entry['one_line']
+        if entry.get('abstract'):
+            meta['hasAbstract'] = True
+    return meta
+
+
+def _quicklook_shards(value, read):
+    shards = value.get('shards')
+    index_items = value.get('items')
+    if not isinstance(shards, dict) or not isinstance(index_items, dict):
+        raise ValueError('Invalid quicklooks index payload')
+    merged_items = {}
+    shard_of = {}
+    shard_payloads = []
+    for shard_id, shard in shards.items():
+        if not is_published_file(shard):
+            raise ValueError(f'Invalid quicklook shard: {shard}')
+        shard_payload = payload_at(read(shard), 'window.XINZHI_PART(' + json.dumps(f'quicklooks-{shard_id}') + ',')
+        items = shard_payload.get('items') if isinstance(shard_payload, dict) else None
+        if not isinstance(items, dict):
+            raise ValueError(f'Invalid quicklook shard payload: {shard}')
+        for key, entry in items.items():
+            if key in merged_items:
+                raise ValueError(f'Duplicate quicklook key across shards: {key}')
+            merged_items[key] = entry
+            shard_of[key] = str(shard_id)
+        shard_payloads.append(shard_payload)
+
+    missing_in_shards = sorted(set(index_items) - set(merged_items))
+    missing_in_index = sorted(set(merged_items) - set(index_items))
+    if missing_in_shards or missing_in_index:
+        raise ValueError(
+            f'Quicklook index/shard key mismatch: missing_in_shards={missing_in_shards[:5]}, '
+            f'missing_in_index={missing_in_index[:5]}'
+        )
+    for key, meta in index_items.items():
+        expected = _expected_quicklook_meta(merged_items[key], shard_of[key])
+        if not isinstance(meta, dict) or meta != expected:
+            raise ValueError(f'Quicklook index/shard metadata mismatch for {key}: index={meta!r}, expected={expected!r}')
+    return shard_payloads
+
+
 def public_payloads(root):
     def read(path):
         if Path(path).is_absolute() or '..' in Path(path).parts or (root / path).is_symlink():
@@ -68,6 +116,10 @@ def public_payloads(root):
     for name, part in manifest['parts'].items():
         marker = 'window.XINZHI_PART(' + json.dumps(name) + ','
         value = payload_at(read(part['src']), marker)
+        if name == 'quicklooks' and isinstance(value, dict) and isinstance(value.get('shards'), dict):
+            for shard_payload in _quicklook_shards(value, read):
+                yield name, shard_payload
+            continue
         yield name, value
         if name == 'readings':
             for month, shard in value['shards'].items():

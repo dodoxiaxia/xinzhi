@@ -66,7 +66,7 @@
     if ((paper._aiChecked && !retry) || paper._aiLookupLoading || paper._aiState === 'loading' || (!paper.doi && !paper.pmid)) return;
     const previous = paper._aiState, current = paperTask(paper, '_ai');
     paper._aiChecked = 1; paper._aiLookupLoading = true; paper._aiState = 'checking';
-    const k = paper.pmid ? 'pmid:' + paper.pmid : 'doi:' + String(paper.doi).toLowerCase();
+    const k = (paper.pmid && !paper._pmidFromQl) ? 'pmid:' + paper.pmid : (paper.doi ? 'doi:' + String(paper.doi).toLowerCase() : 'pmid:' + paper.pmid);
     aiRun({ url: '/api/ql?k=' + encodeURIComponent(k), current,
       ok: j => {
         if (!j?.ok) throw Error('Lookup unavailable');
@@ -79,22 +79,26 @@
   }
   // ---- 摘要翻译 / 多篇综述（同一后端 /api/ai，结果服务器端缓存、全站共享）----
   const LIVE_TR = {}; const BRIEFS = {}; let AI_AVAIL = null;
-  const trKeyOf = p => p.pmid ? 'pmid:' + p.pmid : (p.doi ? 'doi:' + String(p.doi).toLowerCase() : '');
+  const trKeyOf = p => (p && p.pmid && !p._pmidFromQl) ? 'pmid:' + p.pmid : (p && p.doi ? 'doi:' + String(p.doi).toLowerCase() : (p && p.pmid ? 'pmid:' + p.pmid : ''));
   function validTranslation(tr) {
     return !!(tr && typeof tr.abstract_zh === 'string' && tr.abstract_zh.trim());
   }
   function hydratePreGenerated(paper) {
     const record = preGeneratedOf(paper);
     if (!record) return;
-    if (validTranslation(record.translation)) LIVE_TR[trKeyOf(paper)] = record.translation;
+    const k = trKeyOf(paper);
+    if (k && validTranslation(record.translation)) LIVE_TR[k] = record.translation;
     const result = studyResultOf(record, 'study');
-    if (result && result.papers.some(p => p.key === studyKey(paper))) STUDY_RESULTS[studyKey(paper)] = { state: 'done', result, cached: true, canGenerate: false };
+    const sk = studyKey(paper);
+    if (sk && result && result.papers.some(p => p.key === sk)) STUDY_RESULTS[sk] = { state: 'done', result, cached: true, canGenerate: false };
   }
   function trCheck(paper) {
     const k = trKeyOf(paper);
-    if (!k || paper._trChecked) return;
+    if (!k) return;
+    const checked = paper._trCheckedKeys || (paper._trCheckedKeys = new Set());
+    if (checked.has(k)) return;
     const current = paperTask(paper, '_tr');
-    paper._trChecked = 1;
+    checked.add(k);
     aiRun({ url: '/api/ai?task=translate&k=' + encodeURIComponent(k), current,
       ok: j => {
         if (!j || j.ok === false || !j.found || !validTranslation(j.tr)) return;
@@ -108,7 +112,7 @@
   function aiTitle(paper) {
     if (!trKeyOf(paper) || ['loading', 'waiting', 'checking'].includes(paper._ttState)) return;
     const current = paperTask(paper, '_tt'); paper._ttState = 'loading'; paper._ttMsg = '翻译中…'; openReaderDrawer(paper);
-    aiRun({ url: '/api/ai', body: { task: 'title', pmid: paper.pmid || '', doi: paper.doi || '' }, current,
+    aiRun({ url: '/api/ai', body: { task: 'title', pmid: (paper.pmid && !paper._pmidFromQl) ? paper.pmid : '', doi: paper.doi || '' }, current,
       slow: () => { paper._ttMsg = '标题翻译用时较长，无需重复点击。'; rerenderReader(paper); },
       ok: j => { if (j.ok && j.tt) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; } else { paper._ttState = j.error === 'in_progress' || aiTaskStatus(j) === 'waiting' ? 'waiting' : ''; paper._ttMsg = paper._ttState === 'waiting' ? aiWaitingMessage(j) : aiErrorMessage(j, 'title'); } },
       fail: error => { paper._ttState = 'waiting'; paper._ttMsg = aiUnconfirmed(error); },
@@ -208,10 +212,10 @@
   const STUDY_FIELDS = [['question', '研究问题'], ['population', '研究对象'], ['design', '研究设计'], ['comparator', '干预与对照'], ['endpoints', '研究终点'], ['results', '主要结果']];
   const STUDY_RESULTS = {}; const COMPARE_RESULTS = {};
   function studyKey(p) {
-    return p.pmid ? 'pmid:' + String(p.pmid) : (p.doi ? 'doi:' + String(p.doi).toLowerCase() : '');
+    return (p && p.pmid && !p._pmidFromQl) ? 'pmid:' + String(p.pmid) : (p && p.doi ? 'doi:' + String(p.doi).toLowerCase() : (p && p.pmid ? 'pmid:' + String(p.pmid) : ''));
   }
   function studyIds(p) {
-    return { pmid: p.pmid ? String(p.pmid) : '', doi: p.doi ? String(p.doi) : '' };
+    return { pmid: (p && p.pmid && !p._pmidFromQl) ? String(p.pmid) : '', doi: p && p.doi ? String(p.doi) : '' };
   }
   function selectedComparePapers() {
     const seen = new Set();
@@ -284,18 +288,29 @@
   function studyBoxHtml(paper) {
     const key = studyKey(paper); if (!key) return '';
     const rec = STUDY_RESULTS[key];
+    const absState = typeof readerAbstractState === 'function' ? readerAbstractState(paper) : null;
     if (!rec && DEFERRED && !partsReady('pregenerated')) {
       const failed = PART_STATE.pregenerated === 'error';
-      return `<section class="drawer-section study-box" aria-label="研究结构与全文核对"><div class="drawer-section-title">研究结构与全文核对 <small>公开摘要服务</small></div><p class="study-meta" role="status">${failed ? '加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="pregenerated">重试</button>' : '加载中...'}</p></section>`;
+      const retryParts = failed
+        ? ['pregenerated', ...(absState && Array.isArray(absState.retryParts) ? absState.retryParts : [])]
+            .filter((n, i, arr) => n && PART_STATE[n] === 'error' && arr.indexOf(n) === i)
+        : [];
+      return `<section class="drawer-section study-box" aria-label="研究结构与全文核对"><div class="drawer-section-title">研究结构与全文核对 <small>公开摘要服务</small></div><p class="study-meta" role="status">${failed ? `加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="${esc(retryParts.join(',') || 'pregenerated')}">重试</button>` : '加载中...'}</p></section>`;
     }
     if (!rec && paper.weeklyPick) return '';
-    const hasPubAbs = typeof hasAbstract === 'function' ? hasAbstract(paper) : !!(paper.summary || (paper.abstractSections || []).some(s => s && s.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && quicklookOf(paper).abstract));
+    const hasPubAbs = typeof hasAbstract === 'function' ? hasAbstract(paper) : !!(paper.summary || (paper.abstractSections || []).some(s => s && s.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && (quicklookOf(paper).abstract || quicklookOf(paper).hasAbstract)));
+    const absPending = Boolean(!hasPubAbs && absState && (absState.feedsPending || absState.qlPending));
+    const absRetryParts = (!hasPubAbs && !absPending && absState && absState.abstractFailed && Array.isArray(absState.retryParts))
+      ? absState.retryParts.filter(n => typeof PART_STATE !== 'undefined' && PART_STATE[n] === 'error')
+      : [];
     const noAbsMsg = '<p class="study-meta">暂无公开摘要，无法提取研究结构。请查看官方原文。</p>';
     let content = '<p class="study-meta" role="status">正在检查已有结果，不会调用模型…</p>';
     if (!rec && paper.weeklyPick) content = '<p class="study-meta" role="status">本篇研究结构尚未预生成。</p>';
     else if (rec?.state === 'done') content = studyResultHtml(rec.result, [paper], rec.cached, 'study') + (rec.result.generatedBy === 'metadata-only' && rec.canGenerate && hasPubAbs ? `<button class="btn-sm" data-action="ai-study" data-paper-id="${esc(paper.id)}">重新获取公开摘要</button>` : '');
     else if (rec?.state === 'loading') content = `<p class="study-meta" role="status">正在从公开来源读取摘要并提取研究结构，请稍候…${rec.slow ? '用时较长，无需重复点击。' : ''}</p>`;
     else if (rec?.state === 'waiting') content = `<p class="study-meta" role="status">${esc(rec.msg || aiWaitingMessage())}</p><button class="btn-sm" data-action="study-check" data-paper-id="${esc(paper.id)}">读取已有研究结构</button>`;
+    else if (absPending) content = '<p class="study-meta" role="status">加载中...</p>';
+    else if (absRetryParts.length) content = `<p class="study-meta" role="status">摘要数据加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="${esc(absRetryParts.join(','))}">重试</button></p>`;
     else if (!hasPubAbs && paper._absState === 'loading') content = '<p class="study-meta" role="status">正在获取摘要…</p>';
     else if (!hasPubAbs) content = noAbsMsg;
     else if (rec && rec.state !== 'checking') {
@@ -417,7 +432,7 @@
   function aiInterpret(paper) {
     if (['loading', 'waiting', 'checking', 'lookup-error'].includes(paper._aiState)) return;
     const current = paperTask(paper, '_ai'); paper._aiState = 'loading'; paper._aiSlow = false; openReaderDrawer(paper);
-    aiRun({ url: '/api/ql', body: { pmid: paper.pmid || '', doi: paper.doi || '' }, current,
+    aiRun({ url: '/api/ql', body: { pmid: (paper.pmid && !paper._pmidFromQl) ? paper.pmid : '', doi: paper.doi || '' }, current,
       slow: () => { paper._aiSlow = true; rerenderReader(paper); },
       ok: j => {
         if (j.ok && j.ql) { LIVE_QL[qlKey(paper)] = j.ql; forgetPaper(paper); paper._aiState = 'done'; }

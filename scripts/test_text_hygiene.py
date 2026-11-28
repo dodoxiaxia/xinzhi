@@ -209,6 +209,119 @@ class TextHygieneTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stderr)
             self.assertEqual(json.loads(proc.stdout), report)
 
+    def _write_sharded_quicklooks_bundle(self, root):
+        import public_split
+        quicklooks = {
+            '10.1000/pick1': {'title_zh': '首屏标题', 'one_line': 'JosÃ©'},
+        }
+        # Populate enough entries so QUICKLOOK_SHARD_TARGET_BYTES=150 produces >=2 shards.
+        shard_inputs = {
+            '10.1000/bulk-a': {'title_zh': r'标题\u2014甲', 'one_line': '速览 &amp;lt;1', 'abstract': 'A' * 60},
+            '10.1000/bulk-b': {'title_zh': '标题乙', 'one_line': '速览乙', 'why_read': r'原因\u2014乙'},
+            '10.1000/bulk-c': {'title_zh': '标题丙', 'one_line': '速览丙', 'design': 'Cohort\ufffd'},
+            '10.1000/bulk-d': {'title_zh': '标题丁', 'one_line': '速览丁', 'limits': 'Limit &#8805; 1'},
+            '10.1000/bulk-e': {'title_zh': '标题戊', 'one_line': '速览戊', 'abstract': r'Abs \xe2\x80\x94'},
+            '10.1000/bulk-f': {'title_zh': '标题己', 'one_line': '速览己', 'why_read': 'Clean\x1f'},
+        }
+        quicklooks.update(shard_inputs)
+        readings, _ = split_deep_readings({'items': []})
+        public = {
+            'CURATED': [],
+            'CONTENT_STATUS': {},
+            'JOURNAL_METRICS': {},
+            'FEEDS': {'items': [{'id': 'cand-pick', 'doi': '10.1000/pick1', 'autoPick': {'d': '2026-11-17', 'r': 1}}]},
+            'LIBRARY': {'papers': [], 'pdfIds': []},
+            'SOURCE_HEALTH': {},
+            'QUICKLOOKS': quicklooks,
+            'PREGENERATED': {},
+            'DEEP_READINGS': readings,
+            'WEEKLY_BOARD': {'items': []},
+            'RADAR': {'rows': []},
+        }
+        with patch.object(public_split, 'QUICKLOOK_SHARD_TARGET_BYTES', 150):
+            assets, app, _ = build_assets(public, js('RADAR_ARCHIVE', {'rows': []}), ['// app\n'], 'body{}')
+        for name, content in assets.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding='utf-8')
+        (root / 'index.html').write_text(f'<script src="{app}"></script>', encoding='utf-8')
+        return assets
+
+    def test_sharded_quicklooks_audit_avoids_double_count_and_covers_all_shards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = self._write_sharded_quicklooks_bundle(root)
+            shard_paths = sorted(k for k in assets if k.startswith('assets/data-quicklooks-'))
+            self.assertGreaterEqual(len(shard_paths), 2)
+            index_key = next(k for k in assets if k.startswith('assets/data-quicklooks.'))
+            index_payload = json.JSONDecoder().raw_decode(assets[index_key].split(',', 1)[1])[0]
+            self.assertGreaterEqual(
+                len({meta['s'] for meta in index_payload['items'].values()}),
+                2,
+            )
+
+            report = audit(root)
+            self.assertEqual(report['totals'], {
+                'octal_escape': 0,
+                'hex_escape': 3,
+                'unicode_escape': 2,
+                'nested_html_entity': 1,
+                'html_entity': 1,
+                'control': 1,
+                'replacement': 1,
+                'mojibake': 1,
+                'bare_dash_residue': 0,
+            })
+            # 1 pick item (2 prose fields) + 6 sharded items (18 prose fields across shards) = 20 strings.
+            # Double-counting the index would add 12 more (title_zh + one_line for all 6 sharded items).
+            self.assertEqual(report['strings_scanned']['public'], 20)
+            by_key = {(row['artifact'], row['field']): (row['count'], row['example_ids']) for row in report['groups']}
+            self.assertEqual(by_key[('mojibake', 'one_line')], (1, ['10.1000/pick1']))
+            self.assertEqual(by_key[('unicode_escape', 'items.title_zh')], (1, ['10.1000/bulk-a']))
+            self.assertEqual(by_key[('nested_html_entity', 'items.one_line')], (1, ['10.1000/bulk-a']))
+            self.assertEqual(by_key[('unicode_escape', 'items.why_read')], (1, ['10.1000/bulk-b']))
+            self.assertEqual(by_key[('replacement', 'items.design')], (1, ['10.1000/bulk-c']))
+            self.assertEqual(by_key[('html_entity', 'items.limits')], (1, ['10.1000/bulk-d']))
+            self.assertEqual(by_key[('hex_escape', 'items.abstract')], (3, ['10.1000/bulk-e']))
+            self.assertEqual(by_key[('control', 'items.why_read')], (1, ['10.1000/bulk-f']))
+
+    def test_sharded_quicklooks_audit_detects_index_shard_mismatch(self):
+        def mutate_part(path, mutator):
+            raw = path.read_text(encoding='utf-8')
+            prefix, rest = raw.split('window.XINZHI_PART(', 1)
+            part_name_json, payload_str = rest.split(',', 1)
+            payload = json.JSONDecoder().raw_decode(payload_str)[0]
+            mutator(payload)
+            path.write_text(
+                f'{prefix}window.XINZHI_PART({part_name_json},{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))});',
+                encoding='utf-8',
+            )
+
+        cases = [
+            ('one_line_drift', lambda p: p['items']['10.1000/bulk-a'].__setitem__('one_line', 'tampered')),
+            ('hasAbstract_drift', lambda p: p['items']['10.1000/bulk-b'].__setitem__('hasAbstract', True)),
+            ('missing_key', lambda p: p['items'].__setitem__('10.1000/extra', {'s': '0', 'one_line': 'extra'})),
+            ('wrong_shard_id', lambda p: p['items']['10.1000/bulk-a'].__setitem__('s', '999')),
+        ]
+        for label, mutator in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                assets = self._write_sharded_quicklooks_bundle(root)
+                index_path = root / next(k for k in assets if k.startswith('assets/data-quicklooks.'))
+                mutate_part(index_path, mutator)
+                with self.assertRaises(ValueError):
+                    audit(root)
+
+        with self.subTest(case='duplicate_key_across_shards'), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = self._write_sharded_quicklooks_bundle(root)
+            shard_paths = sorted(k for k in assets if k.startswith('assets/data-quicklooks-'))
+            first_shard = json.JSONDecoder().raw_decode((root / shard_paths[0]).read_text(encoding='utf-8').split(',', 1)[1])[0]
+            dup_key, dup_val = next(iter(first_shard['items'].items()))
+            mutate_part(root / shard_paths[1], lambda p: p['items'].__setitem__(dup_key, dup_val))
+            with self.assertRaises(ValueError):
+                audit(root)
+
 
 def check_built():
     public = ROOT / 'public'

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline Playwright checks for deferred part loading, badges, sources mode, and early-open reader."""
+import argparse
 import functools
 import json
 import os
@@ -12,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSET_PART_RE = re.compile(r'^/assets/data-([a-z]+)\.[0-9a-f]{12}\.js$')
+ASSET_PART_RE = re.compile(r'^/assets/data-([a-z]+(?:-[0-9]+)?)\.[0-9a-f]{12}\.js$')
 
 
 def premature_ai_calls(calls):
@@ -119,7 +120,201 @@ def wait_for_data_ready(page, label, timeout=10000):
         ) from exc
 
 
-def main():
+def wait_drawer_settled(page):
+    page.wait_for_load_state('networkidle')
+    page.wait_for_function(
+        '() => !/加载中|正在读取|正在检查|正在从 Europe PMC/.test(document.querySelector("#drawerBody")?.innerText || "")'
+    )
+
+
+def snapshot_drawer(page):
+    return page.evaluate('''() => {
+        const pick = sel => document.querySelector(sel)?.innerText?.trim() || '';
+        return {
+            title: pick('#drawerBody .drawer-title-en'),
+            quicklook: pick('#drawerBody [data-drawer-region="ai"]'),
+            abstract: pick('#drawerBody [data-drawer-region="abstract"]'),
+            study: pick('#drawerBody [data-drawer-region="study"]'),
+        };
+    }''')
+
+
+def load_quicklook_index():
+    idx_files = sorted((ROOT / 'public' / 'assets').glob('data-quicklooks.*.js'))
+    if not idx_files:
+        return {'shards': {}, 'items': {}}
+    text = idx_files[0].read_text(encoding='utf-8')
+    _, body = text.split('window.XINZHI_PART("quicklooks",', 1)
+    payload, _ = json.JSONDecoder().raw_decode(body)
+    return payload
+
+
+def run_quicklooks_shard_tests(page, base, gate, check):
+    """Verify 0-shard first screen, single-shard on-demand load, concurrent dedup, and retry."""
+    ql_shard_requests = []
+
+    def track_ql_shard(req):
+        if re.search(r'/assets/data-quicklooks-\d+\.[0-9a-f]{12}\.js$', urlparse(req.url).path):
+            ql_shard_requests.append(req.url)
+
+    page.set_viewport_size({'width': 1280, 'height': 600})
+    page.on('request', track_ql_shard)
+    try:
+        gate['hold'] = set()
+        gate['fail'] = set()
+        gate['event'].set()
+        page.goto(base + '?mode=candidates', wait_until='networkidle')
+        wait_for_data_ready(page, 'quicklooks shard list check')
+        check(len(ql_shard_requests) == 0, f'candidates list view loads 0 quicklook shards eagerly ({ql_shard_requests})')
+
+        ql_index = load_quicklook_index()
+        shards_map = ql_index.get('shards') or {}
+        items_meta = ql_index.get('items') or {}
+        check(bool(shards_map), 'built public assets include quicklooks shards')
+
+        selection = page.evaluate(
+            '''(metaItems) => {
+                const feedsById = new Map((window.FEEDS?.items || []).map(p => [String(p.id), p]));
+                const fullQls = window.QUICKLOOKS || {};
+                const byShard = new Map();
+                const seenIds = new Set();
+                for (const btn of document.querySelectorAll('#articlesStream .article-card [data-action="open-drawer"]')) {
+                    const pid = String(btn.dataset.paperId || '');
+                    if (!pid || seenIds.has(pid)) continue;
+                    seenIds.add(pid);
+                    const p = feedsById.get(pid);
+                    if (!p || p.weeklyPick || p.hasDraft) continue;
+                    const key = p.doi ? String(p.doi).toLowerCase() : (p.pmid ? 'pmid-' + p.pmid : '');
+                    if (!key) continue;
+                    const existing = fullQls[key];
+                    if (existing && (existing.abstract || (existing.findings && existing.findings.length))) continue;
+                    const meta = metaItems[key];
+                    if (!meta || meta.s == null) continue;
+                    const shardId = String(meta.s);
+                    if (!byShard.has(shardId)) byShard.set(shardId, []);
+                    byShard.get(shardId).push(pid);
+                }
+                const candidates = [...byShard.entries()]
+                    .map(([shardId, pids]) => [shardId, pids.slice().sort()])
+                    .filter(([, pids]) => pids.length >= 2)
+                    .sort((a, b) => a[0].localeCompare(b[0]));
+                if (!candidates.length) return null;
+                return { shardId: candidates[0][0], paperIds: candidates[0][1].slice(0, 2) };
+            }''',
+            items_meta,
+        )
+        check(bool(selection and len(selection.get('paperIds') or []) == 2), f'found deterministic 2-paper shard pair ({selection})')
+        target_shard_id = selection['shardId']
+        target_shard = f'quicklooks-{target_shard_id}'
+        target_shard_rel = shards_map[target_shard_id]
+        target_shard_url = base + target_shard_rel
+        paper_id_1, paper_id_2 = selection['paperIds']
+
+        # Hold the target shard so two consecutive opens overlap while the shard is in-flight.
+        gate['hold'] = {target_shard}
+        gate['fail'] = set()
+        gate['event'].clear()
+        btn_1 = page.locator(f'#articlesStream [data-action="open-drawer"][data-paper-id="{paper_id_1}"]').first
+        btn_1.scroll_into_view_if_needed()
+        expect(btn_1).to_be_visible()
+        btn_1.click()
+        expect(page.locator('#readerDrawer')).to_have_class(re.compile(r'\bopen\b'))
+        page.wait_for_function('(s) => window.XINZHI_DATA_STATE?.[s] === "loading"', arg=target_shard)
+
+        page.locator('#drawerCloseBtn').click()
+        expect(page.locator('#readerDrawer')).not_to_have_class(re.compile(r'\bopen\b'))
+        btn_2 = page.locator(f'#articlesStream [data-action="open-drawer"][data-paper-id="{paper_id_2}"]').first
+        btn_2.scroll_into_view_if_needed()
+        expect(btn_2).to_be_visible()
+        btn_2.click()
+        expect(page.locator('#readerDrawer')).to_have_class(re.compile(r'\bopen\b'))
+
+        gate['hold'] = set()
+        gate['event'].set()
+        wait_for_parts_settled(page, [target_shard], 'concurrent quicklook shard open')
+        wait_drawer_settled(page)
+        expect(page.locator('#drawerBody .drawer-section.quicklook .ql-findings')).to_be_visible()
+        check(
+            len(ql_shard_requests) == 1 and ql_shard_requests.count(target_shard_url) == 1,
+            f'concurrent opens on {target_shard} emit exactly 1 raw shard request ({ql_shard_requests})',
+        )
+
+        # Re-opening the first paper after load emits no additional request.
+        page.locator('#drawerCloseBtn').click()
+        expect(page.locator('#readerDrawer')).not_to_have_class(re.compile(r'\bopen\b'))
+        btn_1.scroll_into_view_if_needed()
+        btn_1.click()
+        expect(page.locator('#readerDrawer')).to_have_class(re.compile(r'\bopen\b'))
+        wait_drawer_settled(page)
+        expect(page.locator('#drawerBody .drawer-section.quicklook .ql-findings')).to_be_visible()
+        check(
+            len(ql_shard_requests) == 1 and ql_shard_requests.count(target_shard_url) == 1,
+            f're-opening paper on loaded {target_shard} emits no extra shard request ({ql_shard_requests})',
+        )
+        ql_baseline = snapshot_drawer(page)
+
+        # Shard failure and retry: 1 failed request + 1 retry request = 2 raw requests total; subsequent open emits 0 more.
+        ql_shard_requests.clear()
+        gate['fail'] = {target_shard}
+        page.goto(base + '?mode=candidates', wait_until='networkidle')
+        wait_for_data_ready(page, 'quicklook shard fail setup')
+        check(len(ql_shard_requests) == 0, 'candidates list still loads 0 shards before drawer open')
+        fail_btn_1 = page.locator(f'#articlesStream [data-action="open-drawer"][data-paper-id="{paper_id_1}"]').first
+        fail_btn_1.scroll_into_view_if_needed()
+        fail_btn_1.click()
+        expect(page.locator('#readerDrawer')).to_have_class(re.compile(r'\bopen\b'))
+        page.wait_for_function('(s) => window.XINZHI_DATA_STATE?.[s] === "error"', arg=target_shard)
+        check(
+            len(ql_shard_requests) == 1 and ql_shard_requests.count(target_shard_url) == 1,
+            f'failed shard open emits 1 raw request ({ql_shard_requests})',
+        )
+        shard_retry_btn = page.locator(f'#readerDrawer [data-action="retry-part"][data-part*="{target_shard}"]').first
+        expect(shard_retry_btn).to_be_visible()
+        shard_retry_btn.scroll_into_view_if_needed()
+        ql_err_scroll = page.evaluate('() => document.getElementById("drawerBody")?.scrollTop || 0')
+        check(ql_err_scroll > 0, f'quicklook shard retry scrolled into view ({ql_err_scroll} > 0)')
+        gate['fail'] = set()
+        shard_retry_btn.click()
+        wait_for_parts_settled(page, [target_shard], 'quicklook shard retry')
+        wait_drawer_settled(page)
+        check(
+            len(ql_shard_requests) == 2 and ql_shard_requests.count(target_shard_url) == 2,
+            f'shard retry brings total raw requests for {target_shard_url} to 2 ({ql_shard_requests})',
+        )
+        check(
+            page.evaluate('() => document.getElementById("drawerBody")?.scrollTop || 0') == ql_err_scroll,
+            'quicklook shard retry preserves drawer scroll',
+        )
+        check(snapshot_drawer(page) == ql_baseline, 'quicklook shard retry converges drawer to baseline content')
+
+        page.locator('#drawerCloseBtn').click()
+        expect(page.locator('#readerDrawer')).not_to_have_class(re.compile(r'\bopen\b'))
+        after_btn_2 = page.locator(f'#articlesStream [data-action="open-drawer"][data-paper-id="{paper_id_2}"]').first
+        after_btn_2.scroll_into_view_if_needed()
+        after_btn_2.click()
+        expect(page.locator('#readerDrawer')).to_have_class(re.compile(r'\bopen\b'))
+        wait_drawer_settled(page)
+        expect(page.locator('#drawerBody .drawer-section.quicklook .ql-findings')).to_be_visible()
+        check(
+            len(ql_shard_requests) == 2 and ql_shard_requests.count(target_shard_url) == 2,
+            f'opening second paper after shard retry emits no extra request ({ql_shard_requests})',
+        )
+    finally:
+        page.remove_listener('request', track_ql_shard)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--quicklooks-only',
+        action='store_true',
+        help='Run only the deterministic quicklooks sharding, concurrent dedup, and retry tests.',
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     out = ROOT / '.local/deferred-reader-qa'
     out.mkdir(parents=True, exist_ok=True)
 
@@ -171,6 +366,14 @@ def main():
             context.route('**/*', route_handler)
             page = context.new_page()
             page.on('pageerror', lambda e: errors.append(str(e)))
+
+            if args.quicklooks_only:
+                run_quicklooks_shard_tests(page, base, gate, check)
+                check(len(post_calls) == 0, f'no paid POST calls emitted: {post_calls}' if post_calls else 'no paid POST calls emitted')
+                check(not errors, f'no page JavaScript errors: {errors}')
+                browser.close()
+                print(f'{len(checks)} deferred reader UI assertions passed; offline fixtures only.')
+                return
 
             # 1. Badges show literal '加载中' while deferred parts are pending, with no overflow across 390/884/1440.
             gate['event'].clear()
@@ -525,6 +728,9 @@ def main():
                 'library #drawerPdfForm passphrase preserved on retry',
             )
             check(snapshot_drawer() == lib_baseline, 'library retry-part converges drawer to baseline content')
+
+            # 6. On-demand quicklooks sharding: list view loads 0 quicklooks-<num> shards; opening a paper loads only its 1 shard, concurrent opens emit 1 request, and shard retry works.
+            run_quicklooks_shard_tests(page, base, gate, check)
 
             check(len(post_calls) == 0, f'no paid POST calls emitted: {post_calls}' if post_calls else 'no paid POST calls emitted')
             check(not errors, f'no page JavaScript errors: {errors}')

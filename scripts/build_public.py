@@ -705,7 +705,9 @@ def main():
     radar_recent,radar_archive=split_radar(radar)
     radar_js=js('RADAR_ARCHIVE',radar_archive if radar else {'rows':[]})+'\n;window.XINZHI_RADAR_READY&&window.XINZHI_RADAR_READY();\n'
     data=dict(LIBRARY=library,FEEDS=candidates,SOURCE_HEALTH=health,CURATED=archive,QUICKLOOKS=ql,CONTENT_STATUS=status,JOURNAL_METRICS=metrics,DEEP_READINGS=readings,WEEKLY_BOARD=weekly,PREGENERATED=prepared,RADAR=radar_recent)
-    assets,app_path,style_path=build_assets(data,radar_js,[(ROOT/name).read_text() for name in ('journal-metrics.js','citation-export.js','journal-tiers.js','app.js')],(ROOT/'style.css').read_text())
+    css_text=(ROOT/'style.css').read_text()
+    js_sources=[(ROOT/name).read_text() for name in ('journal-metrics.js','citation-export.js','journal-tiers.js','app.js')]
+    assets,app_path,style_path=build_assets(data,radar_js,js_sources,css_text)
     # Reuse time only when all hashed assets match, even after restoring docs.
     from public_bundle import app_file, _global
     try:
@@ -716,7 +718,7 @@ def main():
         if datetime.timedelta(0) <= age < datetime.timedelta(hours=6):
             old_status={**status,'builtAt':old_time}
             trial_data={**data,'CONTENT_STATUS':old_status}
-            trial,trial_app,trial_style=build_assets(trial_data,radar_js,[(ROOT/name).read_text() for name in ('journal-metrics.js','citation-export.js','journal-tiers.js','app.js')],(ROOT/'style.css').read_text())
+            trial,trial_app,trial_style=build_assets(trial_data,radar_js,js_sources,css_text)
             if trial_app==old_app and all((DEST/name).is_file() and (DEST/name).read_text()==content for name,content in trial.items()):
                 built_at,status,assets,app_path,style_path=old_time,old_status,trial,trial_app,trial_style
     except (OSError, ValueError, KeyError, IndexError):

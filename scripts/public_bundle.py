@@ -45,12 +45,22 @@ def _global(text, name):
     return json.JSONDecoder().raw_decode(text.split('window.' + name + '=', 1)[1])[0]
 
 
+def _part_payload(raw):
+    return json.JSONDecoder().raw_decode(raw.split('window.XINZHI_PART(', 1)[1].split(',', 1)[1])[0]
+
+
 def bundle_files(public_dir):
     directory = Path(public_dir)
     app = app_file(directory)
     text = _read(directory, app)
     manifest = _global(text, 'XINZHI_PARTS')
-    return [directory / app] + [directory / row['src'] for row in manifest['parts'].values()] + [directory / _global(text, 'RADAR_SRC')]
+    extra = []
+    ql_row = manifest['parts'].get('quicklooks')
+    if ql_row:
+        ql_payload = _part_payload(_read(directory, ql_row['src']))
+        if isinstance(ql_payload, dict) and isinstance(ql_payload.get('shards'), dict):
+            extra.extend(directory / src for src in ql_payload['shards'].values())
+    return [directory / app] + [directory / row['src'] for row in manifest['parts'].values()] + extra + [directory / _global(text, 'RADAR_SRC')]
 
 
 def bundle_text(public_dir):
@@ -61,16 +71,34 @@ def bundle_text(public_dir):
     manifest = _global(text, 'XINZHI_PARTS')
     data = {name: _global(text, name) for name in ('FEEDS', 'LIBRARY', 'SOURCE_HEALTH', 'QUICKLOOKS', 'PREGENERATED')}
     for name, row in manifest['parts'].items():
-        raw = _read(directory, row['src'])
-        payload = json.JSONDecoder().raw_decode(raw.split('window.XINZHI_PART(', 1)[1].split(',', 1)[1])[0]
+        payload = _part_payload(_read(directory, row['src']))
         if name == 'feeds':
             feed = data['FEEDS']
             ordered = dict(zip(feed['order']['at'], feed['items']))
+            patch = payload.get('patch') or {}
+            field_orders = payload.get('fieldOrder') or {}
+            for raw_pos, extra in patch.items():
+                pos = int(raw_pos)
+                if pos in ordered and isinstance(ordered[pos], dict) and isinstance(extra, dict):
+                    ordered[pos] = _reorder_dict({**ordered[pos], **extra}, field_orders.get(raw_pos))
             ordered.update(zip(payload['at'], payload['items']))
             feed['items'] = [ordered[i] for i in range(feed['order']['total'])]
             del feed['order']
         elif name == 'quicklooks':
-            data['QUICKLOOKS'].update(payload['items'])
+            shards = payload.get('shards') if isinstance(payload, dict) else None
+            if isinstance(shards, dict) and shards:
+                merged = {}
+                for shard_src in shards.values():
+                    shard_payload = _part_payload(_read(directory, shard_src))
+                    merged.update(shard_payload.get('items') or {})
+                for k in (payload.get('items') or {}):
+                    if k in merged:
+                        data['QUICKLOOKS'][k] = merged[k]
+                for k, v in merged.items():
+                    if k not in data['QUICKLOOKS']:
+                        data['QUICKLOOKS'][k] = v
+            else:
+                data['QUICKLOOKS'].update(payload['items'])
         elif name == 'pregenerated':
             store = data['PREGENERATED']
             field_orders = payload.get('fieldOrder') or {}

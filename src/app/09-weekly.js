@@ -352,7 +352,9 @@
       `</div>${cardSideActionsHtml(p)}</li>`;
   }
 
-  function weeklyTitleCountText(shown, total) {
+  function weeklyTitleCountText(shown, total, searchStatus = '') {
+    if (searchStatus === 'pending') return shown ? `加载中 · 暂匹配 ${shown} / ${total}` : `加载中 · 待检索 ${total}`;
+    if (searchStatus === 'error') return `加载失败 · 暂匹配 ${shown} / ${total}`;
     if (state.search) return `匹配 ${shown} / ${total}`;
     if (shown === total) return `${total}`;
     const topicOn = typeof hasTopicFilter === 'function' && hasTopicFilter();
@@ -376,18 +378,50 @@
     const stale = validUpdate && now - Date.parse(updatedAt) > 6 * 3600000;
     const timing = validUpdate ? `${reports.length ? '榜单' : '来源'}更新于 ${esc(contentDate(updatedAt))}` : '更新时间暂无有效记录，时效待确认';
     const entries = boardWindow.entries.filter(({paper}) => matchesQuery(paper) && (typeof matchesQuickFilters === 'function' ? matchesQuickFilters(paper) : true));
+    const deferred = typeof DEFERRED !== 'undefined' && DEFERRED;
+    const hasSearch = Boolean(state.search && state.search.trim());
+    const searchParts = ['feeds', 'quicklooks'];
+    const pendingParts = (deferred && hasSearch && typeof partsPending === 'function')
+      ? searchParts.filter(n => partsPending(n))
+      : [];
+    const failedParts = (deferred && hasSearch && typeof PART_STATE !== 'undefined')
+      ? searchParts.filter(n => PART_STATE[n] === 'error')
+      : [];
+    const searchPending = pendingParts.length > 0;
+    const searchFailed = !searchPending && failedParts.length > 0;
+    const searchStatus = searchPending ? 'pending' : searchFailed ? 'error' : '';
+    if (searchPending && typeof ensurePartLoading === 'function') {
+      pendingParts.forEach(n => ensurePartLoading(n));
+    }
     const groups = WEEKLY_CATEGORIES.map(([id, name]) => ({ id, name, entries: entries.filter(({ paper }) => weeklyCategoryOf(paper) === id) }));
-    const boardCount = $('#weeklyPaneBoardCount'); if (boardCount) boardCount.textContent = entries.length || '';
-    const preparedTranslations = entries.filter(({paper:p})=>validTranslation(preGeneratedOf(p)?.translation || LIVE_TR[trKeyOf(p)])).length;
+    const boardCount = $('#weeklyPaneBoardCount'); if (boardCount) boardCount.textContent = searchPending && !entries.length ? '' : (entries.length || '');
+    const preparedTranslations = entries.filter(({paper:p})=>validTranslation(preGeneratedOf(p)?.translation || LIVE_TR[trKeyOf(p)] || (p.doi ? LIVE_TR['doi:' + String(p.doi).toLowerCase()] : null))).length;
     const preparedQuicklooks = entries.filter(({paper:p})=>quicklookOf(p)).length;
     const infoOpen = !!el.querySelector?.('.weekly-info[open]');
     const compactEarly = state.viewMode === 'compact';
     const viewToggle = `<div class="view-toggle weekly-view-toggle" role="group" aria-label="显示方式"><button type="button" class="view-toggle-btn${compactEarly ? '' : ' active'}" data-weekly-view="cards" aria-pressed="${!compactEarly}">详细</button><button type="button" class="view-toggle-btn${compactEarly ? ' active' : ''}" data-weekly-view="compact" aria-pressed="${compactEarly}">列表</button></div>`;
-    const heading = `<div class="weekly-head"><h3 class="next-title">近 7 天文献榜 <span class="weekly-total">${weeklyTitleCountText(entries.length, boardWindow.entries.length)} 篇</span></h3>` + viewToggle +
+    const missingDesc = list => {
+      const hasFeeds = list.includes('feeds');
+      const hasQl = list.includes('quicklooks');
+      if (hasFeeds && hasQl) return '作者、摘要与中文题名';
+      if (hasQl) return '中文题名';
+      return '作者与摘要';
+    };
+    const statusText = searchPending
+      ? `正在加载${missingDesc(pendingParts)}数据${entries.length ? `（已匹配 ${entries.length}/${boardWindow.entries.length} 篇）` : ''}`
+      : searchFailed
+        ? `部分数据加载失败（已基于已加载字段匹配 ${entries.length}/${boardWindow.entries.length} 篇）`
+        : '';
+    const searchNotice = searchPending
+      ? `<p class="data-loading-note" role="status">加载中，正在补全${missingDesc(pendingParts)}以完成检索…</p>`
+      : searchFailed
+        ? `<p class="data-loading-note" role="status">${missingDesc(failedParts)}数据加载失败，检索结果可能不完整。 <button type="button" class="btn-sm" data-action="retry-part" data-part="${failedParts.join(',')}">重试</button></p>`
+        : '';
+    const heading = `<div class="weekly-head"><h3 class="next-title">近 7 天文献榜 <span class="weekly-total">${weeklyTitleCountText(entries.length, boardWindow.entries.length, searchStatus)} 篇</span></h3>` + viewToggle +
       `<div class="weekly-meta"><span>发表于 ${boardWindow.start.slice(5)} 至 ${boardWindow.end.slice(5)}（北京时间，含今天）· ${timing}</span>${stale ? '<b class="weekly-stale">更新已超过 6 小时，时效待确认</b>' : ''}` +
       `<details class="weekly-info"${infoOpen ? ' open' : ''}><summary>榜单说明</summary><div class="weekly-info-body"><p>收录北京时间 ${boardWindow.start}–${boardWindow.end} 发表的入榜文献。分类与排序为自动规则，未经逐篇质量评审。</p><p class="weekly-preparation">摘要内容准备：中文摘要 ${preparedTranslations}/${entries.length} · AI 速览 ${preparedQuicklooks}/${entries.length}。仅依据公开摘要，不代表全文精读。</p><p>点题名打开阅读台看摘要；出版商原文链接在阅读台底部。</p></div></details></div></div>`
-      + specialSearchStatus('近7天榜（只筛当前入榜文献，不改变选文；其他栏目筛选不影响榜单）', entries.length, boardWindow.entries.length, '篇');
-    if (!entries.length) { el.innerHTML = heading + `<p class="text-muted" role="status">${state.search ? '当前榜内没有匹配文献，可清除关键词；更大范围请到文献雷达检索。' : '近7天暂无入榜条目'}</p>`; return; }
+      + specialSearchStatus('近7天榜（只筛当前入榜文献，不改变选文；其他栏目筛选不影响榜单）', entries.length, boardWindow.entries.length, '篇', statusText);
+    if (!entries.length) { el.innerHTML = heading + (searchNotice || `<p class="text-muted" role="status">${state.search ? '当前榜内没有匹配文献，可清除关键词；更大范围请到文献雷达检索。' : '近7天暂无入榜条目'}</p>`); return; }
     const cat = groups.some(g => g.id === state.weeklyCat) ? state.weeklyCat : '';
     const compact = compactEarly;
     const bar = `<div class="weekly-bar"><div class="weekly-category-nav" role="group" aria-label="文献榜分类"><button type="button" data-weekly-cat="" aria-pressed="${!cat}">全部 <span>${entries.length}</span></button>` +
@@ -395,7 +429,7 @@
       `</div></div>`;
     const readings = weeklyReadingIds();
     const shown = cat ? groups.filter(g => g.id === cat) : groups.filter(g => g.entries.length);
-    el.innerHTML = heading + bar + `<div class="weekly-board ${compact ? 'weekly-board-compact' : ''}">` + shown.map(g => `<section class="weekly-group" id="weekly-group-${g.id}" aria-labelledby="weekly-title-${g.id}"><h4 id="weekly-title-${g.id}" class="weekly-group-title">${g.name}<span>${g.entries.length} 篇</span></h4>` + (g.entries.length ?
+    el.innerHTML = heading + searchNotice + bar + `<div class="weekly-board ${compact ? 'weekly-board-compact' : ''}">` + shown.map(g => `<section class="weekly-group" id="weekly-group-${g.id}" aria-labelledby="weekly-title-${g.id}"><h4 id="weekly-title-${g.id}" class="weekly-group-title">${g.name}<span>${g.entries.length} 篇</span></h4>` + (g.entries.length ?
       (compact ? '<ol class="weekly-list">' : '<div class="weekly-card-grid">') +
       g.entries.map(({ paper: p, date }) => (compact ? weeklyRow : weeklyCard)(p, date, readings.get(String(p.doi || '').toLowerCase()) || '')).join('') +
       (compact ? '</ol>' : '</div>') : `<p class="weekly-group-empty">${state.search ? '本类暂无匹配文献。' : '本类暂无入榜文献。'}</p>`) + '</section>').join('') + '</div>';

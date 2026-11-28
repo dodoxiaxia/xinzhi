@@ -7,15 +7,18 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PICK_FIELDS = ('autoPick', 'weeklyPick')
+HEAVY_FEED_FIELDS = ('affiliations', 'summary', 'abstractSections', 'authors', 'quantitativeMetrics')
 PART_ORDER = ('feeds', 'library', 'quicklooks', 'radar', 'pregenerated', 'readings', 'health', 'board')
 
 # Conservative decimal-KB cap chosen for this branch (not original spec wording):
 # tier-1 PREGENERATED retains only `quicklook` snippets needed on first-screen cards;
 # translation/study/meta load via deferred `pregenerated`.
 FIRST_SCREEN_DATA_BUDGET_BR = 100_000
-# Total critical path (index.html + stylesheet + tier-1 script): keeps headroom for code + styles.
-FIRST_SCREEN_TOTAL_BUDGET_BR = 225 * 1024
+# Total critical path (index.html + stylesheet + tier-1 script): 180 KiB cap with headroom for code + styles.
+FIRST_SCREEN_TOTAL_BUDGET_BR = 180 * 1024
 FIRST_SCREEN_GZIP_TO_BR_RATIO = 1.25
+QUICKLOOK_SHARD_MAX_BYTES = 3 * 1024 * 1024
+QUICKLOOK_SHARD_TARGET_BYTES = 2_400_000
 _UNSET = object()
 
 
@@ -59,11 +62,36 @@ def split_parts(data):
     at, quick, prepared = select_first_screen(data['FEEDS'], data['CURATED'], data['LIBRARY'], data.get('WEEKLY_BOARD'))
     selected = set(at)
     first = {k: data[k] for k in ('CURATED', 'CONTENT_STATUS', 'JOURNAL_METRICS')}
-    first['FEEDS'] = {**data['FEEDS'], 'items': [data['FEEDS']['items'][i] for i in at], 'order': {'total': len(data['FEEDS']['items']), 'at': at}}
+    latest_auto_day = max(
+        (((data['FEEDS']['items'][i].get('autoPick') or {}).get('d') or '')[:10]
+         for i in at if data['FEEDS']['items'][i].get('autoPick')),
+        default='',
+    )
+    tier1_feeds, feed_patch, feed_field_orders = [], {}, {}
+    for i in at:
+        item = data['FEEDS']['items'][i]
+        keep_full = bool(item.get('autoPick') and ((item['autoPick'].get('d') or '')[:10] == latest_auto_day))
+        if keep_full:
+            tier1_feeds.append(item)
+            continue
+        stripped = {k: v for k, v in item.items() if k not in HEAVY_FEED_FIELDS}
+        extra = {k: item[k] for k in HEAVY_FEED_FIELDS if k in item}
+        tier1_feeds.append(stripped)
+        if extra:
+            key = str(i)
+            feed_patch[key] = extra
+            if list(item.keys()) != [*stripped.keys(), *extra.keys()]:
+                feed_field_orders[key] = list(item.keys())
+    first['FEEDS'] = {**data['FEEDS'], 'items': tier1_feeds, 'order': {'total': len(data['FEEDS']['items']), 'at': at}}
     first['LIBRARY'] = {'generatedAt': data['LIBRARY'].get('generatedAt'), 'papers': [], 'pdfIds': [], 'deferred': True}
     first['SOURCE_HEALTH'] = {'checkedAt': data['SOURCE_HEALTH'].get('checkedAt'), 'sources': [], 'deferred': True}
     rest = [i for i in range(len(data['FEEDS']['items'])) if i not in selected]
-    parts = {'feeds': {'items': [data['FEEDS']['items'][i] for i in rest], 'at': rest},
+    feeds_part = {'items': [data['FEEDS']['items'][i] for i in rest], 'at': rest}
+    if feed_patch:
+        feeds_part['patch'] = feed_patch
+    if feed_field_orders:
+        feeds_part['fieldOrder'] = feed_field_orders
+    parts = {'feeds': feeds_part,
              'library': {k: data['LIBRARY'][k] for k in ('papers', 'pdfIds')},
              'health': {k: v for k, v in data['SOURCE_HEALTH'].items() if k != 'checkedAt'}}
     quick_values = data.get('QUICKLOOKS') or {}
@@ -93,11 +121,91 @@ def split_parts(data):
     return first, {name: parts[name] for name in PART_ORDER}
 
 
+def quicklook_shard_index(key, count):
+    """Deterministically map a quicklook key to one of `count` shards."""
+    digest = hashlib.sha256(str(key).encode('utf-8')).hexdigest()
+    return int(digest[:8], 16) % count
+
+
+def _quicklook_summary(entry, shard_id):
+    meta = {'s': str(shard_id)}
+    if isinstance(entry, dict):
+        if entry.get('title_zh'):
+            meta['title_zh'] = entry['title_zh']
+        if entry.get('one_line'):
+            meta['one_line'] = entry['one_line']
+        if entry.get('abstract'):
+            meta['hasAbstract'] = True
+    return meta
+
+
+def _part_script(name, payload):
+    return 'window.XINZHI_PART&&window.XINZHI_PART(' + json.dumps(name) + ',' + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + ');'
+
+
+def shard_quicklooks(items, *, target_bytes=None, max_bytes=None):
+    """Partition deferred quicklooks into <3 MiB content-hashed shards plus a light list index."""
+    if target_bytes is None:
+        target_bytes = QUICKLOOK_SHARD_TARGET_BYTES
+    if max_bytes is None:
+        max_bytes = QUICKLOOK_SHARD_MAX_BYTES
+    if not items:
+        return {'shards': {}, 'items': {}}, {}
+    if target_bytes <= 0 or max_bytes <= 0:
+        raise ValueError('Quicklook shard byte limits must be positive')
+    entry_sizes = [
+        (k, v, len(json.dumps({k: v}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')))
+        for k, v in items.items()
+    ]
+    oversized = [(k, sz) for k, _, sz in entry_sizes if sz + 128 >= max_bytes]
+    if oversized:
+        raise ValueError(f'Single quicklook entry exceeds shard limit: {oversized[0][0]} ({oversized[0][1]} B)')
+    total_bytes = sum(sz for _, _, sz in entry_sizes) + 512
+    n_shards = max(1, (total_bytes + target_bytes - 1) // target_bytes)
+    while True:
+        buckets = [{} for _ in range(n_shards)]
+        assignment = {}
+        for k, v, _ in entry_sizes:
+            idx = quicklook_shard_index(k, n_shards)
+            buckets[idx][k] = v
+            assignment[k] = idx
+        shard_texts = []
+        too_big = False
+        for idx, bucket in enumerate(buckets):
+            if not bucket:
+                shard_texts.append((idx, None))
+                continue
+            text = _part_script(f'quicklooks-{idx}', {'items': bucket})
+            if len(text.encode('utf-8')) >= max_bytes:
+                too_big = True
+                break
+            shard_texts.append((idx, text))
+        if not too_big:
+            break
+        n_shards += 1
+        if n_shards > len(entry_sizes):
+            raise ValueError('Unable to partition quicklooks under shard size limit')
+    shards, shard_files = {}, {}
+    for idx, text in shard_texts:
+        if text is None:
+            continue
+        path = asset_name(f'data-quicklooks-{idx}', text)
+        shards[str(idx)] = path
+        shard_files[path] = text
+    index_items = {k: _quicklook_summary(v, assignment[k]) for k, v, _ in entry_sizes}
+    return {'shards': shards, 'items': index_items}, shard_files
+
+
 def build_assets(data, radar_text, sources, css):
     first, parts = split_parts(data)
     files, manifest = {}, {'v': 1, 'parts': {}}
     for name, payload in parts.items():
-        text = 'window.XINZHI_PART&&window.XINZHI_PART(' + json.dumps(name) + ',' + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + ');'
+        if name == 'quicklooks':
+            payload, shard_files = shard_quicklooks((payload or {}).get('items') or {})
+            files.update(shard_files)
+        text = _part_script(name, payload)
+        if name == 'quicklooks' and len(text.encode('utf-8')) >= QUICKLOOK_SHARD_MAX_BYTES:
+            raise ValueError('Quicklooks index exceeds shard limit')
         path = asset_name('data-' + name, text)
         files[path] = text
         manifest['parts'][name] = {'src': path}
