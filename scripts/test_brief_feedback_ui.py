@@ -126,7 +126,8 @@ if __name__ == '__main__':
             page.locator('#openHuddleBtn').click()
             expect(brief).to_contain_text('离线缓存主题')
             assert modal.locator('[data-action="ai-brief"]').count() == 0
-            assert len(posts) == 3 and not errors
+            # 3 earlier POSTs + exactly one 403 login_required POST; anonymous cache reads add none.
+            assert len(posts) == 4 and not errors
             for pending in held:
                 try: pending.abort()
                 except Exception: pass
