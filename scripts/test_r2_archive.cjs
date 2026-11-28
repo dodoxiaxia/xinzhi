@@ -69,14 +69,14 @@ async function verifyNext(h, doi) {
 const scenarios = {
   // librarySave from an open-access/GitHub fetch (acquire).
   async acquire(h) {
-    const response = await h.context.worker.fetch(new Request('https://site.test/api/acquire?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({passphrase:h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()}), h.env);
+    const response = await h.context.worker.fetch(new Request('https://site.test/api/acquire?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:h.accessHeaders(), body:''}), h.env);
     h.trace.push(response.status); assert.equal(response.status, 200); await response.json();
     return [hash(libPdf)];
   },
   // Reader upload: quarantined first, stored as library:pdf only after the verifier passes (librarySave).
   async reader(h) {
-    const data = new FormData(); data.append('pdf', new Blob([readerPdf], {type:'application/pdf'}), 'paper.pdf'); data.append('passphrase', 'synthetic-passphrase');
-    assert.equal((await send(h, 'POST', '/api/muse/reader-upload?doi=' + encodeURIComponent(libDoi), {accept:'application/json'}, data)).status, 202);
+    const data = new FormData(); data.append('pdf', new Blob([readerPdf], {type:'application/pdf'}), 'paper.pdf');
+    assert.equal((await send(h, 'POST', '/api/muse/reader-upload?doi=' + encodeURIComponent(libDoi), h.accessHeaders({accept:'application/json'}), data)).status, 202);
     assert.equal(h.r2.heads.length + h.r2.puts.length, 0, 'an unverified upload is never archived');
     await verifyNext(h, libDoi);
     return [hash(readerPdf)];
@@ -186,7 +186,7 @@ async function run(name, options) {
     assert.equal(h.reads.filter(r => r.key === SWITCH).length, 2); }
 
   // 7. R2 is never read, listed or deleted by the site in this phase (the mock throws if it is) and downloads still come from KV.
-  { const {h} = await run('acquire', {on:true}); const download = await h.context.worker.fetch(new Request('https://site.test/api/fulltext?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({passphrase:h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()}), h.env);
+  { const {h} = await run('acquire', {on:true}); const download = await h.context.worker.fetch(new Request('https://site.test/api/fulltext?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded', ...h.accessHeaders()}, body:''}), h.env);
     assert.equal(download.status, 200); assert.deepEqual(Buffer.from(await download.arrayBuffer()), libPdf); }
   const source = fs.readFileSync(path.join(__dirname, '../edge/src/07b-pdf-archive.js'), 'utf8');
   assert(!/PDF_ARCHIVE\.(get|list|delete|createMultipartUpload)\b/.test(source), 'no read, list or delete call on the binding');

@@ -248,7 +248,8 @@
 | doi-match | DOI 全站匹配 | `#articlesStream` | list | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | doi-badge | 完整 DOI 检索 | `.doi-filter-badge` | text | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 否 |
 | doi-miss | 按 DOI 全站检索 | `.doi-search-notice` | region | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 否 |
-| download-pdf | 下载 PDF | `a[data-ft-download]` | link | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
+| check-internal-pdf | 查询内部全文 | `a[data-ft-check]` | link | conditional · mobile/tablet/desktop · 仅维护者模式（?maintainer=1）且 pdfIds 为空时对静态题录显示；匿名公开页隐藏，点击直连 /api/pdf?id=... | 是 |
+| download-pdf | 内部下载 | `a[data-ft-download]` | link | conditional · mobile/tablet/desktop · 仅维护者模式（?maintainer=1）下对已确认命中全文的文献显示；匿名公开页隐藏，点击直连 /api/pdf 或 /api/fulltext（由 Access 鉴权） · SKIP: 需要 /api/library 返回已核验记录或非空 pdfIds；本地静态服务不提供 API（由 scripts/test_download_inline_ui.cjs 覆盖） | 是 |
 | load-more | 显示更多 | `#loadMoreBtn` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 
 | 状态 id | 状态 | 选择器 | 预期 | 操作 |
@@ -300,7 +301,8 @@
 - **doi-match**：`[{"goto":"/?mode=library&q=10.1111/jce.70522"}]`
 - **doi-badge**：`[{"goto":"/?mode=library&q=10.1111/jce.70522"}]`
 - **doi-miss**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"}]`
-- **download-pdf**：`[{"goto":"/?mode=library&lane=all&ft=ready"}]`
+- **check-internal-pdf**：`[{"goto":"/?mode=library&lane=all&maintainer=1"}]`
+- **download-pdf**：`[{"goto":"/?mode=library&lane=all&maintainer=1"}]`
 - **load-more**：`[{"goto":"/?mode=library&lane=all"}]`
 
 </details>
@@ -422,7 +424,6 @@
 | export-copy | 批量复制引用草稿 | `[data-citation-copy]` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | export-ris | 导出所选 RIS | `[data-citation-ris]` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | export-warnings | 逐条题录核对提示 | `[aria-label="逐条题录核对提示"]` | list | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 否 |
-| download-form | 全文口令 | `#drawerPdfForm` | panel | conditional · mobile/tablet/desktop · 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 · SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 | 是 |
 | translation-zh | 中文摘要 | `[data-abs-tab="zh"]` | tab | conditional · mobile/tablet/desktop · 打开已有预生成中文摘要的文献 | 是 |
 | translation-en | 原摘要 | `[data-abs-tab="en"]` | tab | conditional · mobile/tablet/desktop · 打开已有预生成中文摘要的文献 | 是 |
 | digest | 综述速读 | `[data-action="ai-brief"][data-mode="digest"]` | button | conditional · mobile/tablet/desktop · 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 · SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 | 是 |
@@ -435,7 +436,6 @@
 | compare-check | 读取已有证据对照 | `[data-action="compare-check"]` | button | conditional · mobile/tablet/desktop · 等待中、读取失败或预算结算状态尚未确认时提供只读重查入口 · SKIP: 需要远程任务状态；本地静态服务不提供 API | 是 |
 | request-fulltext | 获取全文 | `[data-ft-action="open-form"]` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | request-form | 全文申请 | `[data-ft-form]` | panel | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
-| request-passphrase | 全文口令 | `[data-ft-form] input[name="passphrase"]` | input | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | request-submit | 提交全文申请 | `[data-ft-form] button[type="submit"]` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | back-top | 回到页面顶部 | `#backToTopBtn` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | translation-chinese-panel | 中文摘要正文 | `[data-abs-panel="zh"]` | region | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
@@ -472,11 +472,11 @@
 | download-queued | 排队下载 | `.ft-queued` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | download-running | 正在获取全文 | `.ft-running` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | download-verifying | 核验中 | `.ft-verifying` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
-| download-ready | 全文可下载 | `.ft-badge-ready` | attached | [{"goto":"/?mode=library&lane=all&ft=ready"}] |
+| download-ready | 内部可下载 | `.ft-badge-ready` | attached | SKIP: 需要 /api/library 返回已核验记录或非空 pdfIds；本地静态服务不提供 API（由 scripts/test_download_inline_ui.cjs 覆盖） |
 | download-failed | 全文未取得 | `.ft-failed` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | download-review | 核验未通过 | `.ft-review` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | legacy-filter-sheet | 旧筛选面板节点保留，入口已隐藏 | `#appSidebar` | attached | [{"goto":"/?mode=library&lane=all"}] |
-| fulltext-form-expanded | 展开全文口令框 | `[data-ft-form]:not([hidden])` | visible | [{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}] |
+| fulltext-form-expanded | 展开全文申请框 | `[data-ft-form]:not([hidden])` | visible | [{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}] |
 | card-hover-actions | 卡片悬停时的操作区 | `.card-side-actions` | visible | [{"goto":"/?mode=library&lane=all"},{"hover":".article-card"}] |
 | shortlist-clear-armed | 再次确认清空 | `#clearHuddleBtn[data-armed="1"]` | visible | [{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"},{"click":"#clearHuddleBtn"}] |
 | ai-progress | 速览读取中或完成状态尚未确认 | `.quicklook.ai-ask [role="status"]` | visible | SKIP: 需要远程模型任务状态；离线遍历不提交生成请求 |
@@ -497,7 +497,7 @@
 | request-possible-duplicate | 申请：同题不同 DOI 仅提示 | `.req-possible-duplicate` | text:题名相同但 DOI 不同 | SKIP: 需要本地申请记录和模拟任务/快照，由 scripts/test_request_loop_ui.py 覆盖 |
 | request-open-ingested | 申请：打开静态文献阅读详情 | `.req-item:has(.req-classification) [data-action="open-request-paper"]` |  | SKIP: 需要本地申请记录和模拟任务/快照，由 scripts/test_request_loop_ui.py 覆盖 |
 | doi-existing-pdf | DOI 检索：库里已有 PDF，不显示获取表单 | `#articlesStream .ft-badge-ready` | text:库里已有 | SKIP: 需模拟带 PDF 的静态记录，由 scripts/test_request_loop_ui.py 覆盖 |
-| doi-existing-stale-submit | 获取全文的旧表单：库里已有，不重复提交 | `#articlesStream form[data-ft-form] .ft-error` | text:库里已有，可直接下载 | SKIP: 需模拟旧表单，由 scripts/test_request_loop_ui.py 覆盖 |
+| doi-existing-stale-submit | 获取全文的旧表单：库里已有，不重复提交 | `#articlesStream form[data-ft-form] .ft-error` | text:库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。 | SKIP: 需模拟旧表单，由 scripts/test_request_loop_ui.py 覆盖 |
 
 <details><summary>入口操作与备注</summary>
 
@@ -571,7 +571,6 @@
 - **export-copy**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"},{"click":"[data-citation-export] summary"}]`
 - **export-ris**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"},{"click":"[data-citation-export] summary"}]`
 - **export-warnings**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"},{"click":"[data-citation-export] summary"}]`
-- **download-form**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"open-drawer\"]"},{"wait":"#readerDrawer[aria-hidden=\"false\"]"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
 - **translation-zh**：`[{"goto":"/?mode=candidates&q=10.1001/jamanetworkopen.2026.37545"},{"click":"#articlesStream [data-action=\"open-drawer\"]"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
 - **translation-en**：`[{"goto":"/?mode=candidates&q=10.1001/jamanetworkopen.2026.37545"},{"click":"#articlesStream [data-action=\"open-drawer\"]"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
 - **digest**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"open-drawer\"]"},{"wait":"#readerDrawer[aria-hidden=\"false\"]"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
@@ -584,7 +583,6 @@
 - **compare-check**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"}]`；只读 GET /api/ai?task=compare，不触发模型调用
 - **request-fulltext**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"}]`
 - **request-form**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}]`
-- **request-passphrase**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}]`
 - **request-submit**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}]`
 - **back-top**：`[{"goto":"/?mode=library&lane=all"},{"press":["body","End"]},{"wait":"#backToTopBtn"}]`
 - **translation-chinese-panel**：`[{"goto":"/?mode=candidates&q=10.1001/jamanetworkopen.2026.37545"},{"click":"#articlesStream [data-action=\"open-drawer\"]"}]`

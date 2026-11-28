@@ -48,16 +48,64 @@ const html = async response => { assert(response.headers.get('content-type').sta
   assert(!Object.hasOwn(ctx.musePublicJob(late),'verificationExpectedAt'));
   require('vm').runInContext('museReviewInstant = false',ctx);
 
-  const available = await html(ctx.museResponse(request,job({state:'available'}),paper));
-  assert(available.includes('action="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'), 'available task offers the protected download in place');
-  assert(available.includes('type="password"')); assert.equal(primaries(available),1);
-  assert(!available.includes('http-equiv="refresh"')); noLoop(available,'available');
+  const assertNoInternalHtmlEntry = (pageHtml, label) => {
+    assert(!pageHtml.includes('/api/fulltext'), label + ' must not expose /api/fulltext');
+    assert(!pageHtml.includes('/api/pdf'), label + ' must not expose /api/pdf');
+    assert(!pageHtml.includes('download=1'), label + ' must not expose download=1');
+    assert(!pageHtml.includes('获取、保存并下载 PDF'), label + ' must not expose download button');
+    assert(!pageHtml.includes('type="password"'), label + ' must not render password input');
+    for (const m of pageHtml.matchAll(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      const target = m[1] ?? m[2] ?? m[3] ?? '';
+      assert(!/\/api\/(?:fulltext|pdf)|download=1/i.test(target), label + ' <a href> must not target internal download: ' + target);
+    }
+    for (const m of pageHtml.matchAll(/<form\b[^>]*\baction\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      const target = m[1] ?? m[2] ?? m[3] ?? '';
+      assert(!/\/api\/(?:fulltext|pdf)|download=1/i.test(target), label + ' <form action> must not target internal download: ' + target);
+    }
+  };
+
+  // Anonymous public available pages MUST NOT expose internal /api/fulltext, /api/pdf, or download=1 forms/links.
+  const anonAvailable = await html(ctx.museResponse(request,job({state:'available'}),paper));
+  assertNoInternalHtmlEntry(anonAvailable, 'anonymous available Muse page');
+  assert(anonAvailable.includes('公开页仅提供出版社链接'));
+  assert(anonAvailable.includes('https://doi.org/' + encodeURIComponent(doi).replace(/%2F/gi, '/')));
+  assert(!anonAvailable.includes('http-equiv="refresh"')); noLoop(anonAvailable,'available anon');
+
+  // Authenticated allowlisted member receives in-place /api/fulltext link (no password form).
+  const authedAvailable = await html(ctx.museResponse(request,job({state:'available'}),paper,null,true));
+  assert(authedAvailable.includes('href="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'), 'authenticated available task links to Access-protected /api/fulltext in place');
+  assert(!authedAvailable.includes('type="password"')); assert.equal(primaries(authedAvailable),1);
+  assert(!authedAvailable.includes('http-equiv="refresh"')); noLoop(authedAvailable,'available authed');
+
+  // Even with PDF_PASSPHRASE_ROLLBACK='true', no password form or internal download link is rendered for anonymous visitors.
+  const noRollback = await html(ctx.museResponse(request,job({state:'available'}),paper,{PDF_PASSPHRASE_ROLLBACK:'true'},false));
+  assert(!noRollback.includes('type="password"') && !noRollback.includes('/api/fulltext'));
 
   const abandoned = await html(ctx.museResponse(request,job({state:'abandoned'}),paper));
   assert(abandoned.includes('已确认不再获取') && !abandoned.includes('class="primary"'));
 
-  const result = await html(ctx.libraryResult(request,{...paper,fulltextStatus:'available'}));
-  assert(result.includes('action="/api/fulltext?doi='));
-  assert(!result.includes('请约 1 分钟后再试'), 'a stored PDF is not described as still syncing');
-  console.log('Muse status pages: stop step, next action, in-place download and return link passed.');
+  const anonResult = await html(ctx.libraryResult(request,{...paper,fulltextStatus:'available'}));
+  assertNoInternalHtmlEntry(anonResult, 'anon libraryResult');
+  assert(anonResult.includes('公开页仅提供出版社链接'));
+  assert(anonResult.includes('https://doi.org/' + encodeURIComponent(doi).replace(/%2F/gi, '/')));
+  assert(!anonResult.includes('请约 1 分钟后再试'), 'a stored PDF is not described as still syncing');
+
+  const authedResult = await html(ctx.libraryResult(request,{...paper,fulltextStatus:'available'},'',false,0,null,true));
+  assert(authedResult.includes('href="/api/fulltext?doi=' + encodeURIComponent(doi) + '"'));
+  assert(!authedResult.includes('type="password"'));
+
+  // End-to-end anonymous GET /api/acquire?doi=... and GET /api/muse/request?doi=... on an available paper.
+  h.values.set('library:paper:' + doi, JSON.stringify({version:1,paper:{id:'doi-' + 'a'.repeat(16),doi,title:paper.title,journal:'Heart',authors:['Jane Doe'],date:'2026-11-28',datePrecision:'day',dateBasis:'Crossref',ingestedAt:'2026-11-28T00:00:00Z',metadataStatus:'external_bibliography_checked',fulltextStatus:'available'},pdf:{key:'library:pdf:' + 'b'.repeat(64),sha256:'b'.repeat(64),size:100,source:'github'}}));
+  h.values.set('library:muse-job:' + doi, JSON.stringify(job({state:'available'})));
+  h.env.MUSE_FULLTEXT_ENABLED = 'true';
+  h.env.MUSE_FULLTEXT_KEY = 'synthetic_muse_key_0123456789_abcdef';
+  for (const routePath of ['/api/acquire?doi=' + encodeURIComponent(doi), '/api/muse/request?doi=' + encodeURIComponent(doi)]) {
+    const res = await h.context.worker.fetch(new Request('https://learn.dryz.info' + routePath, {headers:{accept:'text/html'}}), h.env);
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assertNoInternalHtmlEntry(body, 'end-to-end ' + routePath);
+    assert(body.includes('https://doi.org/'));
+    assert(body.includes('公开页仅提供出版社链接'));
+  }
+  console.log('Muse status pages: anonymous public-link-only, authenticated in-place download, no passphrase rollback, and return link passed.');
 })().catch(error => { console.error(error); process.exit(1); });

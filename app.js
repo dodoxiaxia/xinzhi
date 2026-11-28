@@ -12,8 +12,8 @@
   // Global Data
   const FEEDS = window.FEEDS || { items: [] };
   const LIBRARY = window.LIBRARY || { papers: [] };
-  // The build lists the papers whose file the server can find in the literature index; local preview data has no list and keeps the old rule.
-  const PDF_LIBRARY_IDS = new Set(Array.isArray(LIBRARY.pdfIds) ? LIBRARY.pdfIds.map(String) : LIBRARY.papers.filter(p => p.doi || p.title).map(p => String(p.id)));
+  // The build lists the papers whose file the server can find in the literature index; missing pdfIds shares the empty to-be-checked semantics of [].
+  const PDF_LIBRARY_IDS = new Set(Array.isArray(LIBRARY.pdfIds) ? LIBRARY.pdfIds.map(String) : []);
   const CURATED = window.CURATED || [];
   const HEALTH = window.SOURCE_HEALTH || { sources: [] };
   const CONTENT_STATUS = window.CONTENT_STATUS || {};
@@ -365,7 +365,8 @@
   }
   function hasRequestLibraryPdf(doi, title) {
     const paper = requestLibraryMatch(doi, title);
-    return !!(paper && PDF_LIBRARY_IDS.has(String(paper.id)) && pdfDownloadUrl(paper));
+    if (!paper) return false;
+    return PDF_LIBRARY_IDS.size > 0 && PDF_LIBRARY_IDS.has(String(paper.id));
   }
   function supplementalPaper(raw) {
     if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^doi-[a-f0-9]{16}$/.test(raw.id)) return null;
@@ -484,7 +485,7 @@
     } finally { clearTimeout(timer); }
   }
   // Submitting a request, retrying and refreshing all happen inside the status block, so there is no second page
-  // to visit and come back from. The passphrase goes in the POST body of a same-origin request, never in a URL.
+  // to visit and come back from. Access identity is verified by the Worker on same-origin POSTs.
   function liveFtForm(doi, form, inDrawer) {
     if (form && form.isConnected) return form;
     const forms = [...document.querySelectorAll('form[data-ft-form]')].filter(f => exactDoi(f.dataset.doi) === doi);
@@ -535,8 +536,7 @@
         });
       }
       if (live) {
-        const inp = live.querySelector('input[name="passphrase"]'), btn = live.querySelector('button[type="submit"]'), err = live.querySelector('.ft-error');
-        if (inp) inp.value = '';
+        const btn = live.querySelector('button[type="submit"]'), err = live.querySelector('.ft-error');
         if (err) err.textContent = '已提交，正在处理';
         if (btn) btn.disabled = true;
         delete live.dataset.busy;
@@ -571,27 +571,39 @@
   }
   async function submitFulltextForm(form) {
     if (!form || form.dataset.busy === '1' || form.dataset.ftUncertain === '1') return;
-    const doi = exactDoi(form.dataset.doi), input = form.querySelector('input[name="passphrase"]'), error = form.querySelector('.ft-error'), button = form.querySelector('button[type="submit"]');
-    if (!doi || !input || !input.value || (button && button.disabled)) return;
+    const doi = exactDoi(form.dataset.doi), error = form.querySelector('.ft-error'), button = form.querySelector('button[type="submit"]');
+    if (!doi || (button && button.disabled)) return;
     const inDrawer = !!(form.closest && form.closest('#drawerFulltext'));
     const cardId = form.closest?.('[data-paper-id]')?.dataset.paperId;
     const paper = inDrawer ? state.activeDrawerPaper : cardId ? allPapersMap.get(cardId) : exactDoiPapers(doi)[0];
-    if (typeof hasRequestLibraryPdf === 'function' && hasRequestLibraryPdf(doi, paper?.title)) {
-      input.value = '';
-      if (error) error.textContent = '库里已有，可直接下载';
-      else showToast('库里已有，可直接下载');
+    const rec = doi && typeof DOI_FULLTEXT !== 'undefined' ? DOI_FULLTEXT.get(doi) : null;
+    const libMatch = typeof requestLibraryMatch === 'function' ? requestLibraryMatch(doi, paper?.title) : null;
+    const inStaticOrAvailable = (typeof hasRequestLibraryPdf === 'function' && hasRequestLibraryPdf(doi, paper?.title))
+      || !!(rec && sameDoiTitle(paper?.title, rec.title) && rec.fulltextStatus === 'available')
+      || !!(libMatch && PDF_LIBRARY_IDS.has(String(libMatch.id)));
+    if (inStaticOrAvailable) {
+      const msg = ftMaintainerMode() ? '库里已有，可点「内部下载」' : '库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。';
+      if (error) error.textContent = msg;
+      else showToast(msg);
       return;
     }
     const mode = form.dataset.mode, route = mode === 'muse-retry' ? '/api/muse/retry' : mode === 'legacy-retry' ? '/api/acquire/retry' : '/api/acquire';
     const prevJob = DOI_JOBS.get(doi);
     const prev = { mode: mode || 'submit', jobId: prevJob ? prevJob.id : '', jobState: prevJob ? prevJob.state : '' };
-    const messages = { pdf_passphrase_invalid: '全文口令不正确，请重新输入。', pdf_rate_limited: '口令错误次数过多，请一小时后再试。', library_paused: '这篇暂时停止获取，请稍后再试。', library_identity: '这篇的全文来源还在核对中，暂时不能重新提交。', muse_owner_conflict: '这篇已有任务在进行，请刷新状态。' };
+    const messages = {
+      login_required: '请先通过实名访问验证登录，再提交全文获取申请。',
+      access_denied: '当前登录账号不在允许提交全文获取的名单内。',
+      audit_unavailable: '下载审计服务暂不可用，请稍后再试。',
+      library_paused: '这篇暂时停止获取，请稍后再试。',
+      library_identity: '这篇的全文来源还在核对中，暂时不能重新提交。',
+      muse_owner_conflict: '这篇已有任务在进行，请刷新状态。'
+    };
     if (error) error.textContent = ''; if (button) button.disabled = true;
     form.dataset.busy = '1';
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 45000);
     try {
       const response = await fetch(route + '?doi=' + encodeURIComponent(doi), { method: 'POST', cache: 'no-store', signal: controller.signal,
-        headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ passphrase: input.value }).toString() });
+        headers: { accept: 'application/json' } });
       let result = null; try { result = await response.json(); } catch (e) { result = null; }
       if (!response.ok && response.status !== 202) {
         const code = result && typeof result.error === 'string' ? result.error : '';
@@ -603,10 +615,6 @@
       if (!result || result.ok !== true) {
         throw Object.assign(new Error('submit_unconfirmed'), { uncertain: true });
       }
-      const liveNow = liveFtForm(doi, form, inDrawer);
-      const liveNowInput = liveNow && liveNow.querySelector('input[name="passphrase"]');
-      if (liveNowInput) liveNowInput.value = '';
-      input.value = '';
       if (result && result.job) mergeDoiJob(doi, result.job);
       if (typeof recordConfirmedRequest === 'function') {
         const matchedPaper = exactDoiPapers(doi)[0] || DOI_FULLTEXT.get(doi) || {};
@@ -627,8 +635,7 @@
       if (exactDoi(state.search) !== doi && !DOI_TOUCHED.has(doi)) refreshSupplementalView();
       const live = liveFtForm(doi, form, inDrawer);
       if (live) {
-        const liveInput = live.querySelector('input[name="passphrase"]'), liveBtn = live.querySelector('button[type="submit"]');
-        if (liveInput) liveInput.value = '';
+        const liveBtn = live.querySelector('button[type="submit"]');
         if (liveBtn) liveBtn.disabled = false;
         delete live.dataset.busy;
         delete live.dataset.ftUncertain;
@@ -662,30 +669,22 @@
     const snaps = [];
     const drawerOpen = !!$('#readerDrawer.open');
     const drawerPaperId = state.activeDrawerPaper ? String(state.activeDrawerPaper.id) : '';
-    document.querySelectorAll('form[data-ft-form]:not([hidden]), form[data-ft-dl-form]:not([hidden])').forEach(form => {
+    document.querySelectorAll('form[data-ft-form]:not([hidden])').forEach(form => {
       const inDrawer = !!form.closest('#drawerFulltext');
       if (inDrawer && !drawerOpen) return;
-      const isDl = form.hasAttribute('data-ft-dl-form');
       const paperEl = form.closest('[data-paper-id]');
       const paperId = inDrawer ? drawerPaperId : (paperEl ? String(paperEl.dataset.paperId || '') : '');
-      const doi = isDl ? '' : exactDoi(form.dataset.doi);
-      if (!isDl && !doi) return;
-      if (isDl && form.id !== 'drawerPdfForm' && !paperId) return;
-      const input = form.querySelector('input[name="passphrase"]');
+      const doi = exactDoi(form.dataset.doi);
+      if (!doi) return;
       const btn = form.querySelector('button[type="submit"]');
       const err = form.querySelector('.ft-error');
       const recheck = form.querySelector('[data-ft-action="refresh"]');
-      const inputFocused = !!(input && document.activeElement === input);
       const btnFocused = !!(btn && document.activeElement === btn);
       const recheckFocused = !!(recheck && document.activeElement === recheck);
       snaps.push({
-        isDl,
         inDrawer,
-        isDrawerPdfForm: form.id === 'drawerPdfForm',
         paperId,
         doi,
-        value: input ? input.value : '',
-        inputDisabled: !!(input && input.disabled),
         btnDisabled: !!(btn && btn.disabled),
         btnText: btn ? btn.textContent : '',
         errorText: err ? err.textContent : '',
@@ -695,34 +694,13 @@
         ariaBusy: form.getAttribute('aria-busy'),
         hasRecheck: !!recheck,
         recheckDisabled: !!(recheck && recheck.disabled),
-        inputFocused,
         btnFocused,
-        recheckFocused,
-        selStart: inputFocused && typeof input.selectionStart === 'number' ? input.selectionStart : null,
-        selEnd: inputFocused && typeof input.selectionEnd === 'number' ? input.selectionEnd : null,
-        selDir: inputFocused ? (input.selectionDirection || 'none') : null
+        recheckFocused
       });
     });
     return snaps;
   }
   function findFtSnapshotTarget(snap) {
-    if (snap.isDrawerPdfForm) {
-      const drawer = $('#readerDrawer.open');
-      const form = $('#drawerPdfForm');
-      const link = $('#drawerPdfLink');
-      if (!drawer || !form || !link || link.hidden) return null;
-      if (snap.paperId && String(state.activeDrawerPaper?.id || '') !== snap.paperId) return null;
-      return form;
-    }
-    if (snap.isDl) {
-      if (!snap.paperId) return null;
-      const cards = [...document.querySelectorAll('#articlesStream [data-paper-id]')].filter(el => String(el.dataset.paperId || '') === snap.paperId);
-      for (const card of cards) {
-        const form = card.querySelector('form[data-ft-dl-form]');
-        if (form) return form;
-      }
-      return null;
-    }
     if (snap.inDrawer) {
       if (!$('#readerDrawer.open')) return null;
       if (snap.paperId && String(state.activeDrawerPaper?.id || '') !== snap.paperId) return null;
@@ -741,13 +719,8 @@
       const form = findFtSnapshotTarget(snap);
       if (!form) continue;
       form.hidden = false;
-      const input = form.querySelector('input[name="passphrase"]');
       const btn = form.querySelector('button[type="submit"]');
       const err = form.querySelector('.ft-error');
-      if (input) {
-        input.value = snap.value;
-        input.disabled = snap.inputDisabled;
-      }
       if (btn) {
         btn.disabled = snap.btnDisabled;
         if (snap.btnText) btn.textContent = snap.btnText;
@@ -757,15 +730,8 @@
       if (snap.uncertain) form.dataset.ftUncertain = snap.uncertain; else delete form.dataset.ftUncertain;
       form.classList.toggle('is-busy', snap.isBusyClass);
       if (snap.ariaBusy) form.setAttribute('aria-busy', snap.ariaBusy); else form.removeAttribute('aria-busy');
-      if (!snap.isDl) setFtRecheckButton(form, snap.doi, snap.hasRecheck, snap.recheckDisabled);
-      if (snap.inputFocused && input && !input.disabled) {
-        try {
-          input.focus({ preventScroll: true });
-          if (snap.selStart !== null && snap.selEnd !== null) {
-            input.setSelectionRange(snap.selStart, snap.selEnd, snap.selDir || 'none');
-          }
-        } catch (e) { /* ignore */ }
-      } else if (snap.btnFocused && btn && !btn.disabled) {
+      setFtRecheckButton(form, snap.doi, snap.hasRecheck, snap.recheckDisabled);
+      if (snap.btnFocused && btn && !btn.disabled) {
         try { btn.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
       } else if (snap.recheckFocused) {
         const recheck = form.querySelector('[data-ft-action="refresh"]');
@@ -783,7 +749,7 @@
     const staticPaper = typeof requestLibraryMatch === 'function'
       ? requestLibraryMatch(clean, supplemental?.title || previous.title) : null;
     const available = supplemental?.fulltextStatus === 'available';
-    const already = staticPaper && PDF_LIBRARY_IDS.has(String(staticPaper.id)) && pdfDownloadUrl(staticPaper);
+    const already = staticPaper && PDF_LIBRARY_IDS.has(String(staticPaper.id));
     const libraryState = already && (previous.libraryState === 'already_in_library' || !available) ? 'already_in_library'
       : staticPaper && available ? 'ingested'
       : available && typeof requestLibraryPapers === 'function' &&
@@ -1159,7 +1125,8 @@
       PDF_LIBRARY_IDS.clear();
       payload.pdfIds.forEach(id => PDF_LIBRARY_IDS.add(String(id)));
     } else {
-      papers.filter(p => p.doi || p.title).forEach(p => PDF_LIBRARY_IDS.add(String(p.id)));
+      LIBRARY.pdfIds = [];
+      PDF_LIBRARY_IDS.clear();
     }
     delete LIBRARY.deferred;
   }
@@ -2583,12 +2550,29 @@
     if (doi) return 'https://doi.org/' + encodeURIComponent(doi).replace(/%2F/gi, '/');
     return p && p.url ? safeSourceUrl({ url: p.url }) : '';
   }
+  function isStaticLibraryPaper(p) {
+    if (!p) return false;
+    if (typeof requestLibraryPapers === 'function') {
+      const library = requestLibraryPapers();
+      if (library.has(p)) return true;
+      for (const item of library) {
+        if (item && String(item.id) === String(p.id)) return true;
+      }
+      return false;
+    }
+    return typeof LIBRARY !== 'undefined' && Array.isArray(LIBRARY.papers)
+      && LIBRARY.papers.some(item => item === p || (item && String(item.id) === String(p.id)));
+  }
   function pdfDownloadUrl(p) {
-    if (p && typeof DOI_FULLTEXT !== 'undefined') {
+    if (!p || !ftMaintainerMode()) return '';
+    if (typeof DOI_FULLTEXT !== 'undefined') {
       const doi = exactDoi(p.doi), record = DOI_FULLTEXT.get(doi);
       if (record) return sameDoiTitle(p.title, record.title) && record.fulltextStatus === 'available' ? '/api/fulltext?doi=' + encodeURIComponent(doi) : '';
     }
-    return p && PDF_LIBRARY_IDS.has(String(p.id)) ? '/api/pdf?id=' + encodeURIComponent(p.id) : '';
+    if (PDF_LIBRARY_IDS.size > 0) {
+      return PDF_LIBRARY_IDS.has(String(p.id)) ? '/api/pdf?id=' + encodeURIComponent(p.id) : '';
+    }
+    return '';
   }
   // One status description per paper for the whole page. The card, the DOI search view and the empty state all
   // render it, so the same task never shows different words in two places (see docs/使用说明.md "全文状态").
@@ -2606,12 +2590,15 @@
       // A paper released by a maintainer after hand review: say so, so it is not mistaken for a fully machine-verified one.
       const manual = !!(doi && DOI_FULLTEXT.get(doi) && DOI_FULLTEXT.get(doi).fulltextVerification === 'manual_release');
       return manual
-        ? { kind: 'ready', step: 2, manual: true, headline: '全文经人工放行，可以下载', short: '人工放行', eta: '首页题名与文件校验已通过；全文里没有 DOI，由维护者人工放行。点「下载 PDF」获取', action: 'download', url }
-        : { kind: 'ready', step: 2, headline: '全文已核验，可以下载', short: '可下载', eta: '点「下载 PDF」获取已核验的全文', action: 'download', url };
+        ? { kind: 'ready', step: 2, manual: true, headline: '全文经人工放行，可内部下载', short: '人工放行', eta: '首页题名与文件校验已通过；全文里没有 DOI，由维护者人工放行。需实名登录后点「内部下载」获取', action: 'download', url }
+        : { kind: 'ready', step: 2, headline: '全文已核验，可内部下载', short: '内部可下载', eta: '需实名登录后下载；仅内部成员可用', action: 'download', url };
     }
-    if (!doi) return { kind: 'none', step: -1, short: '未申请', headline: '这篇没有 DOI，无法向站内申请全文', eta: '到官网原文查看', action: 'official' };
-    const record = DOI_FULLTEXT.get(doi), received = job && job.sourceKind === 'reader_upload' ? '已收到你上传的 PDF' : job && job.sourceKind === 'open_access' ? '已取得开放获取的 PDF' : '已收到 PDF';
-    if (job && doiJobActive(job)) {
+    const record = doi ? DOI_FULLTEXT.get(doi) : null;
+    const received = job && job.sourceKind === 'reader_upload' ? '已收到你上传的 PDF' : job && job.sourceKind === 'open_access' ? '已取得开放获取的 PDF' : '已收到 PDF';
+    if (doi && !ftMaintainerMode() && record && sameDoiTitle(p.title, record.title) && record.fulltextStatus === 'available') {
+      return { kind: 'ready', step: 2, headline: '公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。', short: '需实名登录', eta: '可前往期刊官网查看原文', action: 'official' };
+    }
+    if (doi && job && doiJobActive(job)) {
       if (job.stage === 'verifying') {
         const fast = job.verificationMode === 'immediate';
         return { kind: 'verifying', step: 1, headline: received + '，正在核验', short: '核验中', action: 'refresh',
@@ -2620,43 +2607,21 @@
       if (job.stage === 'queued' || job.state === 'queued') return { kind: 'queued', step: 0, headline: '已排入下载队列，等待下载端领取', short: '排队下载', eta: '预计数小时内，不保证即时', action: 'refresh', upload: true };
       return { kind: 'running', step: 0, headline: '下载端正在获取全文', short: '排队下载', eta: '通常几十分钟内；取得后自动进入核验', action: 'refresh', upload: true };
     }
-    if ((job && job.state === 'review') || (!job && record && record.fulltextStatus === 'review'))
+    if (doi && ((job && job.state === 'review') || (!job && record && record.fulltextStatus === 'review')))
       return job ? { kind: 'review', step: 1, stopped: true, stopLabel: '未取得', short: '未取得 · 核验未通过', headline: '已收到 PDF，但核验没有通过，不能确认它是这篇文献的原文', eta: '可以直接上传正确的 PDF，核验通常几分钟内完成', action: 'upload' }
         : { kind: 'review', step: 1, stopped: true, stopLabel: '未取得', short: '未取得 · 来源核对中', headline: '这篇文献的全文来源还在核对中', eta: '暂时没有可下载的 PDF，可以先看官网原文', action: 'official' };
-    if ((job && ['failed', 'manual_needed'].includes(job.state)) || (record && record.fulltextStatus === 'manual_needed'))
+    if (doi && ((job && ['failed', 'manual_needed'].includes(job.state)) || (record && record.fulltextStatus === 'manual_needed')))
       return { kind: 'failed', step: 0, stopped: true, stopLabel: '未取得', short: '未取得', headline: '这次没能取得全文', eta: '可以重新提交；已有 PDF 也可以直接上传', action: 'retry', upload: true };
+    if (ftMaintainerMode() && PDF_LIBRARY_IDS.size === 0 && isStaticLibraryPaper(p) && (p.doi || p.title)) {
+      return {
+        kind: 'none', step: -1, short: '待查内部全文',
+        headline: '静态题录已收录，需查询确认站内是否有可下载 PDF',
+        eta: doi ? '点「查询内部全文」核对静态库，或点「获取全文」提交申请' : '点「查询内部全文」核对静态库，或到官网原文查看',
+        action: 'check', checkUrl: '/api/pdf?id=' + encodeURIComponent(p.id), canRequest: !!doi, upload: !!doi
+      };
+    }
+    if (!doi) return { kind: 'none', step: -1, short: '未申请', headline: '这篇没有 DOI，无法向站内申请全文', eta: '到官网原文查看', action: 'official' };
     return { kind: 'none', step: -1, short: '未申请', headline: '站内还没有这篇的全文', eta: '点「获取全文」提交，通常数小时内；也可以直接上传已有 PDF', action: job ? 'retry' : 'submit', upload: true };
-  }
-  // 卡片内口令下载：表单标记写在 fulltextStatusHtml 里（卡片、DOI 搜索视图共用）；阅读台在 index.html 里有同样结构的 #drawerPdfForm。
-  const DL_BTN_LABEL = '下载';
-  // 下载链接 ↔ 口令表单：卡片里表单紧跟在链接后面；全文状态块里在同一个 .ft-status 内；阅读台用固定 id。
-  function dlFormFor(link) {
-    if (!link) return null;
-    if (link.id === 'drawerPdfLink') return document.getElementById('drawerPdfForm');
-    const next = link.nextElementSibling;
-    if (next && next.matches('form[data-ft-dl-form]')) return next;
-    const box = link.closest('.ft-status');
-    return box ? box.querySelector('form[data-ft-dl-form]') : null;
-  }
-  function dlLinkFor(form) {
-    if (!form) return null;
-    if (form.id === 'drawerPdfForm') return document.getElementById('drawerPdfLink');
-    const prev = form.previousElementSibling;
-    if (prev && prev.matches('a[data-ft-download]')) return prev;
-    const box = form.closest('.ft-status');
-    return box ? box.querySelector('a[data-ft-download]') : null;
-  }
-  // 收起并清空：口令不留在页面上。
-  function resetDlForm(form) {
-    if (!form) return;
-    const input = form.querySelector('input[name="passphrase"]'), btn = form.querySelector('button[type="submit"]'), err = form.querySelector('.ft-error');
-    if (input) { input.value = ''; input.disabled = false; }
-    if (btn) { btn.disabled = false; btn.textContent = DL_BTN_LABEL; }
-    if (err) err.textContent = '';
-    form.classList.remove('is-busy');
-    form.removeAttribute('aria-busy');
-    delete form.dataset.busy;
-    form.hidden = true;
   }
   function fulltextStatusHtml(p, full, drawer = false) {
     const conflict = fulltextConflict(p);
@@ -2673,45 +2638,53 @@
     const job = doi && DOI_JOBS.get(doi), safeDoi = esc(doi || '');
     const upload = doi && view.upload ? '<a class="ft-link" href="/api/muse/reader-upload?doi=' + encodeURIComponent(doi) + '" target="_blank" rel="noopener">已有 PDF？直接上传</a>' : '';
     const officialUrl = officialArticleUrl(p);
-    const official = officialUrl ? '<a class="ft-link" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '';
+    const officialClass = drawer && !ftMaintainerMode() ? 'btn-sm ft-official-btn' : 'ft-link';
+    const official = officialUrl ? '<a class="' + officialClass + '" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '';
     const mode = job && job.stage ? 'muse' : 'legacy';
-    const primary = view.action === 'download' ? '<a href="' + esc(view.url) + '" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download title="输入全文口令即可下载">下载 PDF</a>'
+    const primary = view.action === 'download' ? '<a href="' + esc(view.url) + '" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download title="需实名登录后下载；仅内部成员可用">内部下载</a>'
+      : view.action === 'check' ? '<a href="' + esc(view.checkUrl) + '" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-check title="查询站内静态 PDF 索引（需实名登录）">查询内部全文</a>'
       : view.action === 'refresh' ? (full ? '<button type="button" class="btn-sm btn-primary" data-ft-action="refresh" data-doi="' + safeDoi + '">查看进度</button>' : '<button type="button" class="btn-sm btn-primary" data-action="open-drawer" data-paper-id="' + esc(p.id) + '">查看进度</button>')
       : view.action === 'upload' ? '<a class="btn-sm btn-primary" href="/api/muse/reader-upload?doi=' + encodeURIComponent(doi) + '" target="_blank" rel="noopener">直接上传 PDF</a>'
       : view.action === 'official' ? (officialUrl ? '<a class="btn-sm btn-primary" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '')
       : '<button type="button" class="btn-sm btn-primary" data-ft-action="open-form" data-doi="' + safeDoi + '">' + (view.action === 'retry' ? '重新获取全文' : '获取全文') + '</button>';
-    // 已可下载：口令框默认隐藏；仅当服务端开关 pdfSignedLink 打开时，点「下载 PDF」才会原位展开（见 10-browse-events.js）。
-    const form = view.action === 'download' ? '<form class="ft-form ft-dl-form" data-ft-dl-form hidden><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="btn-sm btn-primary">下载</button><span class="ft-error" role="alert"></span></form>' : view.action === 'submit' || view.action === 'retry'
-      ? '<form class="ft-form" data-ft-form data-doi="' + safeDoi + '" data-mode="' + (view.action === 'retry' ? mode + '-retry' : 'submit') + '" hidden><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="btn-sm btn-primary">提交</button><span class="ft-error" role="alert"></span></form>' : '';
+    const requestBtn = view.action === 'check' && view.canRequest
+      ? '<button type="button" class="btn-sm" data-ft-action="open-form" data-doi="' + safeDoi + '">获取全文</button>' : '';
+    const canSubmitForm = view.action === 'submit' || view.action === 'retry' || !!view.canRequest;
+    const form = canSubmitForm
+      ? '<form class="ft-form" data-ft-form data-doi="' + safeDoi + '" data-mode="' + (view.action === 'retry' ? mode + '-retry' : 'submit') + '" hidden><span class="ft-form-hint">需实名登录后提交请求；确认后排队获取全文。</span><button type="submit" class="btn-sm btn-primary">确认提交</button><span class="ft-error" role="alert"></span></form>' : '';
     const maint = ftMaintainerMode() && job ? '<small class="ft-maint">维护者：任务状态 ' + esc(job.state) + (job.stage ? ' / ' + esc(job.stage) : '') + (job.reason ? ' / ' + esc(job.reason) : '') + '</small>' : '';
+    const badgeClass = view.kind === 'ready' && view.action !== 'download' ? 'ft-badge-restricted' : 'ft-badge-' + view.kind;
     if (!full) {
       const badgeTitle = view.headline + (view.eta ? '。' + view.eta : '');
       const badgeAria = view.short + '：' + badgeTitle;
-      if (view.action === 'download') return '<span class="ft-badge ft-badge-ready" role="status" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>' + primary + form;
-      const compactBadge = view.kind === 'none' ? '' : '<span class="ft-badge ft-badge-' + view.kind + '" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>';
+      if (view.action === 'download') return '<span class="ft-badge ft-badge-ready" role="status" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>' + primary;
+      const compactBadge = view.kind === 'none' ? '' : '<span class="ft-badge ' + badgeClass + '" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>';
       const compactPrimary = view.kind === 'none' ? primary.replace(/^(<(?:button|a)\b)/, '$1 title="' + esc(badgeTitle) + '"') : primary;
-      return '<span class="ft-status ft-compact ft-' + view.kind + '" role="status" data-ft-doi="' + safeDoi + '">' + compactBadge + '<span class="ft-summary">' + esc(badgeTitle) + '</span>' + compactPrimary + '</span>' + form;
+      return '<span class="ft-status ft-compact ft-' + view.kind + '" role="status" data-ft-doi="' + safeDoi + '">' + compactBadge + '<span class="ft-summary">' + esc(badgeTitle) + '</span>' + compactPrimary + requestBtn + '</span>' + form;
     }
     const steps = FT_STEPS.map((label, i) => {
       const stop = view.stopped && i === view.step, done = !stop && (i < view.step || (i === view.step && view.kind === 'ready'));
       return '<li class="' + (stop ? 'stop' : done ? 'done' : i === view.step ? 'current' : '') + '"' + (i === view.step ? ' aria-current="step"' : '') + '>' + esc(stop ? view.stopLabel : label) + '</li>';
     }).join('');
-    const fullBadge = view.kind === 'none' ? '' : '<span class="ft-badge ft-badge-' + view.kind + '">' + esc(view.short) + '</span>';
+    const fullBadge = view.kind === 'none' ? '' : '<span class="ft-badge ' + badgeClass + '">' + esc(view.short) + '</span>';
     if (drawer) {
+      const publicNote = !ftMaintainerMode() && view.action !== 'official'
+        ? '<p class="ft-public-note">公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。</p>' : '';
       const secondary = (view.eta ? '<span class="ft-eta">' + esc(view.eta) + '</span>' : '')
-        + ((view.action !== 'official' && official) || upload ? '<span class="ft-actions">' + (view.action === 'official' ? '' : official) + upload + '</span>' : '');
+        + (requestBtn || (view.action !== 'official' && official) || upload ? '<span class="ft-actions">' + requestBtn + (view.action === 'official' ? '' : official) + upload + '</span>' : '');
       return '<div class="ft-status ft-full ft-' + view.kind + '" data-ft-doi="' + safeDoi + '">'
         + '<div class="ft-head">' + fullBadge
         + '<p class="ft-line" role="status"><b title="' + esc(view.headline) + '">' + esc(view.headline) + '</b></p>'
         + '<span class="ft-head-action" data-drawer-ft-primary>' + (view.action === 'download' ? '' : primary) + '</span></div>'
-        + (view.action === 'download' ? '<div class="ft-dl-slot" data-drawer-ft-form-slot></div>' : form)
+        + form
         + (view.kind === 'ready' ? '' : '<ol class="ft-steps">' + steps + '</ol>')
         + (secondary ? '<div class="ft-sub">' + secondary + '</div>' : '')
+        + publicNote
         + maint + '</div>';
     }
     return '<div class="ft-status ft-full ft-' + view.kind + '" data-ft-doi="' + safeDoi + '">' + fullBadge + (view.kind === 'ready' ? '' : '<ol class="ft-steps">' + steps + '</ol>')
       + '<p class="ft-line" role="status"><b>' + esc(view.headline) + '</b>' + (view.eta ? '<span class="ft-eta">' + esc(view.eta) + '</span>' : '') + '</p>'
-      + '<div class="ft-actions">' + primary + (view.action === 'official' ? '' : official) + upload + '</div>' + form + maint + '</div>';
+      + '<div class="ft-actions">' + primary + requestBtn + (view.action === 'official' ? '' : official) + upload + '</div>' + form + maint + '</div>';
   }
   function pdfDownloadLink(p) {
     // In the DOI search view the card carries the full status block instead, so it is never repeated.
@@ -2872,7 +2845,7 @@
   }
   const MODE_NOTES = {
     candidates: '自动聚合的期刊新文献，未经逐篇核对。<span class="mode-note-more">近 14 天来自 RSS 与 PubMed（多数带摘要）；更早的是 PubMed 题录（已关注的心血管与 AI 医学期刊），点题名打开阅读面板再取公开摘要。已核对导读与 AI 速览分别标记。</span><button type="button" class="mode-note-toggle" aria-expanded="false">数据来源</button>',
-    library: '既往题录档案，按期刊与时间检索。<span class="mode-note-more">输入全文口令后可下载已收录的 PDF；未收录全文的条目可访问官网。没有摘要的条目，可尝试获取公开摘要。刊期按月份显示，日期未知的排在最后。</span><button type="button" class="mode-note-toggle" aria-expanded="false">说明</button>'
+    library: '既往题录档案，按期刊与时间检索。<span class="mode-note-more">公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。没有摘要的条目，可尝试获取公开摘要。刊期按月份显示，日期未知的排在最后。</span><button type="button" class="mode-note-toggle" aria-expanded="false">说明</button>'
   };
 
   function renderModeNote() {
@@ -4058,12 +4031,8 @@
         ${quantBox ? `<details class="metric-details"><summary>摘要自动提取的数字</summary>${quantBox}</details>` : ''}
         ${authorBox}
       `;
-      // 口令框正在输入时整块重画：搬动 DOM 会让输入框失焦，重画后原样还给它（光标位置也保留）。
-      var typingEl = document.activeElement && document.activeElement.matches && document.activeElement.matches('#drawerFulltext input[name="passphrase"]') ? document.activeElement : null;
-      var typingSel = typingEl ? [typingEl.selectionStart, typingEl.selectionEnd] : null;
       const ftSection = $('#drawerFulltext');
       const pdfLinkEl = $('#drawerPdfLink');
-      const pdfFormEl = $('#drawerPdfForm');
       const ftRegion = bodyEl.querySelector('[data-drawer-region="fulltext"]');
       const keepFtMounted = !changedPaper && bodyEl.dataset.paperId === String(paper.id) && !!(ftRegion && ftSection && ftSection.parentElement === ftRegion);
       if (!keepFtMounted) ftSection.remove();
@@ -4084,13 +4053,12 @@
       if (ftStatus && ftStatus.dataset.ftHtml !== ftHtml) {
         // 先把挂载在状态块里的持久节点挪回 #drawerFulltext，避免被 innerHTML 覆盖销毁。
         if (pdfLinkEl && pdfLinkEl.parentElement !== ftSection) ftSection.appendChild(pdfLinkEl);
-        if (pdfFormEl && pdfFormEl.parentElement !== ftSection) ftSection.appendChild(pdfFormEl);
         ftStatus.innerHTML = ftHtml;
         ftStatus.dataset.ftHtml = ftHtml;
       }
     }
 
-    // Footer buttons: ☆, 官网, 微信群文案。下载 PDF 留在 #drawerFulltext 固定下载区。
+    // Footer buttons: ☆, 官网, 微信群文案。内部下载留在 #drawerFulltext 固定下载区。
     const huddleBtn = $('#drawerHuddleToggleBtn');
     if (huddleBtn) {
       huddleBtn.innerHTML = huddleStarSvg(isHuddled);
@@ -4103,30 +4071,27 @@
     const shareBtn = $('#drawerCopyShareBtn');
     if (shareBtn) shareBtn.hidden = !paper.hasDraft;
     const extLink = $('#drawerExternalLink');
+    const isMaintainer = typeof ftMaintainerMode === 'function' && ftMaintainerMode();
     if (extLink) {
       extLink.href = doiUrl; extLink.hidden=doiUrl==='#';
+      if (extLink.classList) {
+        if (extLink.classList.toggle) extLink.classList.toggle('is-prominent', !isMaintainer && doiUrl !== '#');
+        else if (!isMaintainer && doiUrl !== '#') extLink.classList.add?.('is-prominent');
+        else extLink.classList.remove?.('is-prominent');
+      }
     }
     const ftSectionNow = $('#drawerFulltext');
     const pdfLink = $('#drawerPdfLink');
-    const pdfForm = $('#drawerPdfForm');
     if (pdfLink) {
       const pdfUrl = pdfDownloadUrl(paper);
       pdfLink.href = pdfUrl || '#'; pdfLink.hidden = !pdfUrl;
-      // 口令框跟着下载链接走：换了一篇，或同篇确已无可用下载链接且口令框正展开时才收起并清空口令。
-      if (changedPaper || (!pdfUrl && pdfForm && !pdfForm.hidden && partsReady('library'))) resetDlForm(pdfForm);
       if (ftSectionNow) {
         const primarySlot = pdfUrl ? ftSectionNow.querySelector('[data-drawer-ft-primary]') : null;
-        const formSlot = pdfUrl ? ftSectionNow.querySelector('[data-drawer-ft-form-slot]') : null;
         const linkTarget = primarySlot || ftSectionNow;
-        const formTarget = formSlot || ftSectionNow;
         if (pdfLink.parentElement !== linkTarget) linkTarget.appendChild(pdfLink);
-        if (pdfForm && pdfForm.parentElement !== formTarget) formTarget.appendChild(pdfForm);
       }
     }
 
-    if (typeof typingEl !== 'undefined' && typingEl && typingEl.isConnected && !typingEl.disabled && !typingEl.closest('[hidden]')) {
-      try { typingEl.focus({ preventScroll: true }); if (typingSel && typingSel[0] !== null) typingEl.setSelectionRange(typingSel[0], typingSel[1]); } catch (e) { /* ignore */ }
-    }
     if (!drawer.classList.contains('open')) {
       lastFocus = opener;
       if (push) pushOverlay('drawer');
@@ -5104,8 +5069,7 @@
       const srcLabel = rec.sourceMode && modeNames[rec.sourceMode] ? modeNames[rec.sourceMode] : '';
       const checkedText = rec.lastCheckedAt ? ('最近核对 ' + rec.lastCheckedAt.slice(0, 16).replace('T', ' ')) : '';
       const dlHtml = v.dlUrl
-        ? `<a href="${esc(v.dlUrl)}" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download="1">下载 PDF</a>`
-          + `<form class="ft-form ft-dl-form" data-ft-dl-form data-doi="${esc(rec.doi)}" hidden><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="btn-sm btn-primary">下载</button><span class="ft-error" role="alert"></span></form>`
+        ? `<a href="${esc(v.dlUrl)}" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download="1" title="需实名登录后下载；仅内部成员可用">内部下载</a>`
         : '';
       const detailHtml = v.livePaper
         ? `<button type="button" class="btn-sm" data-action="open-request-paper" data-doi="${esc(rec.doi)}">阅读详情</button>`
@@ -5121,7 +5085,7 @@
           ${srcLabel ? `<span>· 来自${esc(srcLabel)}</span>` : ''}
           ${timeText ? `<span>· 申请于 ${esc(timeText)}</span>` : ''}
           ${checkedText ? `<span>· ${esc(checkedText)}</span>` : ''}
-          ${v.dlUrl ? '<span>· 全文可下载</span>' : ''}
+          ${v.dlUrl ? '<span>· 内部可下载</span>' : ''}
         </div>
         ${v.staticPaper ? `<p class="req-item-note req-classification">期刊档：${esc(v.staticPaper.clinicalTier || '未分类')} · 出版方：${esc(v.staticPaper.publisher || '未分类')} · 研究设计：${esc(v.staticPaper.studyDesign || '未分类')} · 主题标签：${esc(v.staticPaper.tags?.join('、') || '未分类')}</p>` : ''}
         ${v.otherDois.length ? `<p class="req-item-note req-possible-duplicate">题名相同但 DOI 不同，仅供人工核对：${esc(v.otherDois.join('、'))}</p>` : ''}
@@ -7088,94 +7052,17 @@
   // Sidebar Filter Reset buttons
 
   // Global Document Clicks Delegation
-  // 卡片内口令下载：服务端 /api/ai?task=status 返回 pdfSignedLink:true 才启用；默认 false，此时「下载 PDF」照旧新开标签。
-  let PDF_SIGNED_LINK = false;
-  const DL_MSG = {
-    invalid: '口令不正确，请重新输入。',
-    limited: '口令错误次数过多，请一小时后再试。',
-    network: '网络异常，请稍后重试。',
-    other: '暂时无法下载，请稍后重试，或到官网原文获取。',
-    empty: '请输入全文口令。'
-  };
-  function dlSetBusy(form, busy, label) {
-    const input = form.querySelector('input[name="passphrase"]'), btn = form.querySelector('button[type="submit"]');
-    if (input) input.disabled = busy;
-    if (btn) { btn.disabled = busy; btn.textContent = label; }
-    form.classList.toggle('is-busy', busy);
-    if (busy) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
-  }
-  // 提交口令换取签名链接：口令只放在 POST 正文里，不写 console / localStorage / URL。
-  async function submitDownloadForm(form) {
-    if (form.dataset.busy === '1') return;
-    const link = dlLinkFor(form), input = form.querySelector('input[name="passphrase"]'), err = form.querySelector('.ft-error');
-    const showError = msg => { if (err) err.textContent = msg; };
-    const passphrase = input ? input.value : '';
-    showError('');
-    if (!passphrase.trim()) { showError(DL_MSG.empty); if (input) input.focus(); return; }
-    const href = link ? (link.getAttribute('href') || '') : '';
-    if (!/^\/api\/(pdf|fulltext)\?/.test(href)) { showError(DL_MSG.other); return; }
-    form.dataset.busy = '1';
-    dlSetBusy(form, true, '正在验证口令…');
-    const restore = () => { delete form.dataset.busy; dlSetBusy(form, false, DL_BTN_LABEL); };
-    const fail = msg => { restore(); showError(msg); if (input) input.focus(); };
-    let status = 0, data = null;
-    try {
-      const resp = await fetch(href + '&link=1', {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: 'passphrase=' + encodeURIComponent(passphrase),
-        credentials: 'same-origin',
-        cache: 'no-store'
-      });
-      status = resp.status;
-      data = await resp.json().catch(() => null);
-    } catch (e) { data = null; }
-    if (!data || typeof data !== 'object') { fail(DL_MSG.network); return; }
-    if (data.ok === true) {
-      const url = typeof data.url === 'string' ? data.url : '';
-      if (!/^\/api\/(pdf|fulltext)\?/.test(url)) { fail(DL_MSG.other); return; }
-      if (input) input.value = '';
-      dlSetBusy(form, true, '正在取回 PDF…');
-      location.assign(url);
-      setTimeout(() => { resetDlForm(form); showToast('已开始下载'); }, 2000);
-      return;
-    }
-    const code = typeof data.error === 'string' ? data.error : '';
-    if (code === 'pdf_link_disabled') {
-      // 服务端关闭了签名链接：退回旧行为，新开标签到服务端口令页。
-      PDF_SIGNED_LINK = false;
-      resetDlForm(form);
-      window.open(href, '_blank', 'noopener');
-      return;
-    }
-    if (code === 'pdf_rate_limited' || status === 429) { fail(DL_MSG.limited); return; }
-    if (code === 'pdf_passphrase_invalid' || code === 'library_passphrase_invalid' || status === 403) { fail(DL_MSG.invalid); return; }
-    fail(DL_MSG.other);
-  }
   document.addEventListener('submit', e => {
-    const dlForm = e.target.closest && e.target.closest('form[data-ft-dl-form]');
-    if (dlForm) { e.preventDefault(); submitDownloadForm(dlForm); return; }
     const form = e.target.closest && e.target.closest('form[data-ft-form]');
     if (form) { e.preventDefault(); submitFulltextForm(form); }
   });
   document.addEventListener('click', e => {
-    const dl = e.target.closest('a[data-ft-download]');
-    if (dl && PDF_SIGNED_LINK && !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button)) {
-      const dlForm = dlFormFor(dl);
-      if (dlForm) {
-        e.preventDefault();
-        if (dlForm.dataset.busy === '1') return;
-        if (dlForm.hidden) { dlForm.hidden = false; dlForm.querySelector('input')?.focus(); }
-        else resetDlForm(dlForm);
-        return;
-      }
-    }
     const ft = e.target.closest('[data-ft-action]');
     if (ft) {
       const doi = exactDoi(ft.dataset.doi), box = ft.closest('[data-ft-doi]') || ft.parentElement;
       if (ft.dataset.ftAction === 'open-form') {
         const form = (box.querySelector('[data-ft-form]') || (box.parentElement && box.parentElement.querySelector('[data-ft-form]')));
-        if (form) { form.hidden = false; form.querySelector('input')?.focus(); }
+        if (form) { form.hidden = false; (form.querySelector('input, button[type="submit"]') || form).focus(); }
       } else if (ft.dataset.ftAction === 'refresh') {
         ft.disabled = true;
         const form = ft.closest('form[data-ft-form]');
@@ -7666,7 +7553,6 @@
     .then(j => {
       const prevAvail = AI_AVAIL;
       AI_AVAIL = !!(j && j.canGenerate);
-      PDF_SIGNED_LINK = !!(j && j.pdfSignedLink === true);
       if (AI_AVAIL && prevAvail === null) {
         if (state.activeDrawerPaper) {
           const p = state.activeDrawerPaper;
@@ -7685,7 +7571,7 @@
       if ($('#huddleModalBackdrop.open')) openHuddleModal();
       if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper);
     })
-    .catch(() => { AI_AVAIL = false; PDF_SIGNED_LINK = false; renderDigestBar(); if ($('#huddleModalBackdrop.open')) openHuddleModal(); if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); });
+    .catch(() => { AI_AVAIL = false; renderDigestBar(); if ($('#huddleModalBackdrop.open')) openHuddleModal(); if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); });
 
   if (state.mode === 'weekly' && urlParams.get('read')) openDeepReading(urlParams.get('read'), { push: false });
 

@@ -2,8 +2,8 @@
 
 Each case is one synthetic AI- index CSV. Python decides from the hashed snapshot whether the paper
 gets a download button; node runs the real edge/_worker.js handlePdf against fixture GitHub responses
-(offline, synthetic passphrase and token) and reports whether it sends a PDF and which one. Both must
-match the expectation, so the two implementations of the 文件类别 rule cannot drift apart.
+(offline, synthetic Access JWT, D1 audit and token) and reports whether it sends a PDF and which one.
+Both must match the expectation, so the two implementations of the 文件类别 rule cannot drift apart.
 """
 import base64
 import csv
@@ -11,10 +11,16 @@ import hashlib
 import io
 import json
 import shutil
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 import pdf_identity as pi
 
@@ -23,19 +29,47 @@ COLUMNS = ['题名', 'DOI', '期刊', '实际出版日期', '日期来源', '当
 
 NODE_HARNESS = r"""
 const fs = require('fs'), vm = require('vm');
-const { webcrypto, createHash } = require('crypto');
+const { webcrypto, createHash, generateKeyPairSync, createSign } = require('crypto');
 const input = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const { createFakeD1 } = require(input.fakeD1Module);
 const original = fs.readFileSync(input.worker, 'utf8');
+const auditDdl = fs.readFileSync(input.auditDdl, 'utf8');
 const source = original.replace('const PDF_LIBRARY = {};', 'const PDF_LIBRARY = ' + JSON.stringify(input.library) + ';').replace('export default {', 'globalThis.worker = {');
 if (source === original) throw new Error('worker markers not found');
 const blobSha = bytes => createHash('sha1').update(Buffer.from('blob ' + bytes.length + '\0')).update(bytes).digest('hex');
-const env = { PDF_DOWNLOAD_ENABLED:'true', GITHUB_LIBRARY_TOKEN:'synthetic-parity-token', PDF_DOWNLOAD_PASSPHRASE:'synthetic-parity-passphrase', PDF_GITHUB_COMMIT:'a'.repeat(40) };
+const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const accessJwk = { ...keyPair.publicKey.export({ format: 'jwk' }), kid: 'parity-access-key', alg: 'RS256', use: 'sig' };
+const b64u = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+const nowSec = Math.floor(Date.now() / 1000);
+const unsigned = b64u({ alg: 'RS256', kid: accessJwk.kid }) + '.' + b64u({
+  iss: 'https://fixture-team.cloudflareaccess.com',
+  aud: 'synthetic-parity-aud',
+  email: 'reader@example.com',
+  iat: nowSec - 10,
+  nbf: nowSec - 10,
+  exp: nowSec + 300
+});
+const accessJwt = unsigned + '.' + createSign('RSA-SHA256').update(unsigned).sign(keyPair.privateKey).toString('base64url');
+const createAuditDb = () => createFakeD1(auditDdl).d1;
 const prefix = '/repos/dodoxiaxia/AI-/contents/', index = '文献索引/文献索引.csv';
 (async () => {
   const out = {};
   for (const c of input.cases) {
+    const env = {
+      PDF_DOWNLOAD_ENABLED: 'true',
+      GITHUB_LIBRARY_TOKEN: 'synthetic-parity-token',
+      PDF_GITHUB_COMMIT: 'a'.repeat(40),
+      ACCESS_TEAM_DOMAIN: 'fixture-team.cloudflareaccess.com',
+      ACCESS_AUD: 'synthetic-parity-aud',
+      ACCESS_ALLOWED_EMAILS: 'reader@example.com',
+      AUDIT_HASH_SALT: 'synthetic-parity-salt',
+      PDF_AUDIT_DB: createAuditDb()
+    };
     const fetch = async (url, init) => {
       const target = new URL(url), path = decodeURIComponent(target.pathname);
+      if (target.hostname === 'fixture-team.cloudflareaccess.com' && target.pathname === '/cdn-cgi/access/certs') {
+        return Response.json({ keys: [accessJwk] });
+      }
       if (target.hostname !== 'api.github.com' || !path.startsWith(prefix)) return new Response('unexpected', { status:500 });
       if (path === prefix + index) return new Response(c.csv);
       const name = path.slice(prefix.length), file = c.files[name];
@@ -44,9 +78,9 @@ const prefix = '/repos/dodoxiaxia/AI-/contents/', index = '文献索引/文献�
       if (init.headers.accept === 'application/vnd.github+json') return Response.json({ type:'file', path:name, size:bytes.length, sha:blobSha(bytes) });
       return new Response(bytes);
     };
-    const context = vm.createContext({ btoa, URL, Response, Request, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, Uint8Array, URLSearchParams, crypto:webcrypto, fetch, console });
+    const context = vm.createContext({ atob, btoa, URL, Response, Request, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, Uint8Array, URLSearchParams, crypto:webcrypto, fetch, console });
     vm.runInContext(source, context);
-    const response = await context.worker.fetch(new Request('https://site.test/api/pdf?id=' + c.id, { method:'POST', headers:{ 'content-type':'application/x-www-form-urlencoded' }, body:new URLSearchParams({ passphrase:env.PDF_DOWNLOAD_PASSPHRASE }).toString() }), env);
+    const response = await context.worker.fetch(new Request('https://site.test/api/pdf?id=' + c.id, { method:'GET', headers:{ 'cf-access-jwt-assertion': accessJwt } }), env);
     const body = Buffer.from(await response.arrayBuffer());
     out[c.id] = { status:response.status, sha256:response.status === 200 ? createHash('sha256').update(body).digest('hex') : '' };
   }
@@ -105,6 +139,19 @@ def case_csv(case_id, identity, rows, with_category):
 
 
 class PdfCategoryParityTests(unittest.TestCase):
+    def test_pdf_audit_ddl_idempotent_with_python_sqlite3(self):
+        ddl = (ROOT / 'd1/pdf_download_audit.sql').read_text(encoding='utf-8')
+        conn = sqlite3.connect(':memory:')
+        try:
+            conn.executescript(ddl)
+            conn.executescript(ddl)
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'pdf_download_audit_%'")}
+            self.assertIn('pdf_download_audit', tables)
+            self.assertEqual(len(indexes), 4)
+        finally:
+            conn.close()
+
     def test_python_snapshot_and_worker_agree_on_downloads(self):
         node = shutil.which('node')
         if not node:
@@ -120,7 +167,13 @@ class PdfCategoryParityTests(unittest.TestCase):
             python[case_id] = pi.downloadable_ids([paper], snapshot) == [case_id]
         with tempfile.TemporaryDirectory() as d:
             spec = Path(d) / 'cases.json'
-            spec.write_text(json.dumps({'worker': str(ROOT / 'edge/_worker.js'), 'library': library, 'cases': cases}, ensure_ascii=False), encoding='utf-8')
+            spec.write_text(json.dumps({
+                'worker': str(ROOT / 'edge/_worker.js'),
+                'auditDdl': str(ROOT / 'd1/pdf_download_audit.sql'),
+                'fakeD1Module': str(ROOT / 'scripts/fake_d1_sqlite.cjs'),
+                'library': library,
+                'cases': cases,
+            }, ensure_ascii=False), encoding='utf-8')
             result = subprocess.run([node, '-e', NODE_HARNESS, str(spec)], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         worker = json.loads(result.stdout)

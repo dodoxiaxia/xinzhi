@@ -43,7 +43,7 @@ function grokPublicJob(value, doi = '') {
 async function grokPutJob(env, job) {
   await libraryPut(env.QL_KV, GROK_JOB_PREFIX + job.doi, JSON.stringify(job), {expirationTtl:604800});
 }
-function grokJobResponse(request, record, paper = null) {
+function grokJobResponse(request, record, paper = null, canDownload = false) {
   const job = grokPublicJob(record), active = ['queued','running'].includes(job.state);
   const url = '/api/acquire?doi=' + encodeURIComponent(job.doi);
   const archive = {...libraryArchiveStatus(),executionClaimed:['running','available'].includes(record.state),
@@ -51,10 +51,14 @@ function grokJobResponse(request, record, paper = null) {
       mac:record.reportedSides?.mac === true ? 'reported' : 'pending',drive:record.reportedSides?.drive === true ? 'reported' : 'pending'}};
   if (!(request.headers.get('accept') || '').includes('text/html')) return json({ok:true,status:job.state,job,
     ...(paper ? {paper} : {}),archive,statusUrl:url,
-    ...(job.state === 'available' ? {downloadUrl:'/api/fulltext?doi=' + encodeURIComponent(job.doi)} : {})},
+    ...(job.state === 'available' && canDownload ? {downloadUrl:'/api/fulltext?doi=' + encodeURIComponent(job.doi)} : {})},
     active ? 202 : 200, active ? {'retry-after':'15'} : {});
   const poll = active ? '<p>任务会在后台继续执行，无需保持页面打开。</p><meta http-equiv="refresh" content="15;url=' + pdfEscape(url) + '">' : '';
-  const download = job.state === 'available' ? '<p><a href="/api/fulltext?doi=' + pdfEscape(encodeURIComponent(job.doi)) + '">下载 PDF</a></p>' : '';
+  const download = job.state === 'available'
+    ? (canDownload
+      ? '<p><a href="/api/fulltext?doi=' + pdfEscape(encodeURIComponent(job.doi)) + '">下载 PDF</a></p>'
+      : '<p class="hint">公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。</p>')
+    : '';
   const sideLabels = {verified:'已核验',reported:'已报告，待确认',pending:'待处理'};
   const archiveText = '归档进度：GitHub ' + sideLabels[archive.sides.github] + '；Drive ' + sideLabels[archive.sides.drive] + '；Mac ' + sideLabels[archive.sides.mac] + '。三端完成尚未确认。';
   return pdfHtml('<p role="status">' + pdfEscape(job.message) + '</p><p>' + pdfEscape(paper?.title || job.doi) + '</p>' + poll
@@ -165,7 +169,7 @@ async function handleGrokReceipt(request, env) {
       await libraryStoredPdf(env.QL_KV,saved);
       job = {...current,state:'available',updatedAt:Date.now(),reportedSides:input.reportedSides || {}};
       await grokPutJob(env,job);
-      return grokJobResponse(request,job,libraryPaper(saved,input.doi));
+      return grokJobResponse(request,job,libraryPaper(saved,input.doi),true);
     } finally { clearTimeout(timer); }
   } catch (error) {
     if (job && !['available','review','failed'].includes(job.state)

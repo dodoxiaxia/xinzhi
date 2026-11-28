@@ -1,16 +1,22 @@
-# 全文口令与 PDF 下载
+# 全文 PDF 下载接入（政策 B：Access 实名鉴权 + D1 审计）
 
-2026-10-07：按用户要求，全文采用简单的共享口令。文献卡片、紧凑列表和阅读详情点击“下载 PDF”，在新页面输入全文口令，正确后直接保存文件。官网原文入口保留。
+> 政策 B 更新：站内 PDF 下载已由早期共享口令收口为 **Cloudflare Access 实名登录 + `ACCESS_ALLOWED_EMAILS` 白名单 + D1 按人审计（`PDF_AUDIT_DB`）**。300 秒签名短链（`PDF_SIGNED_LINK`）已永久下线；公开页不再展示站内下载入口（`LIBRARY.pdfIds` 固定为空数组 `[]`），仅保留出版社/DOI 官网链接。完整手工上线与回滚步骤见 [上线清单-全文PDF政策B](上线清单-全文PDF政策B.md)。
 
-## 下载流程
+## 下载流程与鉴权边界
 
-浏览器访问同源 `/api/pdf?id=公开文献ID`，GET 只展示口令表单。口令通过 POST 请求体发送，服务端校验通过后才读取私有 `dodoxiaxia/AI-` 索引与 PDF；错误时提示重新输入。每篇下载单独验证，不要求账号登录，不将口令保存到浏览器。
+- **公开访客视图**：静态页面与公开文献库仅提供出版社/DOI 原文链接（如 `官网原文 ↗`），提示「公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。」不渲染“下载 PDF”按钮、“可下载”徽标或口令表单。
+- **维护者/内部成员视图（`?maintainer=1`）**：仅作界面显示开关（非权限控制），为符合条件的文献渲染「内部下载」链接，直接跳转 `/api/pdf?id=公开文献ID` 或 `/api/fulltext?doi=规范化DOI`。
+- **服务端强制 fail-closed 鉴权与审计**：
+  - 访问 `/api/pdf`、`/api/fulltext`（`GET` / `POST`）及带下载参数的 `/api/acquire?download=1` 时，Worker 优先验证 Cloudflare Access JWT（`cf-access-jwt-assertion` RS256 验签 + `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` + `ACCESS_ALLOWED_EMAILS` 白名单），未配置、未登录或验签失败一律返回 `403 login_required`，已验签但不在名单内返回 `403 access_denied`（在 `handlePdf` 中该检查位于 `PDF_LIBRARY` 查找之前，防止匿名探测 ID）。
+  - 每次成功下载与被拒请求均通过 `PDF_AUDIT_DB` 与 `AUDIT_HASH_SALT` 写入 `pdf_download_audit`（见 `d1/pdf_download_audit.sql`）；`email_hash` 仅存已验签邮箱的 24 位加盐 SHA-256 短哈希（匿名记 `'anon'`），不存明文邮箱、不存 IP。审计未配置或 D1 写入失败一律 fail-closed 返回 `503 audit_unavailable`，绝不输出 PDF 字节。
+  - `POST` 请求继续保留同源/Fetch-Site 检查。
+- **退役共享口令与签名短链**：
+  - 代码已彻底移除 `PDF_DOWNLOAD_PASSPHRASE` 共享口令下载分支及过渡开关，任何情况下均不再接受口令；300 秒签名短链（`PDF_SIGNED_LINK`）已永久下线。
+  - 在上线政策 B 的**同一步**，必须在 Cloudflare Production 环境中关闭并删除 `PDF_SIGNED_LINK` 与 Secret `PDF_DOWNLOAD_PASSPHRASE`。
 
-口令只保存在服务端 Secret `PDF_DOWNLOAD_PASSPHRASE` 中；源码（公开仓库）不含口令或其摘要，前端、表单回显、URL 和请求日志也不含口令。未配置该 Secret 时下载返回“尚未完成配置”。同一 IP 每小时输错 10 次后暂停该 IP 一小时（计数存于边缘缓存，只记录 IP 摘要）。
+服务端只接受现有文献库中的 ID，按 DOI 精确匹配；无 DOI 时仅接受唯一的完全相同题名（忽略大小写和连续空白），不用模糊匹配。有 DOI 的条目不回退到题名。索引和单篇 PDF 固定在同一 GitHub commit。匹配歧义、异常校验记录、非 PDF 或缺少全文时拒绝下载并提示官网入口。下载响应为 `application/pdf` 与 attachment，支持中文文件名，并禁止缓存（`Cache-Control: private, no-store`）。
 
-服务端只接受现有文献库中的 ID，按 DOI 精确匹配；无 DOI 时仅接受唯一的完全相同题名（忽略大小写和连续空白），不用模糊匹配。有 DOI 的条目不回退到题名。索引和单篇 PDF 固定在同一 GitHub commit。匹配歧义、异常校验记录、非 PDF 或缺少全文时拒绝下载并提示官网入口。下载响应为 `application/pdf` 与 attachment，支持中文文件名，并禁止缓存。
-
-2026-11-13 起，下载按钮和 Worker 的 ID 白名单只给“在索引里恰好对上 1 个可用文件”的文献（同一 SHA256 的多行视为同一文件）：构建读取仓库内的 `config/pdf_index_keys.json`（索引每行 DOI 与题名的哈希，不含题名、路径和校验值，构建本身没有访问 AI- 的权限，也没有新增 Secret），对上才在 `LIBRARY.pdfIds` 里列出该 ID。对不上的文献不出按钮，原来点开才报“暂未提供可下载的 PDF”或“对应关系需要核验”。题名比对另外忽略一份明确列出的栏目前缀（`edge/src/00-header-pdf.js` 的 `PDF_COLUMN_PREFIXES`，目前只有 `AI IN MEDICINE`：全大写、后接一个空格才会去掉），去掉后仍须唯一匹配；Python 端 `scripts/pdf_identity.py` 直接读取同一份常量，`test_public_build.py` 用 node 逐项对照两端的归一化结果。AI- 索引新增 PDF 后，维护者在有 AI- 读权限的 `gh` 登录下运行 `python3 scripts/refresh_pdf_index_keys.py` 更新快照并走 PR；快照超过 14 天构建日志会提醒，新入库的文件在刷新前没有按钮（服务端本身仍读取最新索引）。
+2026-11-13 起，Worker 的内部白名单 `PDF_LIBRARY` 只给“在索引里恰好对上 1 个可用文件”的文献（同一 SHA256 的多行视为同一文件）：构建读取仓库内的 `config/pdf_index_keys.json`（索引每行 DOI 与题名的哈希，不含题名、路径和校验值，构建本身没有访问 AI- 的权限，也没有新增 Secret）。政策 B 下公开包 `LIBRARY.pdfIds` 已置空，但 `_worker.js` 注入的 `PDF_LIBRARY` 与 `SCOPE_UNCERTAIN_LIST` 仍由 `config/pdf_index_keys.json` 严格限制，用于服务端对内部 Access 用户的精确匹配和范围控制。题名比对另外忽略一份明确列出的栏目前缀（`edge/src/00-header-pdf.js` 的 `PDF_COLUMN_PREFIXES`，目前只有 `AI IN MEDICINE`：全大写、后接一个空格才会去掉），去掉后仍须唯一匹配；Python 端 `scripts/pdf_identity.py` 直接读取同一份常量，`test_public_build.py` 用 node 逐项对照两端的归一化结果。AI- 索引新增 PDF 后，维护者在有 AI- 读权限的 `gh` 登录下运行 `python3 scripts/refresh_pdf_index_keys.py` 更新快照并走 PR；快照超过 14 天构建日志会提醒（本轮政策 B 上线不刷新该快照）。
 
 ### 「文件类别」列
 
@@ -26,50 +32,49 @@ AI- 索引可以带一列「文件类别」，取值为“正文”“补充材�
 
 公开六文件包不含 PDF、GitHub 凭据、私有路径或原始索引。构建只向 Worker 注入已公开文献 ID、DOI 与题名的对应表。GitHub 文件通过服务端读取，凭据不传给浏览器。
 
-v14.1 增加独立的[按 DOI 获取与补录](DOI按需全文与补录.md)。它沿用全文口令，在已有 GitHub 文件之外尝试开放全文，并把补录题录和文件保存到受保护存储中；原有 ID 下载接口及其限制保留。补录需要现有 `QL_KV` 绑定，浏览器只收到安全题录和受保护下载入口。
+v14.1 增加独立的[按 DOI 获取与补录](DOI按需全文与补录.md)。在政策 B 下，带下载参数的 `/api/acquire?download=1` 与 `/api/fulltext?doi=…` 同样收口为 Cloudflare Access 实名鉴权与 D1 审计；补录题录与文件继续保存到受保护的 `QL_KV` 存储中，浏览器只收到安全题录。
 
 下载要求索引提供合法 SHA-256，并同时核对实际文件大小、PDF 文件头与 Git blob 指纹。云端单篇上限 20 MiB、本地上限 50 MiB；超过上限时提示使用官网入口。
 
-## 签名下载链接（可选，默认关闭）
+## 签名下载链接（已永久下线）
 
-环境变量 `PDF_SIGNED_LINK` 恰好为 `true` 时开启；未设置或其他值都是关闭，行为与此前完全一致（点「下载 PDF」新开服务端口令页）。开启后：
-
-- 卡片和阅读台的「下载 PDF」原位展开口令框；提交到 `POST /api/pdf?id=…&link=1`（文献库 DOI 路径为 `POST /api/fulltext?doi=…&link=1`），口令校验与限速和原口令页相同，通过后返回 5 分钟有效的链接 `…&t=令牌`，页面直接跳转让浏览器下载。
-- 令牌格式 `到期秒数.签名`，签名只覆盖「用途 + 这一篇的 id（或 DOI）+ 到期时间」，换篇、改时间、过期都会被拒绝（中文错误页）。有效期内可重复使用，不记录任何服务端状态，不写 KV。
-- 签名密钥由现有 Secret 派生（HKDF-SHA256，用途标签 `pdf-link-v1`），不新增 Secret；因口令本身熵低，派生同时混入 `GITHUB_LIBRARY_TOKEN`，两者缺一都不签发。
-- 前端读取 `GET /api/ai?task=status` 的 `pdfSignedLink` 字段决定是否启用口令框；开关关闭时换链接接口返回 `pdf_link_disabled`，前端退回新开口令页。
-- 取消开关即回到旧行为；已发出的链接在 5 分钟内仍可用到期。
+- 300 秒签名短链（原 `PDF_SIGNED_LINK` / `link=1` / `t=`）已在政策 B 中永久下线，对应签发与校验代码已移除。
+- Worker 不再读取 `PDF_SIGNED_LINK`，`GET /api/ai?task=status` 不再输出 `pdfSignedLink`；任何带 `link` 或 `t` 查询参数的 `/api/pdf`、`/api/fulltext` 请求一律直接返回 `404 pdf_link_disabled`。
+- 上线政策 B 的同一步须在控制台删除 `PDF_SIGNED_LINK` 变量。
 
 ## Cloudflare Pages 配置
 
-在现有 `dryz-xinzhi` 项目配置以下运行时变量/Secret；这是 Pages Worker 的运行时配置，不是 GitHub Actions 模型配置。
+在现有 `dryz-xinzhi` 项目配置以下运行时绑定、环境变量与 Secret（这是 Pages Worker 的运行时配置，不是 GitHub Actions 模型配置；真实值不写入仓库）：
 
 | 名称 | 用途 |
 |---|---|
 | `PDF_DOWNLOAD_ENABLED` | 配置完成后设置为 `true` |
 | `GITHUB_LIBRARY_TOKEN` | Secret；仅私有 `dodoxiaxia/AI-` 的 Contents 只读权限 |
-| `PDF_DOWNLOAD_PASSPHRASE` | **必需** Secret；全文口令。2026-10-12 起代码不再内置默认口令 |
 | `PDF_GITHUB_COMMIT` | 可选，40 位固定 commit；省略时读取 main 的当前 commit |
+| `ACCESS_TEAM_DOMAIN` | Cloudflare Zero Trust 团队域名，用于验签 `cf-access-jwt-assertion` |
+| `ACCESS_AUD` | Cloudflare Access 应用的 Audience (AUD) Tag |
+| `ACCESS_ALLOWED_EMAILS` | 允许下载站内全文 PDF 的成员邮箱白名单（逗号、分号或空白分隔；留空全员拒绝） |
+| `PDF_AUDIT_DB` | D1 绑定；指向建有 `pdf_download_audit` 表（`d1/pdf_download_audit.sql`）的 D1 数据库 |
+| `AUDIT_HASH_SALT` | **必需** Secret；用于对已验签邮箱与 User-Agent 计算不可逆加盐短哈希 |
+| `PDF_DOWNLOAD_PASSPHRASE` | 旧共享口令 Secret；**上线政策 B 同一步须删除**（代码已彻底移除口令校验） |
 
-下载端点直接展示口令表单。若此前配置过该路径的 Cloudflare Access 应用，应移除该路径的账号登录门禁，让请求到达口令表单；Worker 本身仍在读取 PDF 前验证口令。
+下载端点必须配置 Cloudflare Access 应用保护：必须逐条使用精确路径（`/api/pdf`、`/api/fulltext`、`/api/fulltext-source`、`/api/acquire/retry`、`/api/muse/retry`、`/api/muse/reader-upload` 等，**严禁使用 `/api/fulltext*` 或 `/api/muse*` 通配以免误伤 `/api/fulltext-worker`、`/api/fulltext-import`、`/api/fulltext-pending` 与机器/Muse 队列接口**），且 **`*.pages.dev` 默认域名必须同步受 Access 保护或关闭**，同时确认未误拦公开页面与只读 `/api/ql`、`/api/ai` GET 缓存。具体精确路径清单、机器接口回归核对项与灰度验收见 [上线清单-全文PDF政策B](上线清单-全文PDF政策B.md)。
 
-GitHub 只读凭据通过 GitHub/Cloudflare 的受保护界面配置，不写入聊天、仓库或静态文件。缺少下载开关或 GitHub 凭据时不能下载；按钮出现不代表上线验收完成。
+GitHub 只读凭据通过 GitHub/Cloudflare 的受保护界面配置，不写入聊天、仓库或静态文件。缺少下载开关、GitHub 凭据、Access 配置或 D1 审计绑定时均 fail-closed 拒绝下载。
 
 ### 创建并安装只读凭据
 
 1. 打开[已预填的 GitHub fine-grained token 创建页](https://github.com/settings/personal-access-tokens/new?name=xinzhi-pdf-readonly&description=Read%20PDF%20library%20for%20dryz-xinzhi%3B%20select%20only%20dodoxiaxia%2FAI-.&target_name=dodoxiaxia&expires_in=90&contents=read)。模板设置资源所有者 `dodoxiaxia`、有效期 90 天和 `Contents: Read-only`。GitHub 不支持通过该模板预选单个仓库，仍需在页面选择 **Only select repositories**，并只选 **AI-**。`Metadata: Read-only` 自动附带，不添加其他权限。确认后点击 **Generate token**。
 2. 在 [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 打开 `dryz-xinzhi`，进入 **Settings → Variables and Secrets**，选择 **Production** 环境。
 3. 新增 `GITHUB_LIBRARY_TOKEN`，将刚生成的令牌直接粘贴到该界面，选择 **Encrypt / Secret** 后保存；不要通过聊天、源码、普通文本变量或 workflow 输入传递令牌。当前方案不需要在 GitHub Actions 中另存这份令牌。
-4. 在同一环境添加文本变量 `PDF_DOWNLOAD_ENABLED`，值为 `true`。再新增 Secret `PDF_DOWNLOAD_PASSPHRASE`（新口令，选择 Encrypt）。Preview 环境不自动复制这些配置。
-5. 保存配置后，通过现有 `daily-refresh` 发布流程部署包含下载功能的版本。Secret 必须在该次部署前保存，旧部署不会因新增变量而完成上线。部署后以错误口令与正确口令分别验证，并确认正确口令能下载对应 PDF；令牌到期时在同一界面替换并重新发布。
+4. 在同一环境完成 `PDF_DOWNLOAD_ENABLED=true`、`PDF_AUDIT_DB`（Bindings）、`AUDIT_HASH_SALT`（Secret）、`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`、`ACCESS_ALLOWED_EMAILS` 配置，并在同一步删除 `PDF_SIGNED_LINK` 与 `PDF_DOWNLOAD_PASSPHRASE`。Preview 环境不自动复制这些配置。
+5. 保存配置后，通过现有 `daily-refresh` 发布流程部署包含政策 B 的版本。部署后按 [上线清单-全文PDF政策B](上线清单-全文PDF政策B.md) 逐项验证匿名拒放、未在名单拒放、短链参数拒放与实名下载及 D1 审计行写入。
 
 配置入口与权限依据：[GitHub 令牌和模板说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)、[Cloudflare Pages 变量与 Secret 说明](https://developers.cloudflare.com/pages/functions/bindings/#secrets)。
 
-2026-10-07 配置已完成：账号持有人已生成所需 GitHub 凭据，并直接保存为 `dryz-xinzhi` Production 环境的 `GITHUB_LIBRARY_TOKEN` Secret；`PDF_DOWNLOAD_ENABLED=true` 已启用。令牌没有写入聊天、源码或公开包。生产下载验收已通过，见下方记录。
-
 ## 本地使用与验证
 
-运行 `python3 service/server.py`，在文献库点击“下载 PDF”并输入相同口令即可。本地下载复用既有快照、单篇 fetch 与文件完整性校验，不要求编辑台会话；编辑台其他接口沿用原登录方式。
+运行 `python3 service/server.py` 启动本地编辑台服务（仅本地使用）。
 
 针对性检查：
 
@@ -79,14 +84,15 @@ python3 -m unittest discover -s scripts -p 'test_public_build.py'
 python3 -m unittest service.tests.test_service
 node scripts/test_reading_logic.cjs
 node scripts/test_pdf_worker.cjs
+node scripts/test_pdf_access_audit.cjs
 node scripts/test_edge_worker.cjs
 python3 scripts/build_public.py
 python3 scripts/package_release.py
 ```
 
-上线后确认表单可打开、错误口令不读取私有文件、正确口令可保存 PDF；缺少全文、校验异常和服务端凭据缺失须给出明确提示。保持现有唯一发布流程，不另建自动化。
+上线后确认匿名与未授权账号一律拒绝、短链参数返回 `404 pdf_link_disabled`、白名单实名账号可保存 PDF 且 D1 `pdf_download_audit` 准确落库；缺少全文、校验异常和服务端凭据缺失须给出明确提示。保持现有唯一发布流程，不另建自动化。
 
-## 本地验证记录
+## 历史验证记录（2026-10-07 共享口令版，已由政策 B 替代）
 
 之前已实际从私有 GitHub 固定 commit `7d1d0fac70a2c4e866068d941c4c34e85d7163f9` 取得截图中 `10.1136/bmjdh-2026-000098` 的 PDF，700,176 字节，首页题名、DOI、文件头、Git blob 和索引 SHA-256 校验通过。仅验证文件对应与完整性，不代表新增全文医学审查。
 

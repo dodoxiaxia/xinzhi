@@ -76,7 +76,7 @@ const proof = task => ({action:'complete',...identity(task),sha256:task.sha256,b
   const done = await review(h,proof(candidate)); assert.equal(done.status,200); const result = await done.json(); assert.equal(result.job.state,'available'); assert.equal(result.job.stage,'available');
   const readyCatalog = await (await h.request('/api/library',{method:'GET',query:'limit=20'})).json(); assert.equal(readyCatalog.papers[0].fulltextStatus,'available','task transitions invalidate catalog cache'); assert.equal(result.archive.complete,false); assert.equal(result.archive.sides.drive,'reported');
   const ready = await h.request('/api/fulltext'); assert.equal(ready.status,200); assert.deepEqual(Buffer.from(await ready.arrayBuffer()),original); assert.equal(ready.headers.get('x-xinzhi-archive-status'),'not-confirmed');
-  assert.equal((await h.request('/api/fulltext',{passphrase:'wrong'})).status,403);
+  assert.equal((await h.request('/api/fulltext',{accessJwt:null})).status,403);
   const savedWrites = h.writes.length; assert.equal((await review(h,proof(candidate))).status,200); assert.equal(h.writes.length,savedWrites,'duplicate verified receipt is idempotent');
   assert(!JSON.stringify(result).includes('syntheticDriveFileId')); assert(!JSON.stringify(result).includes('leaseId')); assert(!JSON.stringify(result).includes(secret));
   h = await create(); await enqueue(h); const bad = await claim(h); const malformed = Buffer.from('<html>' + 'x'.repeat(52000) + '</html>'); await error(await upload(h,bad,malformed),409,'library_identity'); assert(!h.values.has('library:pdf:' + hash(malformed)));
@@ -130,14 +130,16 @@ const proof = task => ({action:'complete',...identity(task),sha256:task.sha256,b
   h.values.set('library:muse-candidate:' + hash(original),Buffer.from('corrupt')); await error(await review(h,proof(corruptedCandidate)),502,'library_integrity'); assert(!h.values.has('library:pdf:' + hash(original)));
   h = await create(); await enqueue(h); const conflictTask = await claim(h); await upload(h,conflictTask); const conflictCandidate = (await (await review(h,{action:'claim'})).json()).task;
   seed(h); await error(await review(h,proof(conflictCandidate)),409,'library_identity'); assert.deepEqual(h.values.get('library:pdf:' + hash(pdf)),pdf);
-  h = await create({clock:{now:Date.now()}}); await enqueue(h); const expired = await claim(h); h.context.Date.now = () => Date.now() + 1300000;
+  const clk = {now:Date.now()};
+  h = await create({clock:clk}); await enqueue(h); const expired = await claim(h); clk.now += 1300000; h.context.Date.now = () => clk.now;
   await error(await api(h,'receipt',{...identity(expired),state:'running'}),409,'muse_stale'); assert.equal((await (await api(h,'claim')).json()).task,null,'expired acquisitions are not redownloaded');
   const expiredLookup = await (await h.request('/api/library',{method:'GET'})).json(); assert.equal(expiredLookup.job.reason,'lease_expired'); assert(expiredLookup.job.message.includes('领取凭据已过期')); assert(!expiredLookup.job.nextCheckSeconds);
   const restoreWrites = h.writes.length, restoreCalls = h.calls.length;
   const restoreForm = await h.request('/api/muse/retry',{method:'GET',headers:{accept:'text/html'}});
   assert.equal(restoreForm.status,200); assert((await restoreForm.text()).includes('确认重新入队')); assert.equal(h.writes.length,restoreWrites); assert.equal(h.calls.length,restoreCalls);
-  assert.equal((await h.request('/api/muse/retry',{passphrase:'wrong'})).status,403); assert.equal(h.writes.length,restoreWrites);
-  const restored = await h.request('/api/muse/retry'); assert.equal(restored.status,202); const restoredJob = (await restored.json()).job;
+  assert.equal((await h.request('/api/muse/retry',{accessJwt:null})).status,403); assert.equal(h.writes.length,restoreWrites);
+  assert.equal((await h.request('/api/muse/retry',{accessJwt:h.accessToken({email:'outsider@example.com'})})).status,403); assert.equal(h.writes.length,restoreWrites);
+  const restored = await h.request('/api/muse/retry',{env:{PDF_DOWNLOAD_PASSPHRASE:undefined}}); assert.equal(restored.status,202); const restoredJob = (await restored.json()).job;
   assert.notEqual(restoredJob.id,expired.taskId); assert.equal(restoredJob.state,'queued'); assert(h.calls.slice(restoreCalls).every(c => ['api.crossref.org','api.unpaywall.org','api.openalex.org'].includes(c.url.hostname)),'recover only rechecks open-access catalogues, never a publisher login');
   const restoreDedup = h.writes.length; assert.equal((await h.request('/api/muse/retry')).status,202); assert.equal(h.writes.length,restoreDedup,'double confirmation does not replace active job');
   await error(await api(h,'receipt',{...identity(expired),state:'running'}),409,'muse_stale');

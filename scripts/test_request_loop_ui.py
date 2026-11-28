@@ -159,8 +159,7 @@ def check_rows(browser, base, width, evidence):
     assert 'reason' not in saved[PREFIX + 'unknown']
     expect(ui.row('aliases')).to_have_count(1)
     expect(ui.row('aliases').locator('.req-classification')).to_contain_text('主题标签：未分类')
-    expect(ui.row('aliases').locator('a[data-ft-download]')).to_have_attribute(
-        'href', '/api/fulltext?doi=' + quote(PREFIX + 'aliases', safe=''))
+    expect(ui.row('aliases').locator('a[data-ft-download]')).to_have_count(0)
     expect(ui.row('unclassified').locator('.req-classification')).to_have_count(0)
 
     modal = page.locator('#requestsModalBackdrop.open')
@@ -181,39 +180,55 @@ def check_rows(browser, base, width, evidence):
 def check_cards(browser, base, width, evidence):
     ui = Offline(browser, base, width, [])
     page = ui.page
-    ui.go('&q=' + quote(PREFIX + 'existing'))
+    # Anonymous visitor: no download button or 可下载 badge, keeps official link & stale-form guard.
+    ui.go('&maintainer=0&q=' + quote(PREFIX + 'existing'))
     stream = page.locator('#articlesStream')
-    expect(stream.locator('.ft-badge-ready')).to_have_text('库里已有')
-    expect(stream.locator('form[data-ft-form]')).to_have_count(0)
-    expect(stream.locator('[data-ft-action="open-form"]')).to_have_count(0)
-    expect(stream.locator('a[data-ft-download]')).to_have_attribute('href', '/api/pdf?id=static-request-existing')
-    if evidence:
-        page.screenshot(path=evidence / f'{width}-04-existing-pdf-card.png')
-    ui.go('&q=' + quote('Fictional catalogue record'))
-    badge = stream.locator('.ft-badge-ready')
-    expect(badge).to_have_text('可下载')
-    expect(badge).to_have_attribute('title', '全文已核验，可以下载。下一步：点「下载 PDF」获取已核验的全文')
-    if evidence:
-        page.screenshot(path=evidence / f'{width}-05-normal-library-pdf-card.png')
-    ui.go('&q=' + quote(PREFIX + 'no-pdf'))
+    expect(stream.locator('a[data-ft-download]')).to_have_count(0)
+    expect(stream.locator('.ft-badge-ready')).to_have_count(0)
+    ui.go('&maintainer=0&q=' + quote(PREFIX + 'no-pdf'))
     expect(stream.get_by_role('button', name='获取全文')).to_be_visible()
     expect(stream.locator('form[data-ft-form]')).to_have_count(1)
     expect(stream.locator('a[data-ft-download]')).to_have_count(0)
     stale = stream.locator('form[data-ft-form]').evaluate('(form) => form.outerHTML')
-    ui.go('&q=' + quote(PREFIX + 'existing'))
+    ui.go('&maintainer=0&q=' + quote(PREFIX + 'existing'))
+    stream.locator('[data-ft-action="open-form"]').click()
+    expect(stream.locator('form[data-ft-form] input[name="passphrase"]')).to_have_count(0)
+    stream.locator('form[data-ft-form]').evaluate('(form) => form.requestSubmit()')
+    expect(stream.locator('form[data-ft-form] .ft-error')).to_have_text(
+        '库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。')
+    ui.go('&maintainer=0&q=' + quote(PREFIX + 'unclassified'))
+    expect(stream.locator('a[data-ft-download]')).to_have_count(0)
+    expect(stream.locator('.ft-badge-ready')).to_have_count(0)
+    expect(stream.locator('.ft-status')).to_contain_text('公开页仅提供出版社链接')
+
+    # Maintainer mode: shows 内部下载 direct links and 库里已有 / 已取得全文 badges.
+    ui.go('&maintainer=1&q=' + quote(PREFIX + 'existing'))
+    expect(stream.locator('.ft-badge-ready')).to_have_text('库里已有')
+    expect(stream.locator('form[data-ft-form]')).to_have_count(0)
+    expect(stream.locator('[data-ft-action="open-form"]')).to_have_count(0)
+    expect(stream.locator('a[data-ft-download]')).to_have_attribute('href', '/api/pdf?id=static-request-existing')
+    expect(stream.locator('a[data-ft-download]')).to_have_text('内部下载')
+    if evidence:
+        page.screenshot(path=evidence / f'{width}-04-existing-pdf-card.png')
+    ui.go('&maintainer=1&q=' + quote('Fictional catalogue record'))
+    badge = stream.locator('.ft-badge-ready')
+    expect(badge).to_have_text('内部可下载')
+    expect(badge).to_have_attribute('title', '全文已核验，可内部下载。下一步：需实名登录后下载；仅内部成员可用')
+    if evidence:
+        page.screenshot(path=evidence / f'{width}-05-normal-library-pdf-card.png')
+    ui.go('&maintainer=1&q=' + quote(PREFIX + 'existing'))
     expect(stream.locator('.ft-badge-ready')).to_have_text('库里已有')
     stream.locator('.ft-status').evaluate("""(status, html) => {
       status.insertAdjacentHTML('beforeend', html);
       const form = status.querySelector('form[data-ft-form]');
       form.dataset.doi = status.dataset.ftDoi;
       form.hidden = false;
-      form.elements.passphrase.value = 'synthetic-test-value';
       form.requestSubmit();
     }""", stale)
-    expect(stream.locator('form[data-ft-form] .ft-error')).to_have_text('库里已有，可直接下载')
-    expect(stream.locator('form[data-ft-form] input')).to_have_value('')
-    ui.go('&q=' + quote(PREFIX + 'unclassified'))
+    expect(stream.locator('form[data-ft-form] .ft-error')).to_have_text('库里已有，可点「内部下载」')
+    ui.go('&maintainer=1&q=' + quote(PREFIX + 'unclassified'))
     expect(stream.locator('.ft-badge-ready')).to_have_text('已取得全文，待归类入库')
+    expect(stream.locator('a[data-ft-download]')).to_have_text('内部下载')
     ui.close()
     print(f'PASS {width}px: DOI-only existing badge, normal PDF card, stale submit guard, no-PDF and unclassified cards')
 
@@ -231,16 +246,18 @@ def check_startup_and_quota(browser, base):
     saved = next(row for row in ui.saved() if row['doi'] == recovered['doi'])
     assert (saved['status'], saved['libraryState'], saved['paperId']) == (
         'available', 'ingested', 'static-request-recovered'), saved
-    ui.go('&q=' + quote(recovered['doi']))
+    ui.go('&maintainer=1&q=' + quote(recovered['doi']))
     stream = ui.page.locator('#articlesStream')
     download = '/api/fulltext?doi=' + quote(recovered['doi'], safe='')
     expect(stream.get_by_text('Fictional rhythm-control cohort', exact=True)).to_be_visible()
-    expect(stream.locator('.ft-badge-ready')).to_have_text('可下载')
+    expect(stream.locator('.ft-badge-ready')).to_have_text('内部可下载')
     expect(stream.locator('a[data-ft-download]')).to_have_attribute('href', download)
+    expect(stream.locator('a[data-ft-download]')).to_have_text('内部下载')
     expect(stream.get_by_text('Fictional rhythm control cohort', exact=True)).to_have_count(0)
     ui.modal()
     expect(ui.row('recovered').locator('.req-status-badge')).to_have_text('已入库')
     expect(ui.row('recovered').locator('a[data-ft-download]')).to_have_attribute('href', download)
+    expect(ui.row('recovered').locator('a[data-ft-download]')).to_have_text('内部下载')
     ui.close()
     print('PASS startup: serial cap of 10 includes manual_needed recovery and uncatalogued available')
     print('PASS shared title match: inner hyphen resolves to the same static list card and request download')

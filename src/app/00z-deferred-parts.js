@@ -213,7 +213,8 @@
       PDF_LIBRARY_IDS.clear();
       payload.pdfIds.forEach(id => PDF_LIBRARY_IDS.add(String(id)));
     } else {
-      papers.filter(p => p.doi || p.title).forEach(p => PDF_LIBRARY_IDS.add(String(p.id)));
+      LIBRARY.pdfIds = [];
+      PDF_LIBRARY_IDS.clear();
     }
     delete LIBRARY.deferred;
   }

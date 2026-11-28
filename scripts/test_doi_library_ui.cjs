@@ -52,8 +52,16 @@ async function helpers() {
   const snapshot = JSON.stringify([held, kept, radar]);
   c.mergeSupplementalPaper(apiPaper('10.1234/keep', 'Kept clinical title'));
   assert.equal(c.LIBRARY.papers.find(p => p.doi === kept.doi), kept, 'Radar/curated identity is reused in library');
+  assert.equal(c.pdfDownloadUrl(kept), '', 'anonymous mode returns no download url');
+  {
+    const anonReady = c.pdfDownloadLink(kept);
+    assert(!anonReady.includes('data-ft-download') && !anonReady.includes('data-ft-dl-form') && !anonReady.includes('下载 PDF') && !anonReady.includes('ft-badge-ready'));
+    assert(anonReady.includes('官网原文 ↗') && anonReady.includes('公开页仅提供出版社链接'));
+  }
+  c.MAINTAINER = true;
   assert.equal(c.pdfDownloadUrl(kept), '/api/fulltext?doi=10.1234%2Fkeep');
-  { const ready = c.pdfDownloadLink(kept); assert(ready.includes('data-ft-download') && ready.includes('data-ft-dl-form') && ready.includes('下载 PDF'), 'ready cards carry the download link plus its hidden in-place passphrase form'); }
+  { const ready = c.pdfDownloadLink(kept); assert(ready.includes('data-ft-download') && !ready.includes('data-ft-dl-form') && ready.includes('内部下载'), 'maintainer ready cards carry direct internal download link without passphrase form'); }
+  delete c.MAINTAINER;
   c.mergeSupplementalPaper(apiPaper('10.1234/hold', 'Correct official title'));
   assert.equal(c.pdfDownloadUrl(held), '', 'A new PDF cannot bind to the wrong static title');
   assert.equal(c.pdfDownloadLink(held), '', 'Ordinary readers never see the bibliography-conflict wording');
@@ -70,7 +78,7 @@ async function helpers() {
   assert.equal(c.LIBRARY.papers.filter(p => p.doi === '10.1234/new').length, 1, 'Aliases and repeated pages deduplicate');
   const pending = c.LIBRARY.papers.find(p => p.doi === '10.1234/new');
   const none = c.pdfDownloadLink(pending);
-  assert(!none.includes('未申请') && !none.includes('ft-badge-none')); assert(none.includes('data-ft-action="open-form"') && none.includes('>获取全文<')); assert(none.includes('data-mode="submit"') && none.includes('type="password"'));
+  assert(!none.includes('未申请') && !none.includes('ft-badge-none')); assert(none.includes('data-ft-action="open-form"') && none.includes('>获取全文<')); assert(none.includes('data-mode="submit"') && !none.includes('type="password"'));
   assert(!none.includes('/api/acquire?doi='), 'the request is made in place; the card no longer links to another page'); assert.equal(c.pdfDownloadUrl(pending), '');
   c.mergeSupplementalPaper(apiPaper('10.1234/manual', 'Manual clinical title', 'manual_needed'));
   const manual = c.LIBRARY.papers.find(p => p.doi === '10.1234/manual');
@@ -93,12 +101,17 @@ async function helpers() {
   c.mergeSupplementalPaper({ ...apiPaper('10.1234/odd', 'Odd clinical title', 'available'), fulltextVerification: 'anything_else' });
   const releasedPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/released'), verifiedPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/verified');
   const forgedPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/forged'), oddPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/odd');
+  c.MAINTAINER = true;
   for (const html of [c.pdfDownloadLink(releasedPaper), c.fulltextStatusHtml(releasedPaper, true), c.fulltextStatusHtml(releasedPaper, true, true)])
-    assert(html.includes('人工放行') && html.includes('ft-badge-ready'), 'released paper is labelled and still downloadable');
-  assert(c.pdfDownloadLink(releasedPaper).includes('data-ft-download'), 'the download button is kept');
+    assert(html.includes('人工放行') && html.includes('ft-badge-ready'), 'released paper is labelled and still downloadable in maintainer mode');
+  assert(c.pdfDownloadLink(releasedPaper).includes('data-ft-download') && c.pdfDownloadLink(releasedPaper).includes('内部下载'), 'the internal download button is kept in maintainer mode');
   assert.equal(c.fulltextFilterBucket(releasedPaper), 'ready');
   for (const other of [verifiedPaper, forgedPaper, oddPaper]) assert(!c.pdfDownloadLink(other).includes('人工放行') && !c.fulltextStatusHtml(other, true).includes('人工放行'), other.doi + ' is not labelled');
-  assert(c.pdfDownloadLink(verifiedPaper).includes('可下载') && c.fulltextStatusHtml(verifiedPaper, true).includes('全文已核验，可以下载'));
+  assert(c.pdfDownloadLink(verifiedPaper).includes('内部可下载') && c.fulltextStatusHtml(verifiedPaper, true).includes('全文已核验，可内部下载'));
+  delete c.MAINTAINER;
+  assert.equal(c.fulltextFilterBucket(releasedPaper), 'ready');
+  assert.equal(c.fulltextFilterBucket(verifiedPaper), 'ready');
+  assert(!c.pdfDownloadLink(verifiedPaper).includes('data-ft-download') && !c.pdfDownloadLink(verifiedPaper).includes('ft-badge-ready'));
   assert.equal(forgedPaper.fulltextVerification, ''); assert.equal(oddPaper.fulltextVerification, '');
   c.mergeDoiJob(pending.doi, { ...job, state: 'queued', stage: 'queued' });
   assert.equal(c.fulltextFilterBucket(pending), 'queued');
@@ -118,8 +131,10 @@ async function helpers() {
     assert(html.includes('暂无 PDF：') && html.includes('下一步：'), kind + ' reason and next action');
     assert.equal(primaryCount(html), 1, kind + ' has one primary action');
   }
+  c.MAINTAINER = true;
   assert(c.fulltextStatusHtml(kept, true).includes('ft-badge-ready'));
   assert(!c.fulltextStatusHtml(kept, true, true).includes('data-ft-download'), 'drawer uses its static download link');
+  delete c.MAINTAINER;
   const noDoi = c.fulltextStatusHtml({ title: 'No DOI', url: 'https://example.org/paper' }, true, true);
   assert(noDoi.includes('这篇没有 DOI，无法向站内申请全文') && noDoi.includes('到官网原文查看'));
   assert(noDoi.includes('href="https://example.org/paper"'));
@@ -233,7 +248,7 @@ async function searchFill(page, text) {
   await page.route('**/*', async route => {
     const req = route.request(), u = new URL(req.url()); requests.push({ pathname: u.pathname, method: req.method(), query: u.search });
     if (req.method() === 'POST') {
-      // The only writes the page may make are the two in-place submit routes, and only after the reader typed a passphrase.
+      // The only writes the page may make are the two in-place submit routes, after Access-gated form confirmation.
       assert(['/api/acquire', '/api/muse/retry'].includes(u.pathname) && u.pathname !== '', 'Unexpected POST ' + u.pathname);
       const key = u.searchParams.get('doi'); posts.push({ pathname: u.pathname, doi: key, body: req.postData() });
       const job = { id: '00000000-0000-4000-8000-0000000000aa', doi: key, state: 'queued', stage: 'queued' }; jobs.set(key, job);
@@ -275,7 +290,8 @@ async function searchFill(page, text) {
     await page.locator('#articlesStream [data-action="open-drawer"]').first().click();
     assert.equal(await page.locator('#drawerFulltext #drawerPdfLink').count(), 1);
     assert.equal(await page.locator('#drawerFulltext [data-ft-download]').count(), 1, 'one drawer download link');
-    assert.equal(await page.locator('#drawerFulltext #drawerPdfForm').count(), 1);
+    assert.equal(await page.locator('#drawerFulltext #drawerPdfForm').count(), 0);
+    assert.equal((await page.locator('#drawerFulltext #drawerPdfLink').innerText()).trim(), '内部下载');
     assert.equal(await page.locator('#readerDrawer .drawer-footer .btn-primary').count(), 0);
     assert(await page.locator('#drawerFulltext .ft-badge-ready').isVisible());
     assert.equal(await page.locator('#drawerInstitutionLink').count(), 0);
@@ -293,11 +309,12 @@ async function searchFill(page, text) {
     assert.equal(await page.locator('#articlesStream a[href*="/api/fulltext"]').count(), 0);
     assert.equal(await page.locator('#articlesStream a[href*="/api/acquire"]').count(), 0, 'no link leaves the page to request the full text');
     assert.equal(await page.locator('#articlesStream .ft-actions .btn-primary:visible').count(), 1, 'exactly one primary button');
-    assert.equal(posts.length, 0, 'nothing is sent before the reader submits the passphrase');
+    assert.equal(posts.length, 0, 'nothing is sent before the reader confirms submission');
     await page.getByRole('button', { name: '获取全文', exact: true }).click();
-    await page.locator('#articlesStream .ft-form[data-ft-form] input[type="password"]').fill('test-pass'); await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
+    assert.equal(await page.locator('#articlesStream .ft-form[data-ft-form] input[type="password"]').count(), 0, 'no passphrase input in Policy B form');
+    await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
     await page.locator('#articlesStream .ft-status.ft-queued').waitFor();
-    assert.equal(posts.length, 1); assert.deepEqual(posts[0], { pathname: '/api/acquire', doi: '10.1234/pending', body: 'passphrase=test-pass' });
+    assert.equal(posts.length, 1); assert.equal(posts[0].pathname, '/api/acquire'); assert.equal(posts[0].doi, '10.1234/pending'); assert(!posts[0].body);
     assert.equal(new URL(page.url()).searchParams.get('q'), '10.1234/pending', 'submitting happens in place, with no navigation');
     jobs.delete('10.1234/pending');
     records.set('10.1234/pending', apiPaper('10.1234/pending', 'Pending clinical title'));
@@ -310,9 +327,11 @@ async function searchFill(page, text) {
     jobs.set('10.1234/mfail', { id: '00000000-0000-4000-8000-000000000002', doi: '10.1234/mfail', state: 'failed', stage: 'failed' });
     await searchFill(page, '10.1234/mfail'); await page.locator('.doi-empty .ft-status.ft-failed').waitFor();
     await page.getByRole('button', { name: '重新获取全文', exact: true }).click();
-    await page.locator('#articlesStream .ft-form[data-ft-form] input[type="password"]').fill('test-pass'); await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
+    await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
     await page.locator('#articlesStream .ft-status.ft-queued').waitFor();
-    assert.deepEqual(posts[1], { pathname: '/api/muse/retry', doi: '10.1234/mfail', body: 'passphrase=test-pass' }, 'a Muse-mode retry goes to /api/muse/retry');
+    assert.equal(posts[1].pathname, '/api/muse/retry', 'a Muse-mode retry goes to /api/muse/retry');
+    assert.equal(posts[1].doi, '10.1234/mfail');
+    assert(!posts[1].body);
     jobs.delete('10.1234/mfail');
     await searchFill(page, '10.1234/unknown'); await page.locator('.doi-empty').waitFor();
     await page.locator('.doi-empty .ft-status.ft-none').waitFor(); assert.equal(await page.locator('.doi-empty a[href^="/api/acquire"]').count(), 0); await page.getByRole('button', { name: '获取全文', exact: true }).waitFor();
@@ -362,7 +381,7 @@ async function searchFill(page, text) {
     assert.equal(await page.locator('#drawerFulltext a[href="/api/fulltext?doi=10.1234%2Fjob"]').count(), 1, 'The drawer uses the current paper, not the previous DOI');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= 322), 'Institution and download buttons fit the mobile drawer');
     await page.locator('#drawerCloseBtn').click();
-    assert.equal(requests.filter(request => request.method === 'POST').length, 2, 'Polling never submits again; only the two typed-passphrase submits were sent');
+    assert.equal(requests.filter(request => request.method === 'POST').length, 2, 'Polling never submits again; only the two confirmed submits were sent');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= 322), 'Background status fits mobile screen');
     records.set('10.1001/proto.ready', apiPaper('10.1001/proto.ready', 'Ready filter title', 'available'));
     records.set('10.1001/proto.queued', apiPaper('10.1001/proto.queued', 'Queued filter title', 'pending'));
@@ -423,9 +442,12 @@ async function searchFill(page, text) {
     await page.goto(origin + '/?mode=library&lane=all&q=10.1001%2Fproto.ready');
     await page.locator('[data-ft-doi]').waitFor();
     assert.equal(await page.locator('#quickBar').isVisible(), false, 'the filter row hides during an exact DOI search');
-    unsupported = true; await page.goto(origin + '/?mode=library&lane=all&q=Static%20official');
+    unsupported = true; await page.goto(origin + '/?mode=library&lane=all&maintainer=0&q=Static%20official');
     await page.locator('#articlesStream article[data-paper-id="2222222222222222"]').waitFor();
-    assert.equal(await page.locator('a[href="/api/pdf?id=2222222222222222"]').count(), 1, 'Old API 404 keeps static downloads');
+    assert.equal(await page.locator('a[href="/api/pdf?id=2222222222222222"]').count(), 0, 'Anonymous mode shows no internal download link');
+    await page.goto(origin + '/?mode=library&lane=all&maintainer=1&q=Static%20official');
+    await page.locator('#articlesStream article[data-paper-id="2222222222222222"]').waitFor();
+    assert.equal(await page.locator('a[href="/api/pdf?id=2222222222222222"]').count(), 1, 'Old API 404 keeps static internal download in maintainer mode');
     assert.deepEqual(errors, []);
     assert(requests.every(request => ['GET', 'HEAD'].includes(request.method) || (request.method === 'POST' && ['/api/acquire', '/api/muse/retry'].includes(request.pathname))));
   } finally { await context.close(); await browser.close(); }

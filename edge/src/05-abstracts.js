@@ -249,7 +249,7 @@ async function runtimeStatus(env, request = null) {
     authRequired:true, accessConfigured:caps.accessConfigured, budgetConfigured:caps.budgetConfigured,
     authenticated:caps.authenticated, budgetExhausted:caps.budgetExhausted,
     canGenerate:caps.canGenerate,
-    lastDiagnostic, pdfSignedLink:env.PDF_SIGNED_LINK === 'true', note:'Configuration presence and the last provider attempt do not prove a valid generated answer.' };
+    lastDiagnostic, note:'Configuration presence and the last provider attempt do not prove a valid generated answer.' };
 }
 async function reserveModelAttempt(env) {
   // KV is eventually consistent: this is a soft daily attempt limit, not an atomic billing cap.

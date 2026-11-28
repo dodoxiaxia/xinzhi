@@ -243,12 +243,8 @@
         ${quantBox ? `<details class="metric-details"><summary>摘要自动提取的数字</summary>${quantBox}</details>` : ''}
         ${authorBox}
       `;
-      // 口令框正在输入时整块重画：搬动 DOM 会让输入框失焦，重画后原样还给它（光标位置也保留）。
-      var typingEl = document.activeElement && document.activeElement.matches && document.activeElement.matches('#drawerFulltext input[name="passphrase"]') ? document.activeElement : null;
-      var typingSel = typingEl ? [typingEl.selectionStart, typingEl.selectionEnd] : null;
       const ftSection = $('#drawerFulltext');
       const pdfLinkEl = $('#drawerPdfLink');
-      const pdfFormEl = $('#drawerPdfForm');
       const ftRegion = bodyEl.querySelector('[data-drawer-region="fulltext"]');
       const keepFtMounted = !changedPaper && bodyEl.dataset.paperId === String(paper.id) && !!(ftRegion && ftSection && ftSection.parentElement === ftRegion);
       if (!keepFtMounted) ftSection.remove();
@@ -269,13 +265,12 @@
       if (ftStatus && ftStatus.dataset.ftHtml !== ftHtml) {
         // 先把挂载在状态块里的持久节点挪回 #drawerFulltext，避免被 innerHTML 覆盖销毁。
         if (pdfLinkEl && pdfLinkEl.parentElement !== ftSection) ftSection.appendChild(pdfLinkEl);
-        if (pdfFormEl && pdfFormEl.parentElement !== ftSection) ftSection.appendChild(pdfFormEl);
         ftStatus.innerHTML = ftHtml;
         ftStatus.dataset.ftHtml = ftHtml;
       }
     }
 
-    // Footer buttons: ☆, 官网, 微信群文案。下载 PDF 留在 #drawerFulltext 固定下载区。
+    // Footer buttons: ☆, 官网, 微信群文案。内部下载留在 #drawerFulltext 固定下载区。
     const huddleBtn = $('#drawerHuddleToggleBtn');
     if (huddleBtn) {
       huddleBtn.innerHTML = huddleStarSvg(isHuddled);
@@ -288,30 +283,27 @@
     const shareBtn = $('#drawerCopyShareBtn');
     if (shareBtn) shareBtn.hidden = !paper.hasDraft;
     const extLink = $('#drawerExternalLink');
+    const isMaintainer = typeof ftMaintainerMode === 'function' && ftMaintainerMode();
     if (extLink) {
       extLink.href = doiUrl; extLink.hidden=doiUrl==='#';
+      if (extLink.classList) {
+        if (extLink.classList.toggle) extLink.classList.toggle('is-prominent', !isMaintainer && doiUrl !== '#');
+        else if (!isMaintainer && doiUrl !== '#') extLink.classList.add?.('is-prominent');
+        else extLink.classList.remove?.('is-prominent');
+      }
     }
     const ftSectionNow = $('#drawerFulltext');
     const pdfLink = $('#drawerPdfLink');
-    const pdfForm = $('#drawerPdfForm');
     if (pdfLink) {
       const pdfUrl = pdfDownloadUrl(paper);
       pdfLink.href = pdfUrl || '#'; pdfLink.hidden = !pdfUrl;
-      // 口令框跟着下载链接走：换了一篇，或同篇确已无可用下载链接且口令框正展开时才收起并清空口令。
-      if (changedPaper || (!pdfUrl && pdfForm && !pdfForm.hidden && partsReady('library'))) resetDlForm(pdfForm);
       if (ftSectionNow) {
         const primarySlot = pdfUrl ? ftSectionNow.querySelector('[data-drawer-ft-primary]') : null;
-        const formSlot = pdfUrl ? ftSectionNow.querySelector('[data-drawer-ft-form-slot]') : null;
         const linkTarget = primarySlot || ftSectionNow;
-        const formTarget = formSlot || ftSectionNow;
         if (pdfLink.parentElement !== linkTarget) linkTarget.appendChild(pdfLink);
-        if (pdfForm && pdfForm.parentElement !== formTarget) formTarget.appendChild(pdfForm);
       }
     }
 
-    if (typeof typingEl !== 'undefined' && typingEl && typingEl.isConnected && !typingEl.disabled && !typingEl.closest('[hidden]')) {
-      try { typingEl.focus({ preventScroll: true }); if (typingSel && typingSel[0] !== null) typingEl.setSelectionRange(typingSel[0], typingSel[1]); } catch (e) { /* ignore */ }
-    }
     if (!drawer.classList.contains('open')) {
       lastFocus = opener;
       if (push) pushOverlay('drawer');

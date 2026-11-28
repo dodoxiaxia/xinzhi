@@ -31,7 +31,8 @@
 | [雷达365天存档说明.md](雷达365天存档说明.md) | 文献雷达 30/90/365 天存档 |
 | [NEJM-AI-in-Medicine标注.md](NEJM-AI-in-Medicine标注.md) | NEJM「AI in Medicine」专栏人工登记与临床分层标注 |
 | [首屏性能拆分说明.md](首屏性能拆分说明.md) | 首屏小包与延后加载的数据分片、体积预算 |
-| [PDF下载接入.md](PDF下载接入.md) | 文献库 PDF 下载（口令只在 Cloudflare Secret） |
+| [PDF下载接入.md](PDF下载接入.md) | 文献库 PDF 下载（政策 B：Access 实名鉴权与 D1 审计；签名短链已下线） |
+| [上线清单-全文PDF政策B.md](上线清单-全文PDF政策B.md) | 政策 B：Cloudflare Access 实名下载、D1 `PDF_AUDIT_DB` 按人审计、下线短链/口令的上线与回滚清单 |
 | [DOI按需全文与补录.md](DOI按需全文与补录.md) | 按 DOI 获取全文与补录题录 |
 | [GitHub文献库接入.md](GitHub文献库接入.md) | 私有 GitHub 文献库作为后台来源 |
 | [汉堡与Grok全文接入.md](汉堡与Grok全文接入.md) | 维护者模式汉堡入口与 Grok 全文回传 |

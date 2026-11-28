@@ -168,9 +168,9 @@ const scenarios = {
   acquire: {
     opts: {muse: false},
     async run(h) {
-      const res = await send(h, 'POST', '/api/acquire?doi=' + encodeURIComponent(libDoi), {
+      const res = await send(h, 'POST', '/api/acquire?doi=' + encodeURIComponent(libDoi), h.accessHeaders({
         'content-type': 'application/x-www-form-urlencoded'
-      }, new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString());
+      }), '');
       assert.equal(res.status, 200);
       return {paperKey: 'library:paper:' + libDoi, pdfKey: 'library:pdf:' + hash(libPdf), drivePendingKey: 'library:drive-pending:' + hash(libPdf)};
     }
@@ -203,9 +203,9 @@ const scenarios = {
   museRequest: {
     opts: {muse: true, setup: {rows: [], oa: false}},
     async run(h) {
-      const res = await send(h, 'POST', '/api/acquire?doi=' + encodeURIComponent(libDoi), {
+      const res = await send(h, 'POST', '/api/acquire?doi=' + encodeURIComponent(libDoi), h.accessHeaders({
         'content-type': 'application/x-www-form-urlencoded'
-      }, new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString());
+      }), '');
       assert.equal(res.status, 202);
       const jobKey = 'library:muse-job:' + libDoi;
       const job = JSON.parse(h.values.get(jobKey));
@@ -219,9 +219,9 @@ const scenarios = {
       setup: {rows: [], unpaywallResponse: () => new Response('temporary', {status: 503, headers: {'retry-after': '120'}})}
     },
     async run(h) {
-      const res = await send(h, 'POST', '/api/acquire?doi=' + encodeURIComponent(libDoi), {
+      const res = await send(h, 'POST', '/api/acquire?doi=' + encodeURIComponent(libDoi), h.accessHeaders({
         'content-type': 'application/x-www-form-urlencoded'
-      }, new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString());
+      }), '');
       assert.equal(res.status, 502);
       return {attemptKey: 'library:attempt:' + libDoi};
     }
@@ -452,8 +452,8 @@ function assertD1MatchesKv(h, key, expectedEntity) {
     const originalFetch = h.context.worker.fetch;
     const noCtxRes = await originalFetch(new Request('https://site.test/api/acquire?doi=' + encodeURIComponent(libDoi), {
       method: 'POST',
-      headers: {'content-type': 'application/x-www-form-urlencoded'},
-      body: new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()
+      headers: h.accessHeaders({'content-type': 'application/x-www-form-urlencoded'}),
+      body: ''
     }), h.env, undefined);
     assert.equal(noCtxRes.status, 200);
     assert.equal(await noCtxRes.text(), reference.acquire.trace[0].body);
@@ -463,8 +463,8 @@ function assertD1MatchesKv(h, key, expectedEntity) {
     const originalFetch = h.context.worker.fetch;
     const throwingCtxRes = await originalFetch(new Request('https://site.test/api/acquire?doi=' + encodeURIComponent(libDoi), {
       method: 'POST',
-      headers: {'content-type': 'application/x-www-form-urlencoded'},
-      body: new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()
+      headers: h.accessHeaders({'content-type': 'application/x-www-form-urlencoded'}),
+      body: ''
     }), h.env, {waitUntil() { throw new Error('synthetic waitUntil failure'); }});
     assert.equal(throwingCtxRes.status, 200);
     assert.equal(await throwingCtxRes.text(), reference.acquire.trace[0].body);

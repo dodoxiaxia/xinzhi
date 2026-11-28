@@ -217,6 +217,6 @@ async function verifyAccessIdentity(request, env) {
   if (!verified) return { ok: false, status: 403, error: 'login_required' };
 
   const email = claims.email.trim().toLowerCase();
-  if (!cfg.allowedEmails.has(email)) return { ok: false, status: 403, error: 'access_denied' };
+  if (!cfg.allowedEmails.has(email)) return { ok: false, status: 403, error: 'access_denied', email };
   return { ok: true, email };
 }

@@ -41,7 +41,7 @@ async function service(h,body = input,opts = {}) {
   assert(!h.calls.some(x => /\/commits\/|按需|unpaywall|openalex|plos|emedien|sciencedirect|muse\.ai/.test(x.url)));
   const pdfWrites = h.writes.filter(x => /^library:(pdf|paper):/.test(x.key)).length;
   assert.equal((await service(h)).status,200); assert.equal(h.writes.filter(x => /^library:(pdf|paper):/.test(x.key)).length,pdfWrites,'repeat import does not rewrite original cache');
-  assert.equal((await h.request('/api/fulltext',{passphrase:'wrong'})).status,403);
+  assert.equal((await h.request('/api/fulltext',{accessJwt:null})).status,403);
   const download = await h.request('/api/fulltext'); assert.equal(download.status,200); assert.deepEqual(Buffer.from(await download.arrayBuffer()),pdf);
   h = await setup(); await error(await service(h,{...input,sha256:'b'.repeat(64)}),409,'library_identity'); assert(!h.writes.some(x => x.key.startsWith('library:pdf:')));
   h = await setup({rows:[]}); await error(await service(h),409,'library_identity'); assert.equal(h.writes.length,0);

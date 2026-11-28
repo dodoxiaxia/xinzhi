@@ -35,20 +35,69 @@ assert.strictEqual(errors.aiErrorMessage({error:'budget_settlement_unknown'},'st
 assert.strictEqual(errors.aiErrorMessage({error:'model_failed',detail:'budget_settlement_unknown'},'brief'),'预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。');
 console.log('12 API error message regression assertions passed');
 
-const downloads=vm.createContext({PDF_LIBRARY_IDS:new Set(['known-id']),encodeURIComponent});
+const downloads=vm.createContext({PDF_LIBRARY_IDS:new Set(['known-id']),LIBRARY:{papers:[]},ftMaintainerMode:()=>false,encodeURIComponent});
 vm.runInContext(fn('pdfDownloadUrl'),downloads);
+assert.equal(downloads.pdfDownloadUrl({id:'known-id',doi:'10.1234/known'}),'');
+downloads.ftMaintainerMode=()=>true;
 assert.equal(downloads.pdfDownloadUrl({id:'known-id',doi:'10.1234/known'}),'/api/pdf?id=known-id');
 assert.equal(downloads.pdfDownloadUrl({id:'radar-id',doi:'10.1234/known'}),'');
 assert.equal(downloads.pdfDownloadUrl({id:'known-id',doi:'',title:'Exact title'}),'/api/pdf?id=known-id');
 assert.equal(downloads.pdfDownloadUrl(null),'');
+const emptyListDownloads=vm.createContext({PDF_LIBRARY_IDS:new Set(),LIBRARY:{papers:[{id:'known-id',doi:'10.1234/known'}]},ftMaintainerMode:()=>true,encodeURIComponent});
+vm.runInContext(fn('pdfDownloadUrl'),emptyListDownloads);
+assert.equal(emptyListDownloads.pdfDownloadUrl(emptyListDownloads.LIBRARY.papers[0]),'');
+assert.equal(emptyListDownloads.pdfDownloadUrl({id:'radar-id',doi:'10.1234/known'}),'');
 const idsLine=fs.readFileSync(require('path').join(__dirname,'../src/app/00-core-data.js'),'utf8').split('\n').filter((line,i,all)=>line.includes('const PDF_LIBRARY_IDS = ')).join('\n');
 assert(idsLine.startsWith('  const PDF_LIBRARY_IDS = new Set('));
 const idsFor=LIBRARY=>{const context=vm.createContext({LIBRARY});vm.runInContext(idsLine.replace('const PDF_LIBRARY_IDS','var PDF_LIBRARY_IDS'),context);return [...context.PDF_LIBRARY_IDS].sort();};
 const libraryPapers=[{id:'a',doi:'10.1/a'},{id:'b',title:'Only title'},{id:'c'}];
 assert.deepEqual(idsFor({papers:libraryPapers,pdfIds:['a']}),['a'],'the build list decides which papers get a download button');
 assert.deepEqual(idsFor({papers:libraryPapers,pdfIds:[]}),[],'an empty build list means no buttons');
-assert.deepEqual(idsFor({papers:libraryPapers}),['a','b'],'local preview data without the list keeps the old rule');
-console.log('3 build-listed PDF button assertions passed');
+assert.deepEqual(idsFor({papers:libraryPapers}),[],'missing pdfIds uses the same empty/to-be-checked semantics as []');
+assert.deepEqual(idsFor({papers:libraryPapers,pdfIds:null}),[],'non-array pdfIds uses the same empty/to-be-checked semantics as []');
+
+const mergeSrc=fs.readFileSync(require('path').join(__dirname,'../src/app/00z-deferred-parts.js'),'utf8');
+const mergeMatch=mergeSrc.match(/  function mergeLibraryPart\([^]*?\n  \}/);
+assert(mergeMatch,'mergeLibraryPart helper found');
+const runMerge=(initialPdfIds,payload)=>{
+  const context=vm.createContext({
+    LIBRARY:{papers:[],pdfIds:initialPdfIds,deferred:true},
+    PDF_LIBRARY_IDS:new Set((initialPdfIds||[]).map(String)),
+    STATIC_DOI_PAPERS:[],
+    allPapersMap:new Map(),
+    DOI_FULLTEXT:new Map(),
+    normalizePaper:()=>{},
+    exactDoi:d=>String(d||'').trim().toLowerCase(),
+    sameDoiTitle:(a,b)=>String(a||'').trim()===String(b||'')
+  });
+  vm.runInContext(mergeMatch[0],context);
+  context.mergeLibraryPart(payload);
+  return {pdfIds:[...context.PDF_LIBRARY_IDS].sort(),libraryPdfIds:context.LIBRARY.pdfIds,deferred:context.LIBRARY.deferred};
+};
+assert.deepEqual(runMerge(['stale'],{papers:libraryPapers}),{pdfIds:[],libraryPdfIds:[],deferred:undefined},'missing pdfIds in deferred library part clears PDF_LIBRARY_IDS to []');
+assert.deepEqual(runMerge(['stale'],{papers:libraryPapers,pdfIds:[]}),{pdfIds:[],libraryPdfIds:[],deferred:undefined},'empty pdfIds in deferred library part clears PDF_LIBRARY_IDS to []');
+assert.deepEqual(runMerge([],{papers:libraryPapers,pdfIds:['a']}),{pdfIds:['a'],libraryPdfIds:['a'],deferred:undefined},'non-empty pdfIds in deferred library part populates PDF_LIBRARY_IDS');
+
+const filtersCtx=vm.createContext({
+  URL,encodeURIComponent,
+  LIBRARY:{papers:[{id:'a',doi:'10.1234/a',title:'Paper A'},{id:'b',doi:'10.1234/b',title:'Paper B'}]},
+  PDF_LIBRARY_IDS:new Set(),
+  DOI_FULLTEXT:new Map([['10.1234/b',{title:'Paper B',fulltextStatus:'available'}]]),
+  DOI_JOBS:new Map(),
+  doiJobActive:()=>false,
+  ftMaintainerMode:()=>true,
+  requestLibraryPapers:null
+});
+vm.runInContext(['exactDoi','doiTitleKey','sameDoiTitle','isStaticLibraryPaper','pdfDownloadUrl','fulltextState'].map(fn).join('\n'),filtersCtx);
+assert.equal(filtersCtx.pdfDownloadUrl(filtersCtx.LIBRARY.papers[0]),'');
+assert.equal(filtersCtx.fulltextState(filtersCtx.LIBRARY.papers[0]).action,'check');
+assert.equal(filtersCtx.fulltextState(filtersCtx.LIBRARY.papers[0]).short,'待查内部全文');
+assert.equal(filtersCtx.pdfDownloadUrl(filtersCtx.LIBRARY.papers[1]),'/api/fulltext?doi=10.1234%2Fb');
+assert.equal(filtersCtx.fulltextState(filtersCtx.LIBRARY.papers[1]).action,'download');
+filtersCtx.PDF_LIBRARY_IDS.add('a');
+assert.equal(filtersCtx.pdfDownloadUrl(filtersCtx.LIBRARY.papers[0]),'/api/pdf?id=a');
+assert.equal(filtersCtx.fulltextState(filtersCtx.LIBRARY.papers[0]).action,'download');
+console.log('11 build-listed / missing-pdfIds PDF semantics assertions passed');
 console.log('4 private PDF link scope assertions passed');
 
 // 「摘要可能不完整」判定：保守，只在只有结论段时成立。

@@ -39,12 +39,29 @@
     if (doi) return 'https://doi.org/' + encodeURIComponent(doi).replace(/%2F/gi, '/');
     return p && p.url ? safeSourceUrl({ url: p.url }) : '';
   }
+  function isStaticLibraryPaper(p) {
+    if (!p) return false;
+    if (typeof requestLibraryPapers === 'function') {
+      const library = requestLibraryPapers();
+      if (library.has(p)) return true;
+      for (const item of library) {
+        if (item && String(item.id) === String(p.id)) return true;
+      }
+      return false;
+    }
+    return typeof LIBRARY !== 'undefined' && Array.isArray(LIBRARY.papers)
+      && LIBRARY.papers.some(item => item === p || (item && String(item.id) === String(p.id)));
+  }
   function pdfDownloadUrl(p) {
-    if (p && typeof DOI_FULLTEXT !== 'undefined') {
+    if (!p || !ftMaintainerMode()) return '';
+    if (typeof DOI_FULLTEXT !== 'undefined') {
       const doi = exactDoi(p.doi), record = DOI_FULLTEXT.get(doi);
       if (record) return sameDoiTitle(p.title, record.title) && record.fulltextStatus === 'available' ? '/api/fulltext?doi=' + encodeURIComponent(doi) : '';
     }
-    return p && PDF_LIBRARY_IDS.has(String(p.id)) ? '/api/pdf?id=' + encodeURIComponent(p.id) : '';
+    if (PDF_LIBRARY_IDS.size > 0) {
+      return PDF_LIBRARY_IDS.has(String(p.id)) ? '/api/pdf?id=' + encodeURIComponent(p.id) : '';
+    }
+    return '';
   }
   // One status description per paper for the whole page. The card, the DOI search view and the empty state all
   // render it, so the same task never shows different words in two places (see docs/使用说明.md "全文状态").
@@ -62,12 +79,15 @@
       // A paper released by a maintainer after hand review: say so, so it is not mistaken for a fully machine-verified one.
       const manual = !!(doi && DOI_FULLTEXT.get(doi) && DOI_FULLTEXT.get(doi).fulltextVerification === 'manual_release');
       return manual
-        ? { kind: 'ready', step: 2, manual: true, headline: '全文经人工放行，可以下载', short: '人工放行', eta: '首页题名与文件校验已通过；全文里没有 DOI，由维护者人工放行。点「下载 PDF」获取', action: 'download', url }
-        : { kind: 'ready', step: 2, headline: '全文已核验，可以下载', short: '可下载', eta: '点「下载 PDF」获取已核验的全文', action: 'download', url };
+        ? { kind: 'ready', step: 2, manual: true, headline: '全文经人工放行，可内部下载', short: '人工放行', eta: '首页题名与文件校验已通过；全文里没有 DOI，由维护者人工放行。需实名登录后点「内部下载」获取', action: 'download', url }
+        : { kind: 'ready', step: 2, headline: '全文已核验，可内部下载', short: '内部可下载', eta: '需实名登录后下载；仅内部成员可用', action: 'download', url };
     }
-    if (!doi) return { kind: 'none', step: -1, short: '未申请', headline: '这篇没有 DOI，无法向站内申请全文', eta: '到官网原文查看', action: 'official' };
-    const record = DOI_FULLTEXT.get(doi), received = job && job.sourceKind === 'reader_upload' ? '已收到你上传的 PDF' : job && job.sourceKind === 'open_access' ? '已取得开放获取的 PDF' : '已收到 PDF';
-    if (job && doiJobActive(job)) {
+    const record = doi ? DOI_FULLTEXT.get(doi) : null;
+    const received = job && job.sourceKind === 'reader_upload' ? '已收到你上传的 PDF' : job && job.sourceKind === 'open_access' ? '已取得开放获取的 PDF' : '已收到 PDF';
+    if (doi && !ftMaintainerMode() && record && sameDoiTitle(p.title, record.title) && record.fulltextStatus === 'available') {
+      return { kind: 'ready', step: 2, headline: '公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。', short: '需实名登录', eta: '可前往期刊官网查看原文', action: 'official' };
+    }
+    if (doi && job && doiJobActive(job)) {
       if (job.stage === 'verifying') {
         const fast = job.verificationMode === 'immediate';
         return { kind: 'verifying', step: 1, headline: received + '，正在核验', short: '核验中', action: 'refresh',
@@ -76,43 +96,21 @@
       if (job.stage === 'queued' || job.state === 'queued') return { kind: 'queued', step: 0, headline: '已排入下载队列，等待下载端领取', short: '排队下载', eta: '预计数小时内，不保证即时', action: 'refresh', upload: true };
       return { kind: 'running', step: 0, headline: '下载端正在获取全文', short: '排队下载', eta: '通常几十分钟内；取得后自动进入核验', action: 'refresh', upload: true };
     }
-    if ((job && job.state === 'review') || (!job && record && record.fulltextStatus === 'review'))
+    if (doi && ((job && job.state === 'review') || (!job && record && record.fulltextStatus === 'review')))
       return job ? { kind: 'review', step: 1, stopped: true, stopLabel: '未取得', short: '未取得 · 核验未通过', headline: '已收到 PDF，但核验没有通过，不能确认它是这篇文献的原文', eta: '可以直接上传正确的 PDF，核验通常几分钟内完成', action: 'upload' }
         : { kind: 'review', step: 1, stopped: true, stopLabel: '未取得', short: '未取得 · 来源核对中', headline: '这篇文献的全文来源还在核对中', eta: '暂时没有可下载的 PDF，可以先看官网原文', action: 'official' };
-    if ((job && ['failed', 'manual_needed'].includes(job.state)) || (record && record.fulltextStatus === 'manual_needed'))
+    if (doi && ((job && ['failed', 'manual_needed'].includes(job.state)) || (record && record.fulltextStatus === 'manual_needed')))
       return { kind: 'failed', step: 0, stopped: true, stopLabel: '未取得', short: '未取得', headline: '这次没能取得全文', eta: '可以重新提交；已有 PDF 也可以直接上传', action: 'retry', upload: true };
+    if (ftMaintainerMode() && PDF_LIBRARY_IDS.size === 0 && isStaticLibraryPaper(p) && (p.doi || p.title)) {
+      return {
+        kind: 'none', step: -1, short: '待查内部全文',
+        headline: '静态题录已收录，需查询确认站内是否有可下载 PDF',
+        eta: doi ? '点「查询内部全文」核对静态库，或点「获取全文」提交申请' : '点「查询内部全文」核对静态库，或到官网原文查看',
+        action: 'check', checkUrl: '/api/pdf?id=' + encodeURIComponent(p.id), canRequest: !!doi, upload: !!doi
+      };
+    }
+    if (!doi) return { kind: 'none', step: -1, short: '未申请', headline: '这篇没有 DOI，无法向站内申请全文', eta: '到官网原文查看', action: 'official' };
     return { kind: 'none', step: -1, short: '未申请', headline: '站内还没有这篇的全文', eta: '点「获取全文」提交，通常数小时内；也可以直接上传已有 PDF', action: job ? 'retry' : 'submit', upload: true };
-  }
-  // 卡片内口令下载：表单标记写在 fulltextStatusHtml 里（卡片、DOI 搜索视图共用）；阅读台在 index.html 里有同样结构的 #drawerPdfForm。
-  const DL_BTN_LABEL = '下载';
-  // 下载链接 ↔ 口令表单：卡片里表单紧跟在链接后面；全文状态块里在同一个 .ft-status 内；阅读台用固定 id。
-  function dlFormFor(link) {
-    if (!link) return null;
-    if (link.id === 'drawerPdfLink') return document.getElementById('drawerPdfForm');
-    const next = link.nextElementSibling;
-    if (next && next.matches('form[data-ft-dl-form]')) return next;
-    const box = link.closest('.ft-status');
-    return box ? box.querySelector('form[data-ft-dl-form]') : null;
-  }
-  function dlLinkFor(form) {
-    if (!form) return null;
-    if (form.id === 'drawerPdfForm') return document.getElementById('drawerPdfLink');
-    const prev = form.previousElementSibling;
-    if (prev && prev.matches('a[data-ft-download]')) return prev;
-    const box = form.closest('.ft-status');
-    return box ? box.querySelector('a[data-ft-download]') : null;
-  }
-  // 收起并清空：口令不留在页面上。
-  function resetDlForm(form) {
-    if (!form) return;
-    const input = form.querySelector('input[name="passphrase"]'), btn = form.querySelector('button[type="submit"]'), err = form.querySelector('.ft-error');
-    if (input) { input.value = ''; input.disabled = false; }
-    if (btn) { btn.disabled = false; btn.textContent = DL_BTN_LABEL; }
-    if (err) err.textContent = '';
-    form.classList.remove('is-busy');
-    form.removeAttribute('aria-busy');
-    delete form.dataset.busy;
-    form.hidden = true;
   }
   function fulltextStatusHtml(p, full, drawer = false) {
     const conflict = fulltextConflict(p);
@@ -129,45 +127,53 @@
     const job = doi && DOI_JOBS.get(doi), safeDoi = esc(doi || '');
     const upload = doi && view.upload ? '<a class="ft-link" href="/api/muse/reader-upload?doi=' + encodeURIComponent(doi) + '" target="_blank" rel="noopener">已有 PDF？直接上传</a>' : '';
     const officialUrl = officialArticleUrl(p);
-    const official = officialUrl ? '<a class="ft-link" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '';
+    const officialClass = drawer && !ftMaintainerMode() ? 'btn-sm ft-official-btn' : 'ft-link';
+    const official = officialUrl ? '<a class="' + officialClass + '" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '';
     const mode = job && job.stage ? 'muse' : 'legacy';
-    const primary = view.action === 'download' ? '<a href="' + esc(view.url) + '" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download title="输入全文口令即可下载">下载 PDF</a>'
+    const primary = view.action === 'download' ? '<a href="' + esc(view.url) + '" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-download title="需实名登录后下载；仅内部成员可用">内部下载</a>'
+      : view.action === 'check' ? '<a href="' + esc(view.checkUrl) + '" target="_blank" rel="noopener" class="btn-sm btn-primary" data-ft-check title="查询站内静态 PDF 索引（需实名登录）">查询内部全文</a>'
       : view.action === 'refresh' ? (full ? '<button type="button" class="btn-sm btn-primary" data-ft-action="refresh" data-doi="' + safeDoi + '">查看进度</button>' : '<button type="button" class="btn-sm btn-primary" data-action="open-drawer" data-paper-id="' + esc(p.id) + '">查看进度</button>')
       : view.action === 'upload' ? '<a class="btn-sm btn-primary" href="/api/muse/reader-upload?doi=' + encodeURIComponent(doi) + '" target="_blank" rel="noopener">直接上传 PDF</a>'
       : view.action === 'official' ? (officialUrl ? '<a class="btn-sm btn-primary" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '')
       : '<button type="button" class="btn-sm btn-primary" data-ft-action="open-form" data-doi="' + safeDoi + '">' + (view.action === 'retry' ? '重新获取全文' : '获取全文') + '</button>';
-    // 已可下载：口令框默认隐藏；仅当服务端开关 pdfSignedLink 打开时，点「下载 PDF」才会原位展开（见 10-browse-events.js）。
-    const form = view.action === 'download' ? '<form class="ft-form ft-dl-form" data-ft-dl-form hidden><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="btn-sm btn-primary">下载</button><span class="ft-error" role="alert"></span></form>' : view.action === 'submit' || view.action === 'retry'
-      ? '<form class="ft-form" data-ft-form data-doi="' + safeDoi + '" data-mode="' + (view.action === 'retry' ? mode + '-retry' : 'submit') + '" hidden><label>全文口令 <input name="passphrase" type="password" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="btn-sm btn-primary">提交</button><span class="ft-error" role="alert"></span></form>' : '';
+    const requestBtn = view.action === 'check' && view.canRequest
+      ? '<button type="button" class="btn-sm" data-ft-action="open-form" data-doi="' + safeDoi + '">获取全文</button>' : '';
+    const canSubmitForm = view.action === 'submit' || view.action === 'retry' || !!view.canRequest;
+    const form = canSubmitForm
+      ? '<form class="ft-form" data-ft-form data-doi="' + safeDoi + '" data-mode="' + (view.action === 'retry' ? mode + '-retry' : 'submit') + '" hidden><span class="ft-form-hint">需实名登录后提交请求；确认后排队获取全文。</span><button type="submit" class="btn-sm btn-primary">确认提交</button><span class="ft-error" role="alert"></span></form>' : '';
     const maint = ftMaintainerMode() && job ? '<small class="ft-maint">维护者：任务状态 ' + esc(job.state) + (job.stage ? ' / ' + esc(job.stage) : '') + (job.reason ? ' / ' + esc(job.reason) : '') + '</small>' : '';
+    const badgeClass = view.kind === 'ready' && view.action !== 'download' ? 'ft-badge-restricted' : 'ft-badge-' + view.kind;
     if (!full) {
       const badgeTitle = view.headline + (view.eta ? '。' + view.eta : '');
       const badgeAria = view.short + '：' + badgeTitle;
-      if (view.action === 'download') return '<span class="ft-badge ft-badge-ready" role="status" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>' + primary + form;
-      const compactBadge = view.kind === 'none' ? '' : '<span class="ft-badge ft-badge-' + view.kind + '" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>';
+      if (view.action === 'download') return '<span class="ft-badge ft-badge-ready" role="status" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>' + primary;
+      const compactBadge = view.kind === 'none' ? '' : '<span class="ft-badge ' + badgeClass + '" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>';
       const compactPrimary = view.kind === 'none' ? primary.replace(/^(<(?:button|a)\b)/, '$1 title="' + esc(badgeTitle) + '"') : primary;
-      return '<span class="ft-status ft-compact ft-' + view.kind + '" role="status" data-ft-doi="' + safeDoi + '">' + compactBadge + '<span class="ft-summary">' + esc(badgeTitle) + '</span>' + compactPrimary + '</span>' + form;
+      return '<span class="ft-status ft-compact ft-' + view.kind + '" role="status" data-ft-doi="' + safeDoi + '">' + compactBadge + '<span class="ft-summary">' + esc(badgeTitle) + '</span>' + compactPrimary + requestBtn + '</span>' + form;
     }
     const steps = FT_STEPS.map((label, i) => {
       const stop = view.stopped && i === view.step, done = !stop && (i < view.step || (i === view.step && view.kind === 'ready'));
       return '<li class="' + (stop ? 'stop' : done ? 'done' : i === view.step ? 'current' : '') + '"' + (i === view.step ? ' aria-current="step"' : '') + '>' + esc(stop ? view.stopLabel : label) + '</li>';
     }).join('');
-    const fullBadge = view.kind === 'none' ? '' : '<span class="ft-badge ft-badge-' + view.kind + '">' + esc(view.short) + '</span>';
+    const fullBadge = view.kind === 'none' ? '' : '<span class="ft-badge ' + badgeClass + '">' + esc(view.short) + '</span>';
     if (drawer) {
+      const publicNote = !ftMaintainerMode() && view.action !== 'official'
+        ? '<p class="ft-public-note">公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。</p>' : '';
       const secondary = (view.eta ? '<span class="ft-eta">' + esc(view.eta) + '</span>' : '')
-        + ((view.action !== 'official' && official) || upload ? '<span class="ft-actions">' + (view.action === 'official' ? '' : official) + upload + '</span>' : '');
+        + (requestBtn || (view.action !== 'official' && official) || upload ? '<span class="ft-actions">' + requestBtn + (view.action === 'official' ? '' : official) + upload + '</span>' : '');
       return '<div class="ft-status ft-full ft-' + view.kind + '" data-ft-doi="' + safeDoi + '">'
         + '<div class="ft-head">' + fullBadge
         + '<p class="ft-line" role="status"><b title="' + esc(view.headline) + '">' + esc(view.headline) + '</b></p>'
         + '<span class="ft-head-action" data-drawer-ft-primary>' + (view.action === 'download' ? '' : primary) + '</span></div>'
-        + (view.action === 'download' ? '<div class="ft-dl-slot" data-drawer-ft-form-slot></div>' : form)
+        + form
         + (view.kind === 'ready' ? '' : '<ol class="ft-steps">' + steps + '</ol>')
         + (secondary ? '<div class="ft-sub">' + secondary + '</div>' : '')
+        + publicNote
         + maint + '</div>';
     }
     return '<div class="ft-status ft-full ft-' + view.kind + '" data-ft-doi="' + safeDoi + '">' + fullBadge + (view.kind === 'ready' ? '' : '<ol class="ft-steps">' + steps + '</ol>')
       + '<p class="ft-line" role="status"><b>' + esc(view.headline) + '</b>' + (view.eta ? '<span class="ft-eta">' + esc(view.eta) + '</span>' : '') + '</p>'
-      + '<div class="ft-actions">' + primary + (view.action === 'official' ? '' : official) + upload + '</div>' + form + maint + '</div>';
+      + '<div class="ft-actions">' + primary + requestBtn + (view.action === 'official' ? '' : official) + upload + '</div>' + form + maint + '</div>';
   }
   function pdfDownloadLink(p) {
     // In the DOI search view the card carries the full status block instead, so it is never repeated.
@@ -328,7 +334,7 @@
   }
   const MODE_NOTES = {
     candidates: '自动聚合的期刊新文献，未经逐篇核对。<span class="mode-note-more">近 14 天来自 RSS 与 PubMed（多数带摘要）；更早的是 PubMed 题录（已关注的心血管与 AI 医学期刊），点题名打开阅读面板再取公开摘要。已核对导读与 AI 速览分别标记。</span><button type="button" class="mode-note-toggle" aria-expanded="false">数据来源</button>',
-    library: '既往题录档案，按期刊与时间检索。<span class="mode-note-more">输入全文口令后可下载已收录的 PDF；未收录全文的条目可访问官网。没有摘要的条目，可尝试获取公开摘要。刊期按月份显示，日期未知的排在最后。</span><button type="button" class="mode-note-toggle" aria-expanded="false">说明</button>'
+    library: '既往题录档案，按期刊与时间检索。<span class="mode-note-more">公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。没有摘要的条目，可尝试获取公开摘要。刊期按月份显示，日期未知的排在最后。</span><button type="button" class="mode-note-toggle" aria-expanded="false">说明</button>'
   };
 
   function renderModeNote() {

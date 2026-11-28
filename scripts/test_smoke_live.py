@@ -72,7 +72,7 @@ function render() {
     '<div id="qfPop"></div>';
   if (query.has('q')) main.innerHTML += '<div class="empty-state doi-empty"><h3>未找到站内文献</h3>' +
     '<button data-ft-action="open-form">获取全文</button><form data-ft-form hidden>' +
-    '<input type="password" name="passphrase"><button type="submit">提交</button></form></div>';
+    '<button type="submit">提交</button></form></div>';
 }
 function journalMenu() {
   $('#qfPop').innerHTML = '<input id="qfJournalSearch"><div>' +

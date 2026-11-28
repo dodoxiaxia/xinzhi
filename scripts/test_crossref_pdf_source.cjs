@@ -130,7 +130,7 @@ function privateSourceNotProjected(value) {
   assert(h.calls.every(call => call.url.hostname === 'api.github.com'));
   h = fixture(); h.values.set('library:attempt:' + doi,JSON.stringify({status:'pending',error:'library_paused',paused:true,retryAfter:0}));
   await error(await request(h),423,'library_paused'); assert.equal(h.calls.length,0);
-  h = fixture(); await error(await request(h,{passphrase:'incorrect'}),403,'pdf_passphrase_invalid'); assert.equal(h.calls.length,0);
+  h = fixture(); await error(await request(h,{accessJwt:null}),403,'login_required'); assert.equal(h.calls.length,0);
 
   // Publisher login/denial/rate limiting pauses durably and never proceeds to secondary providers.
   for (const failureResponse of [

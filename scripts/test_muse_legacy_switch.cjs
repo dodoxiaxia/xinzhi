@@ -67,8 +67,8 @@ const legacyCalls = h => [
   const requested = await h.request(); assert.equal(requested.status, 202); assert.equal((await requested.json()).job.stage, 'queued');
   const acquired = await h.request('/api/acquire'); assert([200, 202].includes(acquired.status));
   assert.equal((await send(h, 'GET', '/api/muse/request?doi=' + encodeURIComponent(doi), {accept:'application/json'})).status, 202);
-  assert.equal((await send(h, 'GET', '/api/muse/retry?doi=' + encodeURIComponent(doi), {accept:'text/html'})).status, 202, 'a live queued task is simply shown, as before');
-  assert.equal((await send(h, 'GET', '/api/muse/reader-upload?doi=' + encodeURIComponent(doi), {accept:'text/html'})).status, 200);
+  assert.equal((await send(h, 'GET', '/api/muse/retry?doi=' + encodeURIComponent(doi), h.accessHeaders({accept:'text/html'}))).status, 202, 'a live queued task is simply shown, as before');
+  assert.equal((await send(h, 'GET', '/api/muse/reader-upload?doi=' + encodeURIComponent(doi), h.accessHeaders({accept:'text/html'}))).status, 200);
   const reviewUrl = base + '/api/muse/review', auth = await token(h, reviewUrl, 'muse-review.yml');
   const review = await send(h, 'POST', '/api/muse/review', {authorization:'Bearer ' + auth, 'content-type':'application/json'}, JSON.stringify({action:'claim'}));
   assert.equal(review.status, 200, 'the hourly verifier keeps working');
