@@ -12,13 +12,25 @@ function sanitizeAITask(value) {
   if (!value || value.version !== 1 || !['waiting','completed','failed'].includes(value.status) || !parseAILease(JSON.stringify(value))) return null;
   const task = { status: value.status, retryAfterSeconds: value.status === 'waiting' ? 3 : 0 };
   if (value.status === 'failed') {
-    task.error = ['task_timeout','task_cancelled','metadata_timeout','metadata_error','no_abstract','model_failed','server','need_two_unique'].includes(value.error) ? value.error : 'server';
-    if (['request_timeout','transport_error','fetch_dns','fetch_tls','fetch_connection','provider_network_error','model_redirect','endpoint_invalid','endpoint_insecure','context_limit','output_json','output_truncated','output_shape','output_empty','output_incomplete','output_blocked','provider_auth','provider_rate_limit','provider_unavailable','provider_or_output_error','provider_budget','budget_unavailable','unsupported_numbers','missing_numbers','model_not_object','not_object','quote_not_in_abstract'].includes(value.detail)) task.detail = value.detail;
+    task.error = ['task_timeout','task_cancelled','metadata_timeout','metadata_error','no_abstract','model_failed','budget_exhausted','budget_unavailable','budget_settlement_unknown','budget_reconcile_pending','server','need_two_unique'].includes(value.error) ? value.error : 'server';
+    if (['request_timeout','transport_error','fetch_dns','fetch_tls','fetch_connection','provider_network_error','model_redirect','endpoint_invalid','endpoint_insecure','context_limit','output_json','output_truncated','output_shape','output_empty','output_incomplete','output_blocked','provider_auth','provider_rate_limit','provider_unavailable','provider_or_output_error','provider_budget','budget_exhausted','budget_unavailable','budget_settlement_unknown','budget_reconcile_pending','unsupported_numbers','missing_numbers','model_not_object','not_object','quote_not_in_abstract'].includes(value.detail)) task.detail = value.detail;
   }
   return task;
 }
 async function aiTaskStatus(env, kvKey, found = false) {
   if (found) return { taskStatus: 'completed', task: { status: 'completed', retryAfterSeconds: 0 }, retryAfterSeconds: 0 };
+  const reconcile = await getAIReconcileLock(env, kvKey);
+  if (reconcile) {
+    const reason = (typeof reconcile.reason === 'string' && reconcile.reason) || AI_RECONCILE_REASON;
+    const task = {
+      status: 'failed',
+      error: 'budget_reconcile_pending',
+      detail: 'budget_settlement_unknown',
+      reason,
+      retryAfterSeconds: 0
+    };
+    return { taskStatus: 'failed', task, retryAfterSeconds: 0, reconcilePending: true, reason, canGenerate: false };
+  }
   const raw = await env.QL_KV.get('lock:' + kvKey);
   const lease = parseAILease(raw);
   const receipt = await env.QL_KV.get('ai:task:' + kvKey, 'json');
@@ -28,6 +40,9 @@ async function aiTaskStatus(env, kvKey, found = false) {
     task = lease && lease.deadline <= Date.now() ? { status: 'failed', error: 'task_timeout', retryAfterSeconds: 0 } : { status: 'waiting', retryAfterSeconds: 3 };
   } else if (task && task.status === 'waiting') {
     task = receipt.deadline <= Date.now() ? { status: 'failed', error: 'task_timeout', retryAfterSeconds: 0 } : { status: 'waiting', retryAfterSeconds: 3 };
+  } else if (task && task.status === 'failed' && ['budget_settlement_unknown', 'budget_reconcile_pending'].includes(task.error)) {
+    // Once the authoritative reconcile lock has expired or been manually cleared, stale task receipts no longer block.
+    task = { status: 'idle', retryAfterSeconds: 0 };
   }
   task = task || { status: 'idle', retryAfterSeconds: 0 };
   return { taskStatus: task.status, task, retryAfterSeconds: task.retryAfterSeconds };
@@ -71,6 +86,11 @@ async function runAITask(request, env, kvKey, work) {
     const payload = await response.clone().json();
     const status = payload.ok && payload.found ? 'completed' : 'failed';
     const receipt = { ...lease, status, error: payload.error, detail: payload.detail };
+    if (payload.error === 'budget_settlement_unknown') {
+      await aiHousekeeping(async () => {
+        if (!(await getAIReconcileLock(env, kvKey))) await markAIReconcilePending(env, kvKey);
+      });
+    }
     // Only the observed owner may publish terminal status. KV is advisory, not CAS.
     await aiHousekeeping(async signal => {
       if (lease && await env.QL_KV.get('lock:' + kvKey) === JSON.stringify(lease) && !signal.aborted) {
@@ -88,7 +108,16 @@ async function runAITask(request, env, kvKey, work) {
 }
 
 async function gate(env, request, kvKey) {
+  const auth = await verifyAccessIdentity(request, env);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
   if (env.AI_ENABLED === 'off' || !env.LLM_API_KEY || !env.LLM_ENDPOINT || !env.LLM_MODEL) return json({ ok: false, error: 'generation_off' }, 503);
+  const reconcile = await getAIReconcileLock(env, kvKey);
+  if (reconcile) {
+    const reason = (typeof reconcile.reason === 'string' && reconcile.reason) || AI_RECONCILE_REASON;
+    return json({ ok: false, error: 'budget_reconcile_pending', reconcilePending: true, canGenerate: false, reason }, 409);
+  }
+  const budget = await checkAIBudgetAvailable(env);
+  if (!budget.ok) return json({ ok: false, error: budget.error }, budget.status);
   if (await env.QL_KV.get('lock:' + kvKey)) return json({ ok: false, error: 'in_progress', ...await aiTaskStatus(env, kvKey) }, 409);
   const day = new Date().toISOString().slice(0, 10);
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
@@ -134,6 +163,9 @@ async function withRetry(env, system, user, check) {
 }
 function safeModelError(error) {
   const message = String(error?.message || '');
+  if (message === 'ai_budget_exhausted') return 'budget_exhausted';
+  if (message === 'ai_budget_unavailable') return 'budget_unavailable';
+  if (message === 'ai_budget_settlement_unknown') return 'budget_settlement_unknown';
   if (message === 'model_attempt_cap') return 'provider_budget';
   if (message === 'model_attempt_accounting') return 'budget_unavailable';
   if (/^model_http_(?:401|403)$/.test(message)) return 'provider_auth';
@@ -144,8 +176,17 @@ function safeModelError(error) {
   return /^(?:model_not_object|invalid_[a-z_]+|not_object|quote_not_in_abstract)$/.test(message) ? message :
     (/^numbers_not_in_(?:abstract|source):/.test(message) ? 'unsupported_numbers' : 'provider_or_output_error');
 }
+function aiModelFailureResponse(error) {
+  const message = String(error?.message || '');
+  if (message === 'ai_budget_exhausted') return json({ ok: false, error: 'budget_exhausted' }, 429);
+  if (message === 'ai_budget_unavailable') return json({ ok: false, error: 'budget_unavailable' }, 503);
+  if (message === 'ai_budget_settlement_unknown') return json({ ok: false, error: 'budget_settlement_unknown', canGenerate: false, reconcilePending: true, reason: AI_RECONCILE_REASON }, 503);
+  return json({ ok: false, error: 'model_failed', detail: safeModelError(error) }, 502);
+}
 function retryableModelError(error) {
-  return error instanceof SyntaxError || /^(?:model_(?:not_object|output_(?:json|truncated|shape|empty))|numbers_missing_from_translation|invalid_[a-z_]+|not_object|quote_not_in_abstract|numbers_not_in_(?:abstract|source):)/.test(String(error?.message || ''));
+  const message = String(error?.message || '');
+  if (message === 'ai_budget_settlement_unknown') return false;
+  return error instanceof SyntaxError || /^(?:model_(?:not_object|output_(?:json|truncated|shape|empty))|numbers_missing_from_translation|invalid_[a-z_]+|not_object|quote_not_in_abstract|numbers_not_in_(?:abstract|source):)/.test(message);
 }
 const hasCJK = s => /[一-鿿]/.test(s);
 function numbersOk(text, source) {

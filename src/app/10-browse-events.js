@@ -924,8 +924,29 @@
   window.addEventListener('pageshow', event => { if (event.persisted) refreshLibraryAfterReturn(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && doiJobActive(DOI_JOBS.get(exactDoi(state.search)))) lookupSupplementalDoi(exactDoi(state.search), true); });
   aiRequest('/api/ai?task=status', { headers: { accept: 'application/json' } })
-    .then(j => { AI_AVAIL = !!(j && j.canGenerate); PDF_SIGNED_LINK = !!(j && j.pdfSignedLink === true); renderDigestBar(); if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); })
-    .catch(() => { AI_AVAIL = false; PDF_SIGNED_LINK = false; if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); });
+    .then(j => {
+      const prevAvail = AI_AVAIL;
+      AI_AVAIL = !!(j && j.canGenerate);
+      PDF_SIGNED_LINK = !!(j && j.pdfSignedLink === true);
+      if (AI_AVAIL && prevAvail === null) {
+        if (state.activeDrawerPaper) {
+          const p = state.activeDrawerPaper;
+          if (p._aiState === 'off' && !p._aiMsg) { p._aiChecked = 0; p._aiState = ''; }
+          if (p._ttState === 'off' && !p._ttMsg) { p._ttState = ''; }
+          const sk = studyKey(p);
+          if (sk && STUDY_RESULTS[sk]?.state === 'ready' && !STUDY_RESULTS[sk].canGenerate) delete STUDY_RESULTS[sk];
+        }
+        if ($('#huddleModalBackdrop.open')) {
+          for (const ck of Object.keys(COMPARE_RESULTS)) {
+            if (COMPARE_RESULTS[ck]?.state === 'ready' && !COMPARE_RESULTS[ck].canGenerate) delete COMPARE_RESULTS[ck];
+          }
+        }
+      }
+      renderDigestBar();
+      if ($('#huddleModalBackdrop.open')) openHuddleModal();
+      if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper);
+    })
+    .catch(() => { AI_AVAIL = false; PDF_SIGNED_LINK = false; renderDigestBar(); if ($('#huddleModalBackdrop.open')) openHuddleModal(); if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); });
 
   if (state.mode === 'weekly' && urlParams.get('read')) openDeepReading(urlParams.get('read'), { push: false });
 

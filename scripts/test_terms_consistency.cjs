@@ -109,6 +109,8 @@ const huddleCtx = vm.createContext({
   publicationStatusHtml: () => '',
   studyKey: () => '',
   compareBoxHtml: () => '',
+  briefItems: () => [],
+  briefKey: () => '',
   briefHtml: () => '',
   AI_AVAIL: false
 });

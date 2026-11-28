@@ -27,7 +27,13 @@ assert(errors.aiErrorMessage({error:'model_failed',detail:'output_truncated'},'t
 assert(errors.aiErrorMessage({error:'model_failed',detail:'unsupported_numbers'},'translate').startsWith('译文'));
 assert(!errors.aiErrorMessage({error:'model_failed'},'translate').includes('引句'));
 assert(!errors.aiErrorMessage({error:'model_failed',detail:'untrusted-private-text'},'translate').includes('untrusted'));
-console.log('6 API error message regression assertions passed');
+assert.strictEqual(errors.aiErrorMessage({error:'login_required'},'quicklook'),'生成需要实名登录；已有缓存仍可正常阅读。');
+assert.strictEqual(errors.aiErrorMessage({error:'access_denied'},'study'),'当前账号暂无 AI 生成权限；已有缓存仍可正常阅读。');
+assert.strictEqual(errors.aiErrorMessage({error:'budget_exhausted'},'brief'),'今日或本月 AI 预算已用完；已保存结果仍可正常阅读。');
+assert.strictEqual(errors.aiErrorMessage({error:'budget_unavailable'},'compare'),'暂无法确认 AI 预算状态，已暂停生成；已保存结果仍可正常阅读。');
+assert.strictEqual(errors.aiErrorMessage({error:'budget_settlement_unknown'},'study'),'预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。');
+assert.strictEqual(errors.aiErrorMessage({error:'model_failed',detail:'budget_settlement_unknown'},'brief'),'预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。');
+console.log('12 API error message regression assertions passed');
 
 const downloads=vm.createContext({PDF_LIBRARY_IDS:new Set(['known-id']),encodeURIComponent});
 vm.runInContext(fn('pdfDownloadUrl'),downloads);

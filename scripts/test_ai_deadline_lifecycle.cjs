@@ -1,6 +1,10 @@
 // Offline only: every network/provider call is intercepted by fixture fetch.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), crypto = require('crypto');
+const { createFakeD1 } = require('./fake_d1_sqlite.cjs');
 const workerPath = require('path').join(__dirname, '../edge/_worker.js');
+const ddlSql = fs.readFileSync(require('path').join(__dirname, '../d1/ai_budget.sql'), 'utf8');
+let authFixture;
+function makeBudgetDb() { return createFakeD1(ddlSql); }
 const marker = 'const PUBLIC_ABSTRACT_SOURCES = /* public-abstract-sources */ null;';
 const abstract = 'This prospective study included 598 participants. The primary outcome was hospitalization. The randomized study compared treatment with usual care. No benefit was observed in the prespecified population. The results require confirmation in additional studies. Follow-up and limitations were described in the public abstract. ';
 const row = (pmid = '111') => {
@@ -9,12 +13,13 @@ const row = (pmid = '111') => {
     sourceHash: crypto.createHash('sha256').update(title + '\n' + abstract).digest('hex'), abstractSource: 'PubMed', abstractSourceUrl: 'https://pubmed.ncbi.nlm.nih.gov/' + pmid + '/', date: '2026-10-01' };
 };
 function harness({ snapshot, fetcher, timers } = {}) {
-  const stores = new Map(), stats = { metadata: 0, model: 0, writes: 0, deletes: 0 };
+  const stores = new Map(), stats = { metadata: 0, model: 0, writes: 0, deletes: 0 }, budget = makeBudgetDb();
   const kv = { get: async (key, type) => { const value = stores.get(key); return value && type === 'json' ? JSON.parse(value) : value || null; },
     put: async (key, value) => { stats.writes++; stores.set(key, value); }, delete: async key => { stats.deletes++; stores.delete(key); } };
-  const ctx = vm.createContext({ URL, Response, Request, TextEncoder, AbortController, ReadableStream, crypto: crypto.webcrypto,
+  const ctx = vm.createContext({ URL, URLSearchParams, Response, Request, TextEncoder, TextDecoder, AbortController, ReadableStream, Uint8Array, atob, btoa, crypto: crypto.webcrypto,
     setTimeout: timers || setTimeout, clearTimeout, console: { warn() {} } });
   ctx.fetch = async (url, opts = {}) => {
+    if (String(url).endsWith('/cdn-cgi/access/certs')) return Response.json({ keys: [authFixture.jwk] });
     const model = String(url) === 'https://model.fixture/api'; stats[model ? 'model' : 'metadata']++;
     if (fetcher) { const response = await fetcher(String(url), opts, stats); if (response !== undefined) return response; }
     if (model) {
@@ -34,23 +39,30 @@ function harness({ snapshot, fetcher, timers } = {}) {
   let source = fs.readFileSync(workerPath, 'utf8');
   if (snapshot) source = source.replace(marker, 'const PUBLIC_ABSTRACT_SOURCES = ' + JSON.stringify(snapshot) + ';');
   vm.runInContext(source.replace('export default {', 'globalThis.worker = {'), ctx);
-  const env = { QL_KV: kv, LLM_ENDPOINT: 'https://model.fixture/api', LLM_API_KEY: 'fixture-only', LLM_MODEL: 'glm-5.3-fixture' };
+  const env = { QL_KV: kv, AI_BUDGET_DB: budget.d1, ...authFixture.accessEnv, LLM_ENDPOINT: 'https://model.fixture/api', LLM_API_KEY: 'fixture-only', LLM_MODEL: 'glm-5.3-fixture', AI_MODEL_INPUT_CENTS_PER_M: '30', AI_MODEL_OUTPUT_CENTS_PER_M: '120' };
   const post = async (body, signal) => {
-    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': 'fixture-reader' }, body: JSON.stringify(body), signal }), env);
+    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': 'fixture-reader', 'cf-access-jwt-assertion': authFixture.jwt }, body: JSON.stringify(body), signal }), env);
     return { status: response.status, body: await response.json() };
   };
   const get = async (task, keys, mode = 'huddle') => {
     const params = new URLSearchParams({ task });
     if (keys.length === 1) params.set('k', keys[0]); else { params.set('keys', JSON.stringify(keys)); if (task === 'brief') params.set('mode', mode); }
-    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai?' + params), env);
+    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai?' + params, { headers: { 'cf-access-jwt-assertion': authFixture.jwt } }), env);
     return { status: response.status, body: await response.json() };
   };
-  return { ctx, stores, stats, env, post, get };
+  return { ctx, stores, stats, budget, env, post, get };
 }
 const fastTimers = (fn, ms) => setTimeout(fn, ms > 100000 ? 60 : ms === 35000 ? 20 : ms === 45000 ? 12 : ms === 8000 ? 5 : ms);
 const stalledResponse = () => new Response(new ReadableStream({ start() {} }), { headers: { 'content-type': 'application/json' } });
 const snapshot = items => ({ schemaVersion: 1, scope: 'published-public-abstract', items });
 (async () => {
+  const pair = await crypto.webcrypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = { ...await crypto.webcrypto.subtle.exportKey('jwk', pair.publicKey), kid: 'deadline-test-key', alg: 'RS256', use: 'sig' };
+  const b64u = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const unsigned = b64u({ alg: 'RS256', kid: jwk.kid }) + '.' + b64u({ iss: 'https://fixture-team.cloudflareaccess.com', aud: 'synthetic-deadline-aud', email: 'reader@example.com', iat: nowSec - 10, nbf: nowSec - 10, exp: nowSec + 300 });
+  const jwt = unsigned + '.' + Buffer.from(await crypto.webcrypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(unsigned))).toString('base64url');
+  authFixture = { jwk, jwt, accessEnv: { ACCESS_TEAM_DOMAIN: 'fixture-team.cloudflareaccess.com', ACCESS_AUD: 'synthetic-deadline-aud', ACCESS_ALLOWED_EMAILS: 'reader@example.com' } };
   // Headers arrive, but the body never completes and ignores abort. The local body deadline still settles.
   const bodyStall = harness({ timers: fastTimers, fetcher: url => url.includes('europepmc') ? stalledResponse() : new Response('', { status: 404 }) });
   const startBody = Date.now();
@@ -76,14 +88,14 @@ const snapshot = items => ({ schemaVersion: 1, scope: 'published-public-abstract
   assert.deepEqual([...modelStall.stores.entries()], failureSnapshot); assert.equal(modelStall.stats.model, modelCalls);
   // Total task deadline survives even a work function that ignores its signal; late cache writes are rejected.
   const total = harness({ timers: (fn, ms) => setTimeout(fn, ms > 100000 ? 10 : ms) });
-  const totalRequest = new Request('https://site.fixture/api/ai');
+  const totalRequest = new Request('https://site.fixture/api/ai', { headers: { 'cf-access-jwt-assertion': authFixture.jwt } });
   assert.equal(await total.ctx.gate(total.env, totalRequest, 'total-fixture'), null);
   let lateEnv;
   const totalResult = await total.ctx.runAITask(totalRequest, total.env, 'total-fixture', env => { lateEnv = env; return new Promise(() => {}); });
   assert.equal(totalResult.status, 504); assert.equal((await totalResult.json()).error, 'task_timeout');
   await assert.rejects(total.ctx.aiPut(lateEnv, 'late-result', 'bad'), /task_timeout/); assert(!total.stores.has('late-result'));
   // A delayed old task cannot release or publish over a replacement owner's lease/receipt.
-  const owner = harness(), request = new Request('https://site.fixture/api/ai');
+  const owner = harness(), request = new Request('https://site.fixture/api/ai', { headers: { 'cf-access-jwt-assertion': authFixture.jwt } });
   assert.equal(await owner.ctx.gate(owner.env, request, 'owner-fixture'), null);
   const oldLease = JSON.parse(owner.stores.get('lock:owner-fixture'));
   const replacement = { ...oldLease, owner: crypto.randomUUID(), deadline: oldLease.deadline + 180000 };

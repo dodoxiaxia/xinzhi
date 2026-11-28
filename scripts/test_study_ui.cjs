@@ -18,7 +18,8 @@ const end = src.indexOf('  // ---- End public-abstract study services.');
 assert(start > 0 && end > start);
 const code = [
   src.slice(src.indexOf('  const esc ='), src.indexOf('  // Toast notification')),
-  fn('aiRequest'), fn('aiTaskStatus'), fn('aiWaitingMessage'), fn('aiLookupRecord'), fn('aiPostRecord'), ...['aiRun', 'aiUnconfirmed', 'paperTask', 'recordTask', 'rerenderReader'].map(fn), fn('safeSourceUrl'), fn('contentDate'), cs('AI_ERR'), cs('AI_MODEL_ERR'), fn('aiErrorMessage'),
+  'let AI_AVAIL = true; globalThis.setAiAvail = v => { AI_AVAIL = v; };',
+  fn('aiRequest'), fn('aiTaskStatus'), fn('aiWaitingMessage'), fn('aiReconcileBlocked'), fn('aiLookupRecord'), fn('aiGenerationBlocked'), fn('aiPostRecord'), ...['aiRun', 'aiUnconfirmed', 'paperTask', 'recordTask', 'rerenderReader'].map(fn), fn('safeSourceUrl'), fn('contentDate'), cs('AI_ERR'), cs('AI_MODEL_ERR'), fn('aiErrorMessage'),
   src.slice(start, end)
 ].join('\n');
 let assertions = 0;
@@ -171,6 +172,35 @@ async function run() {
     check(message && !message.includes(detail), 'Safe provider error: ' + detail);
   }
   check(!c.aiErrorMessage({ error: 'model_failed', detail: 'secret https://private.example' }, 'study').includes('private.example'));
+  for (const [err, expected] of [
+    ['login_required', '生成需要实名登录；已有缓存仍可正常阅读。'],
+    ['access_denied', '当前账号暂无 AI 生成权限；已有缓存仍可正常阅读。'],
+    ['budget_exhausted', '今日或本月 AI 预算已用完；已保存结果仍可正常阅读。'],
+    ['budget_unavailable', '暂无法确认 AI 预算状态，已暂停生成；已保存结果仍可正常阅读。'],
+    ['budget_settlement_unknown', '预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。'],
+    ['budget_reconcile_pending', '本次生成的计费结果待核对，暂不能重新生成；已有缓存仍可正常阅读。'],
+    ['daily_cap', '今日 AI 额度已用完，明天再试。'],
+    ['provider_budget', '今天的模型调用次数已达上限；已保存结果仍可阅读。'],
+    ['generation_off', 'AI 功能暂未开放。'],
+    ['not_configured', 'AI 服务尚未配置完成，需要维护者处理。']
+  ]) {
+    const rec = c.aiPostRecord({ ok: false, error: err }, 'study', null);
+    same(plain(rec), { state: 'error', msg: expected, canGenerate: false }, 'Blocked error sets canGenerate:false: ' + err);
+    compares[key] = c.aiPostRecord({ ok: false, error: err }, 'compare', null);
+    const cmpHtml = c.compareBoxHtml(papers);
+    check(cmpHtml.includes(expected) && !cmpHtml.includes('data-action="ai-compare"') && !cmpHtml.includes('证据对照服务暂未开放'), 'Compare hides retry on ' + err);
+    if (err === 'budget_settlement_unknown') check(!/<button[^>]*>[^<]*(?:重试|生成)/.test(cmpHtml) && cmpHtml.includes('data-action="compare-check"'), 'Compare offers read-only check without retry/generate button on budget_settlement_unknown');
+  }
+  c.setAiAvail(false);
+  replies.push({ ok: true, found: false, canGenerate: true });
+  c.studyCheck(papers[1], true); await flush();
+  check(!studies['pmid:1002'].canGenerate && !c.studyBoxHtml(papers[1]).includes('data-action="ai-study"'), 'AI_AVAIL=false hides study generate even when GET canGenerate=true');
+  replies.push({ ok: true, found: true, compare: partial, canGenerate: true });
+  c.compareCheck(true); await flush();
+  check(c.compareBoxHtml(papers).includes('读取已有结果') && !c.compareBoxHtml(papers).includes('data-action="ai-compare"'), 'AI_AVAIL=false renders cached compare without generate button');
+  c.setAiAvail(true);
+  const timeoutRec = c.aiPostRecord({ ok: false, error: 'metadata_timeout' }, 'study', null);
+  check(timeoutRec.canGenerate === true, 'Transient metadata_timeout preserves retry');
   modalOpen = false;
   console.log(`${assertions} public-abstract study UI assertions passed`);
 }

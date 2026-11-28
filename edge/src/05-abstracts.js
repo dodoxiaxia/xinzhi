@@ -222,7 +222,7 @@ function sanitizeDiagnostic(value) {
   const codes = ['response_received','request_timeout','transport_error','fetch_dns','fetch_tls','fetch_connection',
     'provider_network_error','model_redirect','endpoint_invalid','endpoint_insecure','context_limit','output_json',
     'output_truncated','output_shape','output_empty','output_incomplete','output_blocked','provider_auth',
-    'provider_rate_limit','provider_unavailable','provider_or_output_error','provider_budget','budget_unavailable'];
+    'provider_rate_limit','provider_unavailable','provider_or_output_error','provider_budget','budget_exhausted','budget_unavailable','budget_settlement_unknown','budget_reconcile_pending'];
   if (!phases.includes(value.phase) || !codes.includes(value.code)) return null;
   if (typeof value.at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.at) || !Number.isFinite(Date.parse(value.at))) return null;
   if (typeof value.requestId !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value.requestId)) return null;
@@ -238,14 +238,17 @@ async function saveModelDiagnostic(env, details) {
   if (diagnostic.code !== 'response_received') console.warn('XINZHI_AI_DIAGNOSTIC', JSON.stringify(diagnostic));
   try { if (env.QL_KV) await env.QL_KV.put('ai:runtime:last-diagnostic:v1', JSON.stringify(diagnostic), {expirationTtl:86400}); } catch { /* diagnostics never hide the original result */ }
 }
-async function runtimeStatus(env) {
+async function runtimeStatus(env, request = null) {
   let lastDiagnostic = null;
   try { if (env.QL_KV) lastDiagnostic = sanitizeDiagnostic(await env.QL_KV.get('ai:runtime:last-diagnostic:v1', 'json')); } catch { /* status remains read only */ }
   const problem = endpointProblem(env.LLM_ENDPOINT);
+  const caps = await aiRequestCapabilities(request, env);
   return { ok:true, scope:'configuration-and-last-provider-attempt', hasKV:!!env.QL_KV,
     hasEndpoint:!!env.LLM_ENDPOINT, hasModel:!!env.LLM_MODEL, hasApiKey:!!env.LLM_API_KEY,
     endpointValid:!problem, configurationError:problem ? safeModelError(Error(problem)) : null,
-    canGenerate:!!(env.QL_KV && env.LLM_API_KEY && env.LLM_MODEL && !problem) && env.AI_ENABLED !== 'off',
+    authRequired:true, accessConfigured:caps.accessConfigured, budgetConfigured:caps.budgetConfigured,
+    authenticated:caps.authenticated, budgetExhausted:caps.budgetExhausted,
+    canGenerate:caps.canGenerate,
     lastDiagnostic, pdfSignedLink:env.PDF_SIGNED_LINK === 'true', note:'Configuration presence and the last provider attempt do not prove a valid generated answer.' };
 }
 async function reserveModelAttempt(env) {
@@ -268,19 +271,31 @@ async function requestModel(env, body) {
   const outerSignal = env.AI_TASK_SIGNAL;
   if (outerSignal) { if (outerSignal.aborted) abort(); else outerSignal.addEventListener('abort', abort, { once: true }); }
   const timer = setTimeout(abort, 45000);
-  let phase = 'configuration', httpStatus = null;
+  let phase = 'configuration', httpStatus = null, budgetRes = null, usage = null;
+  let output, caughtError = null;
   try {
     const problem = endpointProblem(env.LLM_ENDPOINT);
     if (problem) throw Error(problem);
+    const validatedBody = validateAIRequestBody(body);
+    if (!validatedBody.ok) {
+      throw Error(validatedBody.error === 'request_too_large' ? 'model_context_limit' : 'model_request_invalid');
+    }
     phase = 'budget';
     if (controller.signal.aborted) throw Error('model_timeout');
     await reserveModelAttempt(env);
+    budgetRes = await reserveAIBudget(env, validatedBody.body);
+    if (!budgetRes || !budgetRes.ok) {
+      if (budgetRes && budgetRes.error === 'budget_exhausted') throw Error('ai_budget_exhausted');
+      if (budgetRes && budgetRes.error === 'request_too_large') throw Error('model_context_limit');
+      if (budgetRes && (budgetRes.error === 'invalid_max_tokens' || budgetRes.error === 'invalid_request')) throw Error('model_request_invalid');
+      throw Error('ai_budget_unavailable');
+    }
     if (controller.signal.aborted) throw Error('model_timeout');
     phase = 'fetch';
     let response;
     try {
       response = await awaitAbort(fetch(env.LLM_ENDPOINT, { method: 'POST', redirect: 'manual', signal: controller.signal,
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + env.LLM_API_KEY }, body: JSON.stringify(body) }), controller.signal, 'model_timeout');
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + env.LLM_API_KEY }, body: validatedBody.json }), controller.signal, 'model_timeout');
     } catch (error) {
       throw new Error(controller.signal.aborted ? 'model_timeout' : transportFailure(error));
     }
@@ -290,6 +305,7 @@ async function requestModel(env, body) {
     phase = 'provider_response';
     let payload;
     try { payload = await awaitAbort(response.json(), controller.signal, 'model_timeout'); } catch { throw new Error(controller.signal.aborted ? 'model_timeout' : 'model_response_json'); }
+    usage = payload?.usage || null;
     const choice = payload?.choices?.[0];
     if (!choice || !choice.message) throw new Error('model_output_shape');
     if (choice.finish_reason === 'length') throw new Error('model_output_truncated');
@@ -299,14 +315,36 @@ async function requestModel(env, body) {
     if (choice.finish_reason !== undefined && choice.finish_reason !== 'stop') throw new Error('model_output_incomplete');
     const content = choice.message.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('model_output_empty');
-    let output;
     try { output = JSON.parse(content); } catch { throw new Error('model_output_json'); }
-    await saveModelDiagnostic(env, {phase, code:'response_received', httpStatus, elapsedMs:Date.now()-started, timedOut:false});
-    return output;
   } catch (error) {
-    await saveModelDiagnostic(env, {phase, code:safeModelError(error), httpStatus, elapsedMs:Date.now()-started, timedOut:controller.signal.aborted});
-    throw error;
-  } finally { clearTimeout(timer); if (outerSignal) outerSignal.removeEventListener('abort', abort); }
+    caughtError = error;
+  } finally {
+    clearTimeout(timer);
+    if (outerSignal) outerSignal.removeEventListener('abort', abort);
+  }
+
+  if (budgetRes && budgetRes.ok) {
+    let settleRes = null;
+    try {
+      settleRes = await settleAIBudget(env, budgetRes, usage);
+    } catch {
+      settleRes = { ok: false, settled: false, error: 'budget_settlement_unknown' };
+    }
+    if (!settleRes || !settleRes.ok || !settleRes.settled) {
+      await markAIReconcilePending(env, env.AI_TASK_KEY, { reservationId: budgetRes.reservationId });
+      const settleErr = Error('ai_budget_settlement_unknown');
+      await saveModelDiagnostic(env, { phase: 'budget', code: safeModelError(settleErr), httpStatus, elapsedMs: Date.now() - started, timedOut: controller.signal.aborted });
+      throw settleErr;
+    }
+  }
+
+  if (caughtError) {
+    await saveModelDiagnostic(env, {phase, code:safeModelError(caughtError), httpStatus, elapsedMs:Date.now()-started, timedOut:controller.signal.aborted});
+    throw caughtError;
+  }
+
+  await saveModelDiagnostic(env, {phase, code:'response_received', httpStatus, elapsedMs:Date.now()-started, timedOut:false});
+  return output;
 }
 
 async function sha(s) {
@@ -342,8 +380,10 @@ async function handle(request, env) {
   if (request.method === 'GET') {
     const k = parseKey(url.searchParams.get('k'));
     if (!k) return json({ ok: false, error: 'bad_key' }, 400);
-    const hit = await env.QL_KV.get(`ql:${k.type}:${k.id.toLowerCase()}`, 'json');
-    return json({ ...await aiTaskStatus(env, `ql:${k.type}:${k.id.toLowerCase()}`, !!hit), ok: true, found: !!hit, ql: hit || null, canGenerate: !!(env.LLM_API_KEY && env.LLM_ENDPOINT && env.LLM_MODEL) && env.AI_ENABLED !== 'off' });
+    const kvKey = `ql:${k.type}:${k.id.toLowerCase()}`;
+    const hit = await env.QL_KV.get(kvKey, 'json');
+    const status = await aiTaskStatus(env, kvKey, !!hit);
+    return json({ ...status, ok: true, found: !!hit, ql: hit || null, canGenerate: status.reconcilePending ? false : canGenerate(env) });
   }
   if (request.method !== 'POST') return json({ ok: false, error: 'method' }, 405);
   if ((request.headers.get('content-type') || '').indexOf('application/json') < 0) return json({ ok: false, error: 'content_type' }, 415);
@@ -365,9 +405,9 @@ async function handle(request, env) {
     let result;
     try { result = validate(await callModel(env, art), art.abstract); }
     catch (e1) {
-      if (!retryableModelError(e1)) { await refund(env, request); return json({ ok: false, error: 'model_failed', detail: safeModelError(e1) }, 502); }
+      if (!retryableModelError(e1)) { await refund(env, request); return aiModelFailureResponse(e1); }
       try { result = validate(await callModel(env, art, safeModelError(e1)), art.abstract); }
-      catch (e) { await refund(env, request); return json({ ok: false, error: 'model_failed', detail: safeModelError(e) }, 502); }
+      catch (e) { await refund(env, request); return aiModelFailureResponse(e); }
     }
     const ql = {
       ...result, pmid: art.pmid, generatedAt: new Date().toISOString(), model: env.LLM_MODEL,
