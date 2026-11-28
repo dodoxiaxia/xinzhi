@@ -1,6 +1,6 @@
 'use strict';
 // 全文提交韧性、后台刷新表单快照恢复、补录列表 60s TTL 节流。
-// 离线浏览器测试：context.route 假后端 + 合成数据与合成口令，不连任何真实服务。
+// 离线浏览器测试：context.route 假后端 + 合成数据，不连任何真实服务。
 // 说明：45s 请求超时分支通过 page.addInitScript 在测试开关开启时将 45000ms 定时器缩短为 120ms，并用挂起 route 触发 AbortError。
 const fs = require('fs'), path = require('path'), assert = require('assert'), crypto = require('crypto');
 const { chromium } = require('playwright');
@@ -33,18 +33,12 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       const DOI_BAD2XX = '10.1234/resil.bad2xx';
       const DOI_INVALID = '10.1234/resil.invalid';
 
-      const PASS_1 = 'fake-submit-pass-1';
-      const PASS_2 = 'fake-timeout-pass-2';
-      const PASS_3 = 'fake-bothfail-pass-3';
-      const PASS_4 = 'fake-bad2xx-pass-4';
-      const PASS_5 = 'fake-invalid-pass-5';
-
       const papersMap = new Map([
         [DOI_NET, makePaper(DOI_NET, 'Network drop then job active', 'pending')],
         [DOI_TIMEOUT, makePaper(DOI_TIMEOUT, 'Timeout then confirmed unsubmitted', 'pending')],
         [DOI_BOTHFAIL, makePaper(DOI_BOTHFAIL, 'Both POST and lookup fail then recover', 'pending')],
         [DOI_BAD2XX, makePaper(DOI_BAD2XX, 'Unconfirmable 2xx JSON response', 'pending')],
-        [DOI_INVALID, makePaper(DOI_INVALID, 'Explicit passphrase error', 'pending')]
+        [DOI_INVALID, makePaper(DOI_INVALID, 'Explicit auth error', 'pending')]
       ]);
       const jobsMap = new Map();
 
@@ -67,7 +61,7 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
         if (u.origin !== origin) { errors.push('Unexpected origin ' + u.origin); return route.abort(); }
 
         if (u.pathname === '/api/ai' && u.searchParams.get('task') === 'status') {
-          return route.fulfill({ json: { ok: true, canGenerate: false, pdfSignedLink: false } });
+          return route.fulfill({ json: { ok: true, canGenerate: false } });
         }
         if (u.pathname === '/api/library') {
           if (u.searchParams.has('doi')) {
@@ -103,7 +97,7 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
             return route.fulfill({ status: 200, contentType: 'text/plain', body: 'not-valid-json' });
           }
           if (mode === 'invalid') {
-            return route.fulfill({ status: 403, json: { ok: false, error: 'pdf_passphrase_invalid' } });
+            return route.fulfill({ status: 403, json: { ok: false, error: 'login_required' } });
           }
           const job = { id: '00000000-0000-4000-8000-000000000102', doi, state: 'queued', stage: 'queued' };
           jobsMap.set(doi, job);
@@ -139,7 +133,7 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
         lookupPlan[DOI_NET] = { hold: new Promise(r => { releaseLookup = r; }) };
         postPlan[DOI_NET] = 'abort';
         await card.locator('[data-ft-action="open-form"]').click();
-        await card.locator('form[data-ft-form] input[name="passphrase"]').fill(PASS_1);
+        assert.equal(await card.locator('form[data-ft-form] input[name="passphrase"]').count(), 0, 'Policy B 表单无口令输入');
         await card.locator('form[data-ft-form] button[type="submit"]').click();
         await card.locator('form[data-ft-form] .ft-error', { hasText: '不确定是否已提交，正在核对状态…' }).waitFor();
         assert.equal(await card.locator('form[data-ft-form] button[type="submit"]').isDisabled(), true, '核对期间提交按钮保持禁用');
@@ -157,13 +151,11 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
         await page.evaluate(() => { window.__shortSubmitTimeout = true; });
         postPlan[DOI_TIMEOUT] = 'timeout';
         await card.locator('[data-ft-action="open-form"]').click();
-        await card.locator('form[data-ft-form] input[name="passphrase"]').fill(PASS_2);
         await card.locator('form[data-ft-form] button[type="submit"]').click();
         await card.locator('form[data-ft-form] .ft-error', { hasText: '核对后确认没有提交上，可以重试' }).waitFor();
         while (hungReleases.length) hungReleases.shift()();
         await page.waitForTimeout(20);
         assert.equal(await card.locator('form[data-ft-form] button[type="submit"]').isDisabled(), false, '确认没提交上后按钮恢复可点');
-        assert.equal(await card.locator('form[data-ft-form] input[name="passphrase"]').inputValue(), PASS_2, '口令保留以便重试');
         assert.equal(posts.filter(p => p.doi === DOI_TIMEOUT).length, 1);
         await page.evaluate(() => { window.__shortSubmitTimeout = false; });
         postPlan[DOI_TIMEOUT] = 'ok';
@@ -178,7 +170,6 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
         postPlan[DOI_BOTHFAIL] = '502';
         lookupPlan[DOI_BOTHFAIL] = 'fail500';
         await card.locator('[data-ft-action="open-form"]').click();
-        await card.locator('form[data-ft-form] input[name="passphrase"]').fill(PASS_3);
         await card.locator('form[data-ft-form] button[type="submit"]').click();
         await card.locator('form[data-ft-form] .ft-error', { hasText: '仍无法确认是否已提交，请稍后再点“刷新状态”核对，先不要重复提交' }).waitFor();
         assert.equal(await card.locator('form[data-ft-form] button[type="submit"]').isDisabled(), true, '双重失败后提交按钮保持禁用');
@@ -202,38 +193,30 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
         const card = page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_BAD2XX) + '"]');
         postPlan[DOI_BAD2XX] = 'bad2xx';
         await card.locator('[data-ft-action="open-form"]').click();
-        await card.locator('form[data-ft-form] input[name="passphrase"]').fill(PASS_4);
         await card.locator('form[data-ft-form] button[type="submit"]').click();
         await card.locator('form[data-ft-form] .ft-error', { hasText: '核对后确认没有提交上，可以重试' }).waitFor();
         assert.equal(await card.locator('form[data-ft-form] button[type="submit"]').isDisabled(), false);
       }
 
-      // 1e. 明确业务错误码 (403 pdf_passphrase_invalid) -> 保持现有行为，不额外查状态
+      // 1e. 明确业务错误码 (403 login_required) -> 保持现有行为，不额外查状态
       {
         const card = page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_INVALID) + '"]');
         postPlan[DOI_INVALID] = 'invalid';
         const lookupsBefore = doiLookupGets;
         await card.locator('[data-ft-action="open-form"]').click();
-        await card.locator('form[data-ft-form] input[name="passphrase"]').fill(PASS_5);
         await card.locator('form[data-ft-form] button[type="submit"]').click();
-        await card.locator('form[data-ft-form] .ft-error', { hasText: '全文口令不正确，请重新输入。' }).waitFor();
+        await card.locator('form[data-ft-form] .ft-error', { hasText: '请先通过实名访问验证登录，再提交全文获取申请。' }).waitFor();
         assert.equal(await card.locator('form[data-ft-form] button[type="submit"]').isDisabled(), false);
         assert.equal(doiLookupGets, lookupsBefore, '明确业务错误码不触发不确定核对查询');
       }
 
       for (const resolve of hungReleases) resolve();
-      const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, href: location.href }));
-      for (const secret of [PASS_1, PASS_2, PASS_3, PASS_4, PASS_5]) {
-        assert(!stored.includes(secret), '存储里没有口令');
-        assert(!consoleLines.some(l => l.includes(secret)), 'console 里没有口令');
-        assert(!requests.some(r => r.url.includes(secret)), 'URL 里没有口令');
-      }
       assert.deepEqual(errors, []);
       await context.close();
     }
 
     // =========================================================================
-    // Part 2 & Part 3: 后台刷新不收起/不丢口令与焦点 + 60 秒 TTL 节流
+    // Part 2 & Part 3: 后台刷新不收起/不丢表单与焦点 + 60 秒 TTL 节流
     // =========================================================================
     {
       const context = await browser.newContext();
@@ -248,10 +231,6 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       const DOI_ADDED_1 = '10.1234/resil.added1';
       const DOI_ADDED_2 = '10.1234/resil.added2';
       const DOI_ADDED_3 = '10.1234/resil.added3';
-
-      const PASS_CARD = 'fake-typed-pass';
-      const PASS_DL = 'fake-dl-typed-pass';
-      const PASS_DRAWER = 'fake-drawer-typed-pass';
 
       let page1Papers = [
         makePaper(DOI_A, 'Card A pending form', 'pending'),
@@ -278,7 +257,7 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
         if (u.origin !== origin) { errors.push('Unexpected origin ' + u.origin); return route.abort(); }
 
         if (u.pathname === '/api/ai' && u.searchParams.get('task') === 'status') {
-          return route.fulfill({ json: { ok: true, canGenerate: false, pdfSignedLink: true } });
+          return route.fulfill({ json: { ok: true, canGenerate: false } });
         }
         if (u.pathname === '/api/library') {
           if (u.searchParams.has('doi')) {
@@ -336,17 +315,12 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       }
       assert.equal(libraryListGets, 2, '60 秒内切回窗口不再翻页重拉补录列表');
 
-      // Part 2a: 展开卡片 A 的「获取全文」表单、输入口令并聚焦，61 秒后触发后台刷新（带新数据）
+      // Part 2a: 展开卡片 A 的「获取全文」确认表单并聚焦提交按钮，61 秒后触发后台刷新（带新数据）
       const cardA = page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_A) + '"]');
       const cardB = page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_B) + '"]');
       await cardA.locator('[data-ft-action="open-form"]').click();
-      const inputA = cardA.locator('form[data-ft-form] input[name="passphrase"]');
-      await inputA.fill(PASS_CARD);
-      await page.evaluate(id => {
-        const inp = document.querySelector('#articlesStream article[data-paper-id="' + id + '"] form[data-ft-form] input[name="passphrase"]');
-        inp.focus();
-        inp.setSelectionRange(4, 9);
-      }, paperId(DOI_A));
+      const submitA = cardA.locator('form[data-ft-form] button[type="submit"]');
+      await submitA.focus();
 
       page1Papers = [...page1Papers, makePaper(DOI_ADDED_1, 'Added paper 1 after TTL focus', 'pending')];
       await page.evaluate(() => {
@@ -356,33 +330,22 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       await page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_ADDED_1) + '"]').waitFor();
       assert.equal(libraryListGets, 4, '超过 60 秒 TTL 后 focus 恰好再拉一轮 2 页');
       assert.equal(await cardA.locator('form[data-ft-form]').isVisible(), true, '后台刷新后 Card A 表单仍展开');
-      assert.equal(await inputA.inputValue(), PASS_CARD, '后台刷新后 Card A 已输入口令不丢失');
-      const focusStateA = await page.evaluate(id => {
-        const inp = document.querySelector('#articlesStream article[data-paper-id="' + id + '"] form[data-ft-form] input[name="passphrase"]');
-        return { isActive: document.activeElement === inp, start: inp.selectionStart, end: inp.selectionEnd };
-      }, paperId(DOI_A));
-      assert.deepEqual(focusStateA, { isActive: true, start: 4, end: 9 }, 'Card A 口令框保持聚焦与光标选区');
+      assert.equal(await page.evaluate(id => document.activeElement === document.querySelector('#articlesStream article[data-paper-id="' + id + '"] form[data-ft-form] button[type="submit"]'), paperId(DOI_A)), true, 'Card A 确认按钮保持聚焦');
       assert.equal(await cardB.locator('form[data-ft-form]').isVisible(), false, '另一篇卡片 B 表单仍保持收起');
-      assert.equal(await cardB.locator('form[data-ft-form] input[name="passphrase"]').inputValue(), '', '另一篇卡片 B 不会串值');
 
       // 刚刷新完 60 秒内再发 focus 不再翻页
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
       await page.waitForTimeout(80);
       assert.equal(libraryListGets, 4);
 
-      // Part 2b: 阅读台 #drawerFulltext 内「获取全文」表单展开、输入、聚焦，后台刷新后保留
+      // Part 2b: 阅读台 #drawerFulltext 内「获取全文」表单展开、聚焦，后台刷新后保留
       assert.equal(await page.locator('form[data-ft-dl-form], #drawerPdfForm').count(), 0, '已移除签名短链下载口令表单');
       await cardB.locator('[data-action="open-drawer"]').first().click();
       await page.locator('#drawerFulltext [data-ft-action="open-form"]').click();
       const drawerFtForm = page.locator('#drawerFulltext form[data-ft-form]');
       await drawerFtForm.waitFor();
-      const drawerInput = drawerFtForm.locator('input[name="passphrase"]');
-      await drawerInput.fill(PASS_DRAWER);
-      await page.evaluate(() => {
-        const inp = document.querySelector('#drawerFulltext form[data-ft-form] input[name="passphrase"]');
-        inp.focus();
-        inp.setSelectionRange(2, 6);
-      });
+      const drawerSubmit = drawerFtForm.locator('button[type="submit"]');
+      await drawerSubmit.focus();
       page1Papers = [...page1Papers, makePaper(DOI_ADDED_3, 'Added paper 3 for drawer snapshot', 'pending')];
       await page.evaluate(() => {
         window.__testOffsetMs += 61000;
@@ -391,8 +354,7 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       await page.locator('#articlesStream article[data-paper-id="' + paperId(DOI_ADDED_3) + '"]').waitFor();
       assert.equal(libraryListGets, 6);
       assert.equal(await drawerFtForm.isVisible(), true, '后台刷新后阅读台获取全文表单仍展开');
-      assert.equal(await drawerInput.inputValue(), PASS_DRAWER, '后台刷新后阅读台口令保留');
-      assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#drawerFulltext form[data-ft-form] input[name="passphrase"]')), true, '阅读台输入框保持聚焦');
+      assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#drawerFulltext form[data-ft-form] button[type="submit"]')), true, '阅读台确认按钮保持聚焦');
       await page.locator('#drawerCloseBtn').click();
 
       // Part 3c: 用户点「刷新补录 / 重试加载 ([data-action="refresh-doi-library"])」不受 60s TTL 限制
@@ -410,12 +372,6 @@ const LIST_URL = '/?mode=library&lane=all&range=all&maintainer=0';
       await page.locator('[data-action="refresh-doi-library"]').waitFor({ state: 'detached' });
       assert.equal(libraryListGets, 9, '手动点击刷新补录按钮不受 60s TTL 限制');
 
-      const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie, href: location.href }));
-      for (const secret of [PASS_CARD, PASS_DL, PASS_DRAWER]) {
-        assert(!stored.includes(secret), '存储里没有口令');
-        assert(!consoleLines.some(l => l.includes(secret)), 'console 里没有口令');
-        assert(!requests.some(r => r.url.includes(secret)), 'URL 里没有口令');
-      }
       assert.deepEqual(errors, []);
       await context.close();
     }

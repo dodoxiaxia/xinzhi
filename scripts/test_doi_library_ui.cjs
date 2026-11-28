@@ -78,7 +78,7 @@ async function helpers() {
   assert.equal(c.LIBRARY.papers.filter(p => p.doi === '10.1234/new').length, 1, 'Aliases and repeated pages deduplicate');
   const pending = c.LIBRARY.papers.find(p => p.doi === '10.1234/new');
   const none = c.pdfDownloadLink(pending);
-  assert(!none.includes('未申请') && !none.includes('ft-badge-none')); assert(none.includes('data-ft-action="open-form"') && none.includes('>获取全文<')); assert(none.includes('data-mode="submit"') && none.includes('type="password"'));
+  assert(!none.includes('未申请') && !none.includes('ft-badge-none')); assert(none.includes('data-ft-action="open-form"') && none.includes('>获取全文<')); assert(none.includes('data-mode="submit"') && !none.includes('type="password"'));
   assert(!none.includes('/api/acquire?doi='), 'the request is made in place; the card no longer links to another page'); assert.equal(c.pdfDownloadUrl(pending), '');
   c.mergeSupplementalPaper(apiPaper('10.1234/manual', 'Manual clinical title', 'manual_needed'));
   const manual = c.LIBRARY.papers.find(p => p.doi === '10.1234/manual');
@@ -248,7 +248,7 @@ async function searchFill(page, text) {
   await page.route('**/*', async route => {
     const req = route.request(), u = new URL(req.url()); requests.push({ pathname: u.pathname, method: req.method(), query: u.search });
     if (req.method() === 'POST') {
-      // The only writes the page may make are the two in-place submit routes, and only after the reader typed a passphrase.
+      // The only writes the page may make are the two in-place submit routes, after Access-gated form confirmation.
       assert(['/api/acquire', '/api/muse/retry'].includes(u.pathname) && u.pathname !== '', 'Unexpected POST ' + u.pathname);
       const key = u.searchParams.get('doi'); posts.push({ pathname: u.pathname, doi: key, body: req.postData() });
       const job = { id: '00000000-0000-4000-8000-0000000000aa', doi: key, state: 'queued', stage: 'queued' }; jobs.set(key, job);
@@ -309,11 +309,12 @@ async function searchFill(page, text) {
     assert.equal(await page.locator('#articlesStream a[href*="/api/fulltext"]').count(), 0);
     assert.equal(await page.locator('#articlesStream a[href*="/api/acquire"]').count(), 0, 'no link leaves the page to request the full text');
     assert.equal(await page.locator('#articlesStream .ft-actions .btn-primary:visible').count(), 1, 'exactly one primary button');
-    assert.equal(posts.length, 0, 'nothing is sent before the reader submits the passphrase');
+    assert.equal(posts.length, 0, 'nothing is sent before the reader confirms submission');
     await page.getByRole('button', { name: '获取全文', exact: true }).click();
-    await page.locator('#articlesStream .ft-form[data-ft-form] input[type="password"]').fill('test-pass'); await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
+    assert.equal(await page.locator('#articlesStream .ft-form[data-ft-form] input[type="password"]').count(), 0, 'no passphrase input in Policy B form');
+    await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
     await page.locator('#articlesStream .ft-status.ft-queued').waitFor();
-    assert.equal(posts.length, 1); assert.deepEqual(posts[0], { pathname: '/api/acquire', doi: '10.1234/pending', body: 'passphrase=test-pass' });
+    assert.equal(posts.length, 1); assert.equal(posts[0].pathname, '/api/acquire'); assert.equal(posts[0].doi, '10.1234/pending'); assert(!posts[0].body);
     assert.equal(new URL(page.url()).searchParams.get('q'), '10.1234/pending', 'submitting happens in place, with no navigation');
     jobs.delete('10.1234/pending');
     records.set('10.1234/pending', apiPaper('10.1234/pending', 'Pending clinical title'));
@@ -326,9 +327,11 @@ async function searchFill(page, text) {
     jobs.set('10.1234/mfail', { id: '00000000-0000-4000-8000-000000000002', doi: '10.1234/mfail', state: 'failed', stage: 'failed' });
     await searchFill(page, '10.1234/mfail'); await page.locator('.doi-empty .ft-status.ft-failed').waitFor();
     await page.getByRole('button', { name: '重新获取全文', exact: true }).click();
-    await page.locator('#articlesStream .ft-form[data-ft-form] input[type="password"]').fill('test-pass'); await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
+    await page.locator('#articlesStream .ft-form[data-ft-form] button[type="submit"]').click();
     await page.locator('#articlesStream .ft-status.ft-queued').waitFor();
-    assert.deepEqual(posts[1], { pathname: '/api/muse/retry', doi: '10.1234/mfail', body: 'passphrase=test-pass' }, 'a Muse-mode retry goes to /api/muse/retry');
+    assert.equal(posts[1].pathname, '/api/muse/retry', 'a Muse-mode retry goes to /api/muse/retry');
+    assert.equal(posts[1].doi, '10.1234/mfail');
+    assert(!posts[1].body);
     jobs.delete('10.1234/mfail');
     await searchFill(page, '10.1234/unknown'); await page.locator('.doi-empty').waitFor();
     await page.locator('.doi-empty .ft-status.ft-none').waitFor(); assert.equal(await page.locator('.doi-empty a[href^="/api/acquire"]').count(), 0); await page.getByRole('button', { name: '获取全文', exact: true }).waitFor();
@@ -378,7 +381,7 @@ async function searchFill(page, text) {
     assert.equal(await page.locator('#drawerFulltext a[href="/api/fulltext?doi=10.1234%2Fjob"]').count(), 1, 'The drawer uses the current paper, not the previous DOI');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= 322), 'Institution and download buttons fit the mobile drawer');
     await page.locator('#drawerCloseBtn').click();
-    assert.equal(requests.filter(request => request.method === 'POST').length, 2, 'Polling never submits again; only the two typed-passphrase submits were sent');
+    assert.equal(requests.filter(request => request.method === 'POST').length, 2, 'Polling never submits again; only the two confirmed submits were sent');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= 322), 'Background status fits mobile screen');
     records.set('10.1001/proto.ready', apiPaper('10.1001/proto.ready', 'Ready filter title', 'available'));
     records.set('10.1001/proto.queued', apiPaper('10.1001/proto.queued', 'Queued filter title', 'pending'));

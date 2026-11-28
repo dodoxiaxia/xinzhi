@@ -210,9 +210,8 @@ function assertWeek(write) { assert(write && write.opts && write.opts.expiration
 function humanUpload(h, paperDoi, bytes) {
   const body = new FormData();
   body.append('pdf', new Blob([bytes], {type:'application/pdf'}), 'paper.pdf');
-  body.append('passphrase', 'synthetic-passphrase');
   return h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(paperDoi), {
-    method:'POST',body,headers:{accept:'application/json','cf-connecting-ip':ip}
+    method:'POST',body,headers:h.accessHeaders({accept:'application/json','cf-connecting-ip':ip})
   }), h.env);
 }
 async function review(h, body) {

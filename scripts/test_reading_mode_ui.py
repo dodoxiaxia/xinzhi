@@ -102,8 +102,7 @@ def verify_viewport(browser, base, width, height, output):
         if path == '/api/ai' and parse_qs(url.query).get('k') == ['doi:' + PAPERS[0]['doi']] and 'task=study' in url.query:
             return route.fulfill(json={'ok': True, 'found': True, 'canGenerate': False, 'study': study()})
         if path.startswith('/api/'):
-            return route.fulfill(json={'ok': True, 'found': False, 'canGenerate': False,
-                                       'pdfSignedLink': True, 'papers': []})
+            return route.fulfill(json={'ok': True, 'found': False, 'canGenerate': False, 'papers': []})
         if url.hostname == 'www.ebi.ac.uk':
             return route.fulfill(json={'resultList': {'result': []}})
         if not route.request.url.startswith(base):

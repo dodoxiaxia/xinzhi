@@ -10,9 +10,9 @@
   - 访问 `/api/pdf`、`/api/fulltext`（`GET` / `POST`）及带下载参数的 `/api/acquire?download=1` 时，Worker 优先验证 Cloudflare Access JWT（`cf-access-jwt-assertion` RS256 验签 + `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` + `ACCESS_ALLOWED_EMAILS` 白名单），未配置、未登录或验签失败一律返回 `403 login_required`，已验签但不在名单内返回 `403 access_denied`（在 `handlePdf` 中该检查位于 `PDF_LIBRARY` 查找之前，防止匿名探测 ID）。
   - 每次成功下载与被拒请求均通过 `PDF_AUDIT_DB` 与 `AUDIT_HASH_SALT` 写入 `pdf_download_audit`（见 `d1/pdf_download_audit.sql`）；`email_hash` 仅存已验签邮箱的 24 位加盐 SHA-256 短哈希（匿名记 `'anon'`），不存明文邮箱、不存 IP。审计未配置或 D1 写入失败一律 fail-closed 返回 `503 audit_unavailable`，绝不输出 PDF 字节。
   - `POST` 请求继续保留同源/Fetch-Site 检查。
-- **口令过渡开关与同一步拆除说明**：
-  - 变量 `PDF_PASSPHRASE_ROLLBACK` 仅作上线切换极端应急过渡，**默认关闭**。只有当 `!accessConfig(env).configured` 且 `PDF_PASSPHRASE_ROLLBACK === 'true'` 时，才临时回退到旧共享口令 `PDF_DOWNLOAD_PASSPHRASE` 表单/校验；**一旦 Access 三项变量配置完整，即使设置该开关也绝不接受口令**。
-  - 在上线政策 B 的**同一步**，必须在 Cloudflare Production 环境中关闭并删除 `PDF_SIGNED_LINK`、删除 Secret `PDF_DOWNLOAD_PASSPHRASE`，并移除过渡开关 `PDF_PASSPHRASE_ROLLBACK`。
+- **退役共享口令与签名短链**：
+  - 代码已彻底移除 `PDF_DOWNLOAD_PASSPHRASE` 共享口令下载分支及过渡开关，任何情况下均不再接受口令；300 秒签名短链（`PDF_SIGNED_LINK`）已永久下线。
+  - 在上线政策 B 的**同一步**，必须在 Cloudflare Production 环境中关闭并删除 `PDF_SIGNED_LINK` 与 Secret `PDF_DOWNLOAD_PASSPHRASE`。
 
 服务端只接受现有文献库中的 ID，按 DOI 精确匹配；无 DOI 时仅接受唯一的完全相同题名（忽略大小写和连续空白），不用模糊匹配。有 DOI 的条目不回退到题名。索引和单篇 PDF 固定在同一 GitHub commit。匹配歧义、异常校验记录、非 PDF 或缺少全文时拒绝下载并提示官网入口。下载响应为 `application/pdf` 与 attachment，支持中文文件名，并禁止缓存（`Cache-Control: private, no-store`）。
 
@@ -56,10 +56,9 @@ v14.1 增加独立的[按 DOI 获取与补录](DOI按需全文与补录.md)。�
 | `ACCESS_ALLOWED_EMAILS` | 允许下载站内全文 PDF 的成员邮箱白名单（逗号、分号或空白分隔；留空全员拒绝） |
 | `PDF_AUDIT_DB` | D1 绑定；指向建有 `pdf_download_audit` 表（`d1/pdf_download_audit.sql`）的 D1 数据库 |
 | `AUDIT_HASH_SALT` | **必需** Secret；用于对已验签邮箱与 User-Agent 计算不可逆加盐短哈希 |
-| `PDF_PASSPHRASE_ROLLBACK` | 可选过渡回滚开关，默认关；仅在 Access 未配置完整且显式设为 `true` 时作应急过渡，上线完成同一步须删除 |
-| `PDF_DOWNLOAD_PASSPHRASE` | 旧共享口令 Secret；**上线政策 B 同一步须删除**（不再接受共享口令） |
+| `PDF_DOWNLOAD_PASSPHRASE` | 旧共享口令 Secret；**上线政策 B 同一步须删除**（代码已彻底移除口令校验） |
 
-下载端点必须配置 Cloudflare Access 应用保护（覆盖 `/api/pdf*`、`/api/fulltext*` 及对应内部入口，且 **`*.pages.dev` 默认域名必须同步受 Access 保护或关闭**，同时确认未误拦公开页面与只读 `/api/ql`、`/api/ai` GET 缓存）。具体操作与灰度验收见 [上线清单-全文PDF政策B](上线清单-全文PDF政策B.md)。
+下载端点必须配置 Cloudflare Access 应用保护：必须逐条使用精确路径（`/api/pdf`、`/api/fulltext`、`/api/fulltext-source`、`/api/acquire/retry`、`/api/muse/retry`、`/api/muse/reader-upload` 等，**严禁使用 `/api/fulltext*` 或 `/api/muse*` 通配以免误伤 `/api/fulltext-worker`、`/api/fulltext-import`、`/api/fulltext-pending` 与机器/Muse 队列接口**），且 **`*.pages.dev` 默认域名必须同步受 Access 保护或关闭**，同时确认未误拦公开页面与只读 `/api/ql`、`/api/ai` GET 缓存。具体精确路径清单、机器接口回归核对项与灰度验收见 [上线清单-全文PDF政策B](上线清单-全文PDF政策B.md)。
 
 GitHub 只读凭据通过 GitHub/Cloudflare 的受保护界面配置，不写入聊天、仓库或静态文件。缺少下载开关、GitHub 凭据、Access 配置或 D1 审计绑定时均 fail-closed 拒绝下载。
 
@@ -68,7 +67,7 @@ GitHub 只读凭据通过 GitHub/Cloudflare 的受保护界面配置，不写入
 1. 打开[已预填的 GitHub fine-grained token 创建页](https://github.com/settings/personal-access-tokens/new?name=xinzhi-pdf-readonly&description=Read%20PDF%20library%20for%20dryz-xinzhi%3B%20select%20only%20dodoxiaxia%2FAI-.&target_name=dodoxiaxia&expires_in=90&contents=read)。模板设置资源所有者 `dodoxiaxia`、有效期 90 天和 `Contents: Read-only`。GitHub 不支持通过该模板预选单个仓库，仍需在页面选择 **Only select repositories**，并只选 **AI-**。`Metadata: Read-only` 自动附带，不添加其他权限。确认后点击 **Generate token**。
 2. 在 [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 打开 `dryz-xinzhi`，进入 **Settings → Variables and Secrets**，选择 **Production** 环境。
 3. 新增 `GITHUB_LIBRARY_TOKEN`，将刚生成的令牌直接粘贴到该界面，选择 **Encrypt / Secret** 后保存；不要通过聊天、源码、普通文本变量或 workflow 输入传递令牌。当前方案不需要在 GitHub Actions 中另存这份令牌。
-4. 在同一环境完成 `PDF_DOWNLOAD_ENABLED=true`、`PDF_AUDIT_DB`（Bindings）、`AUDIT_HASH_SALT`（Secret）、`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`、`ACCESS_ALLOWED_EMAILS` 配置，并在同一步删除 `PDF_SIGNED_LINK`、`PDF_DOWNLOAD_PASSPHRASE` 与 `PDF_PASSPHRASE_ROLLBACK`。Preview 环境不自动复制这些配置。
+4. 在同一环境完成 `PDF_DOWNLOAD_ENABLED=true`、`PDF_AUDIT_DB`（Bindings）、`AUDIT_HASH_SALT`（Secret）、`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`、`ACCESS_ALLOWED_EMAILS` 配置，并在同一步删除 `PDF_SIGNED_LINK` 与 `PDF_DOWNLOAD_PASSPHRASE`。Preview 环境不自动复制这些配置。
 5. 保存配置后，通过现有 `daily-refresh` 发布流程部署包含政策 B 的版本。部署后按 [上线清单-全文PDF政策B](上线清单-全文PDF政策B.md) 逐项验证匿名拒放、未在名单拒放、短链参数拒放与实名下载及 D1 审计行写入。
 
 配置入口与权限依据：[GitHub 令牌和模板说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)、[Cloudflare Pages 变量与 Secret 说明](https://developers.cloudflare.com/pages/functions/bindings/#secrets)。

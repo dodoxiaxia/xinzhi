@@ -12,8 +12,12 @@ const original = Buffer.from('%PDF-1.7\nSynthetic reader copy\n' + 'x'.repeat(52
 async function create(options = {}) {const h = await setup(options);h.context.DecompressionStream = DecompressionStream;h.env.MUSE_FULLTEXT_ENABLED = 'true';h.env.MUSE_FULLTEXT_KEY = secret;return h;}
 function form(fields) {const data = new FormData();for (const [k,v] of fields) data.append(k,v);return data;}
 function readerUpload(h,options = {}) {
-  const body = options.body || form([['pdf',new Blob([options.bytes || original],{type:'application/pdf'}),'paper.pdf'],['passphrase',options.passphrase || 'synthetic-passphrase']]);
-  return h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(doi),{method:'POST',body,headers:{accept:options.accept || 'application/json',...(options.headers || {})}}),h.env);
+  const body = options.body || form([['pdf',new Blob([options.bytes || original],{type:'application/pdf'}),'paper.pdf']]);
+  const headers = {accept:options.accept || 'application/json',...(options.headers || {})};
+  if (options.accessJwt !== null && !Object.prototype.hasOwnProperty.call(headers,'cf-access-jwt-assertion')) {
+    Object.assign(headers, h.accessHeaders({}, options.claims));
+  }
+  return h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(doi),{method:'POST',body,headers}), options.env ? {...h.env, ...options.env} : h.env);
 }
 async function claimMuse(h) {return h.context.worker.fetch(new Request(base + '/api/muse/claim',{method:'POST',headers:{authorization:'Bearer ' + secret,'content-type':'application/json'},body:'{}'}),h.env);}
 async function review(h,body) {
@@ -22,25 +26,31 @@ async function review(h,body) {
 }
 const job = h => JSON.parse(h.values.get('library:muse-job:' + doi));
 (async () => {
-  // The upload page is a plain form and never asks Muse or a publisher for anything.
+  // The upload page requires Access authorization before returning the upload form (and never asks Muse or a publisher for anything).
   let h = await create();
-  const page = await h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(doi),{headers:{accept:'text/html'}}),h.env);
+  const anonPage = await h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(doi),{headers:{accept:'text/html'}}),h.env);
+  const anonHtml = await anonPage.text();
+  assert.equal(anonPage.status,403); assert(anonHtml.includes('内部访问验证')); assert(!anonHtml.includes('<form'));
+  const outsiderPage = await h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(doi),{headers:h.accessHeaders({accept:'text/html'},{email:'outsider@example.com'})}),h.env);
+  assert.equal(outsiderPage.status,403); assert(!(await outsiderPage.text()).includes('<form'));
+  const page = await h.context.worker.fetch(new Request(base + '/api/muse/reader-upload?doi=' + encodeURIComponent(doi),{headers:h.accessHeaders({accept:'text/html'})}),h.env);
   const pageHtml = await page.text();
-  assert.equal(page.status,200); assert(pageHtml.includes('enctype="multipart/form-data"')); assert(pageHtml.includes('type="file"')); assert(!/<script\b/i.test(pageHtml));
+  assert.equal(page.status,200); assert(pageHtml.includes('enctype="multipart/form-data"')); assert(pageHtml.includes('type="file"')); assert(!pageHtml.includes('type="password"')); assert(!/<script\b/i.test(pageHtml));
   assert.equal(h.calls.length,0); assert.equal(h.writes.length,0);
 
-  // Wrong passphrase, cross-site posts and non-PDF files are refused before anything is stored.
-  await error(await readerUpload(h,{passphrase:'wrong'}),403,'pdf_passphrase_invalid');
-  const retryPage = await readerUpload(h,{passphrase:'wrong',accept:'text/html'}); assert.equal(retryPage.status,403); assert((await retryPage.text()).includes('全文口令不正确'));
+  // Unauthenticated, non-allowlisted, cross-site posts and non-PDF files are refused before anything is stored.
+  await error(await readerUpload(h,{accessJwt:null}),403,'login_required');
+  await error(await readerUpload(h,{claims:{email:'outsider@example.com'}}),403,'access_denied');
+  const retryPage = await readerUpload(h,{accessJwt:null,accept:'text/html'}); assert.equal(retryPage.status,403); assert((await retryPage.text()).includes('内部访问验证'));
   await error(await readerUpload(h,{headers:{'sec-fetch-site':'cross-site'}}),403,'pdf_origin');
   await error(await readerUpload(h,{bytes:Buffer.from('<html>' + 'x'.repeat(60000) + '</html>')}),415,'muse_bad_pdf');
   await error(await readerUpload(h,{bytes:Buffer.from('%PDF-1.7\nsmall\n%%EOF\n')}),413,'muse_bad_pdf');
   await error(await readerUpload(h,{headers:{'content-length':String(20 * 1024 * 1024 + 65536 + 1)}}),413,'file_too_large');
-  await error(await readerUpload(h,{body:form([['pdf',new Blob([original]),'a.pdf'],['passphrase','synthetic-passphrase'],['extra','x']])}),400,'pdf_bad_form');
+  await error(await readerUpload(h,{body:form([['pdf',new Blob([original]),'a.pdf'],['extra','x']])}),400,'pdf_bad_form');
   assert.equal(h.writes.filter(w => w.key.startsWith('library:muse')).length,0);
 
-  // A reader upload with no earlier request saves the official bibliography and goes to quarantine.
-  const accepted = await readerUpload(h); assert.equal(accepted.status,202);
+  // A reader upload with no earlier request (and PDF_DOWNLOAD_PASSPHRASE removed) saves the official bibliography and goes to quarantine.
+  const accepted = await readerUpload(h,{env:{PDF_DOWNLOAD_PASSPHRASE:undefined}}); assert.equal(accepted.status,202);
   const intake = await accepted.json(); assert.equal(intake.job.stage,'verifying'); assert.equal(intake.status,'pending'); assert(intake.job.message.includes('上传的 PDF'));
   assert.equal(intake.archive.sides.drive,'pending','a reader upload is not a Drive copy');
   assert.equal(job(h).source,'reader_upload'); assert(!('driveFileId' in job(h)));

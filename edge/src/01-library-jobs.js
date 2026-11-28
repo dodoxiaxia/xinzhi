@@ -83,9 +83,32 @@ function libraryConfig(env) {
   if (!env.QL_KV) libraryFail('library_not_configured', 503);
   if (env.PDF_DOWNLOAD_ENABLED !== 'true') libraryFail('library_disabled', 503);
 }
-async function libraryAuthorize(request, env, url) {
+function libraryAuditDoi(request) {
+  try {
+    const url = new URL(request.url);
+    const values = url.searchParams.getAll('doi');
+    return values.length === 1 ? libraryDoi(values[0]) : '';
+  } catch {
+    return '';
+  }
+}
+async function libraryAuthorize(request, env, url, auditMeta = null) {
   libraryOrigin(request, url);
-  await pdfVerifyPassphrase(await pdfReadPassphrase(request), env, request);
+  const auth = await verifyAccessIdentity(request, env);
+  if (!auth.ok) {
+    if (auditMeta && auditMeta.entryType) {
+      await pdfAuditRecordBestEffort(env, {
+        request,
+        email: auth.error === 'access_denied' ? (auth.email || '') : '',
+        doi: auditMeta.doi || '',
+        id: auditMeta.id || '',
+        resultCode: auth.error,
+        entryType: auditMeta.entryType
+      });
+    }
+    pdfFail(auth.error, auth.status);
+  }
+  return auth;
 }
 function libraryOrigin(request, url) {
   const site = request.headers.get('sec-fetch-site');
@@ -132,12 +155,20 @@ function libraryRetryResponse(response, retryAfter) {
 function libraryRetryLink(doi, route = '/api/acquire') {
   return doi ? '<p><a href="' + route + '?doi=' + pdfEscape(encodeURIComponent(doi)) + '">' + (route === '/api/fulltext' ? '再次下载 PDF' : '再次获取全文') + '</a></p>' : '';
 }
-function libraryForm(doi, route, invalid = false, retryAfter = 0, manual = false, institution = false) {
+function libraryForm(doi, route, retryAfter = 0, manual = false, institution = false, canDownload = true) {
+  if (!canDownload) {
+    const publicNotice = institution
+      ? '公开页仅提供出版社链接；需实名登录后再提交机构获取或下载站内全文 PDF。'
+      : manual
+      ? '题录已保存，全文暂不可下载。公开页仅提供出版社链接；需实名登录后再检查或下载站内全文 PDF。'
+      : '公开页仅提供出版社链接；需实名登录后再提交全文获取或下载站内全文 PDF。';
+    return libraryRetryResponse(pdfHtml('<p role="status">' + publicNotice + '</p>' + (libraryRetryInfo(retryAfter).retryAfterSeconds ? libraryRetryHint(retryAfter) : '') + pdfOfficialLink(doi), 200, route === '/api/acquire' ? '按 DOI 获取并入库' : 'PDF 下载', doi), retryAfter);
+  }
   const notice = institution && route === '/api/acquire'
-    ? '输入全文口令，先检查已有文件；缺全文时交给后台机构流程。需要重新登录时，任务会保留并显示处理状态。'
-    : manual ? '题录已保存，全文暂不可下载，需要维护者处理。维护者登记全文后，可输入口令检查已有全文；只查询私有索引，不会再次向出版社下载（机构授权执行桥尚未接通）。等待不会自动获取。'
-    : route === '/api/acquire' ? '输入一次全文口令，优先复用已有全文，再查询合法开放全文。取得 PDF 后保存题录并直接下载；需要订阅权限时显示待授权状态。' : '输入全文口令即可下载已获取的 PDF。';
-  return libraryRetryResponse(pdfHtml('<p' + (invalid ? ' role="alert"' : '') + '>' + (invalid ? '全文口令不正确，请重新输入。' : notice) + '</p>' + (libraryRetryInfo(retryAfter).retryAfterSeconds ? libraryRetryHint(retryAfter) : '') + '<form method="post" action="' + route + '?doi=' + pdfEscape(encodeURIComponent(doi)) + (route === '/api/acquire' ? '&amp;download=1' : '') + '"><p><label for="passphrase">全文口令</label><br><input id="passphrase" name="passphrase" type="password" maxlength="256" autocomplete="current-password" required autofocus></p><button type="submit">' + (institution && route === '/api/acquire' ? '获取全文并查看进度' : manual ? '检查已归档全文' : route === '/api/acquire' ? '获取、保存并下载 PDF' : '下载 PDF') + '</button></form>' + pdfOfficialLink(doi), invalid ? 403 : 200, route === '/api/acquire' ? '按 DOI 获取并入库' : 'PDF 下载', doi), retryAfter);
+    ? '需实名登录后提交请求，先检查已有文件；缺全文时交给后台机构流程。需要重新登录时，任务会保留并显示处理状态。'
+    : manual ? '题录已保存，全文暂不可下载，需要维护者处理。维护者登记全文后，实名登录成员可点击下方按钮检查已有全文；只查询私有索引，不会再次向出版社下载（机构授权执行桥尚未接通）。等待不会自动获取。'
+    : route === '/api/acquire' ? '需实名登录后提交：优先复用已有全文，再查询合法开放全文。取得 PDF 后保存题录并直接下载；需要订阅权限时显示待授权状态。' : '需实名登录后即可下载已获取的 PDF。';
+  return libraryRetryResponse(pdfHtml('<p>' + notice + '</p>' + (libraryRetryInfo(retryAfter).retryAfterSeconds ? libraryRetryHint(retryAfter) : '') + '<form method="post" action="' + route + '?doi=' + pdfEscape(encodeURIComponent(doi)) + (route === '/api/acquire' ? '&amp;download=1' : '') + '"><button type="submit" class="primary">' + (institution && route === '/api/acquire' ? '获取全文并查看进度' : manual ? '检查已归档全文' : route === '/api/acquire' ? '获取、保存并下载 PDF' : '下载 PDF') + '</button></form>' + pdfOfficialLink(doi), 200, route === '/api/acquire' ? '按 DOI 获取并入库' : 'PDF 下载', doi), retryAfter);
 }
 function libraryArchiveStatus() {
   return { scope:'website_cache', state:'not_confirmed', complete:false, executionClaimed:false, ledgerChecked:false, sides:{github:'pending',drive:'pending',mac:'pending'} };
@@ -160,7 +191,7 @@ async function pdfAuditFinalize(env, request, auditCtx, { doi = '', id = '', res
     entryType: auditCtx.entryType
   });
 }
-async function libraryAcquireResult(request, env, paper, download, error = '', cached = false, retryAfter = 0, auditCtx = null) {
+async function libraryAcquireResult(request, env, paper, download, error = '', cached = false, retryAfter = 0, auditCtx = null, canDownload = true) {
   if (download && paper.fulltextStatus === 'available') {
     const record = await libraryGet(env.QL_KV, LIBRARY_PREFIX + paper.doi);
     const current = libraryPaper(record, paper.doi);
@@ -170,25 +201,24 @@ async function libraryAcquireResult(request, env, paper, download, error = '', c
     return response;
   }
   await pdfAuditFinalize(env, request, auditCtx, { doi: paper.doi, id: paper.id, resultCode: paper.fulltextStatus || error || 'unknown' });
-  return libraryResult(request, paper, error, cached, retryAfter, env);
+  return libraryResult(request, paper, error, cached, retryAfter, env, canDownload);
 }
-function libraryDownloadForm(doi) {
-  // Same protected POST as /api/fulltext; the passphrase never appears in a URL.
-  return '<form method="post" action="/api/fulltext?doi=' + pdfEscape(encodeURIComponent(doi)) + '"><p><label for="passphrase">全文口令</label><br><input id="passphrase" name="passphrase" type="password" maxlength="256" autocomplete="current-password" required autofocus></p><button type="submit">下载 PDF</button></form>';
-}
-function libraryResult(request, paper, error = '', cached = false, retryAfter = 0, env = null) {
+function libraryResult(request, paper, error = '', cached = false, retryAfter = 0, env = null, canDownload = false) {
   const status = paper.fulltextStatus;
   if (['manual_needed','review'].includes(status)) retryAfter = 0;
-  const downloadUrl = status === 'available' ? '/api/fulltext?doi=' + encodeURIComponent(paper.doi) : '';
-  if (!(request.headers.get('accept') || '').includes('text/html')) return libraryRetryResponse(json({ ok:true, paper, status, cached, archive:libraryArchiveStatus(), ...(error ? { error } : {}), ...(downloadUrl ? { downloadUrl } : libraryRetryInfo(retryAfter)) }, status === 'available' ? 200 : 202), retryAfter);
-  const message = status === 'available' ? '全文已通过网站核验，可以下载。' : status === 'review' ? '题录已保留，全文来源关联需要核验，暂不提供下载。等待不代表核验会自动完成。' : '题录已保存，尚未取得可下载 PDF。题录保存不代表全文入库。';
+  const downloadUrl = status === 'available' && canDownload ? '/api/fulltext?doi=' + encodeURIComponent(paper.doi) : '';
+  if (!(request.headers.get('accept') || '').includes('text/html')) return libraryRetryResponse(json({ ok:true, paper, status, cached, archive:libraryArchiveStatus(), ...(error ? { error } : {}), ...(downloadUrl ? { downloadUrl } : status === 'available' ? {} : libraryRetryInfo(retryAfter)) }, status === 'available' ? 200 : 202), retryAfter);
+  const message = status === 'available'
+    ? (canDownload ? '全文已通过网站核验，可以下载。' : '全文已收录。公开页仅提供出版社链接；需实名登录后下载站内全文 PDF。')
+    : status === 'review' ? '题录已保留，全文来源关联需要核验，暂不提供下载。等待不代表核验会自动完成。' : '题录已保存，尚未取得可下载 PDF。题录保存不代表全文入库。';
   const action = status === 'manual_needed' ? '<p class="next">需要人工处理：当前没有可用的 PDF 来源，需维护者核对已有文件是否登记。订阅全文的机构授权执行桥尚未接通，等待或反复提交不会自动取得全文。维护者登记后，可用下方入口检查（只查已登记文件，不再向出版社下载）。</p><p><a href="/api/acquire/retry?doi=' + pdfEscape(encodeURIComponent(paper.doi)) + '">检查已登记的全文</a></p>' : status === 'review' ? '<p class="next">需维护者核验来源对应后再处理，无需重复提交。</p>' : libraryRetryHint(retryAfter) + libraryRetryLink(paper.doi);
-  const downloadAction = downloadUrl ? (pdfPassphraseRollbackMode(env) ? libraryDownloadForm(paper.doi) : '<p><a class="primary" href="' + pdfEscape(downloadUrl) + '">下载 PDF</a></p>') : action;
+  const downloadAction = status === 'available'
+    ? (downloadUrl ? '<p><a class="primary" href="' + pdfEscape(downloadUrl) + '">下载 PDF</a></p>' : '')
+    : action;
   return libraryRetryResponse(pdfHtml('<p role="status">' + message + '</p><p>' + pdfEscape(paper.title) + '</p>' + downloadAction + '<p>文件核验只确认 DOI、题名与页面完整，不代表医学审阅。</p>' + pdfOfficialLink(paper.doi), status === 'available' ? 200 : 202, '全文获取结果', paper.doi), retryAfter);
 }
 function libraryError(request, error, doi = '', route = '') {
   if (error instanceof PdfFailure) {
-    if (error.code === 'pdf_passphrase_invalid' && doi && (request.headers.get('accept') || '').includes('text/html')) return libraryForm(doi, route, true);
     return pdfError(request, error.code, error.status, doi, error.diagnostic);
   }
   const code = error instanceof LibraryFailure ? error.code : 'library_server', status = error instanceof LibraryFailure ? error.status : 500;
@@ -571,10 +601,10 @@ function fulltextPublicJob(record, doi = '') {
   return { id:job.id, doi:job.doi, state, attempts:job.attempts, createdAt:new Date(job.createdAt).toISOString(), updatedAt:new Date(job.updatedAt).toISOString(),
     message:messages[state], ...(['queued','running'].includes(state) ? { nextCheckSeconds:15 } : {}), ...(state === 'queued' && job.nextAttemptAt > Date.now() ? { nextAttemptAt:new Date(job.nextAttemptAt).toISOString() } : {}) };
 }
-function fulltextJobResponse(request, record, paper = null, env = null) {
+function fulltextJobResponse(request, record, paper = null, env = null, canDownload = false) {
   const job = fulltextPublicJob(record, record.doi), active = ['queued','running'].includes(job.state);
-  if (paper && paper.fulltextStatus === 'available') return libraryResult(request, paper, '', true, 0, env);
-  if (paper && paper.fulltextStatus === 'manual_needed' && !active) return libraryResult(request, paper, 'library_manual_needed', false, 0, env);
+  if (paper && paper.fulltextStatus === 'available') return libraryResult(request, paper, '', true, 0, env, canDownload);
+  if (paper && paper.fulltextStatus === 'manual_needed' && !active) return libraryResult(request, paper, 'library_manual_needed', false, 0, env, canDownload);
   const url = '/api/acquire?doi=' + encodeURIComponent(record.doi);
   if (!(request.headers.get('accept') || '').includes('text/html')) return json({ ok:true, status:job.state, job, ...(paper ? { paper } : {}), statusUrl:url }, active ? 202 : 200, active ? { 'retry-after':'15' } : {});
   const next = job.nextAttemptAt ? '<p>下一次自动尝试不早于北京时间 ' + new Date(record.nextAttemptAt + 28800000).toISOString().slice(0,19).replace('T',' ') + '，实际开始时间可能延迟。</p>' : '';

@@ -26,7 +26,7 @@ function queued(h) {
     assert.equal(Object.hasOwn(await lookup.json(), 'job'), false);
     const form = await h.request('/api/acquire', {method:'GET',headers:{accept:'text/html'}});
     assert((await form.text()).includes('<form method="post"'));
-    const wrong = await h.request('/api/acquire', {passphrase:'wrong'});
+    const wrong = await h.request('/api/acquire', {accessJwt: null});
     assert.equal(wrong.status, 403); assert.equal(h.calls.length, 0); assert.equal(h.writes.length, 0);
     assert.deepEqual([...h.values], saved, 'disabled routes preserve dormant jobs');
     const result = await h.request();

@@ -155,7 +155,7 @@ def main():
             if '/api/ql?' in url:
                 return route.fulfill(json={'ok': True, 'found': False, 'canGenerate': True})
             if '/api/ai?' in url:
-                return route.fulfill(json={'ok': True, 'found': False, 'canGenerate': True, 'pdfSignedLink': True})
+                return route.fulfill(json={'ok': True, 'found': False, 'canGenerate': True})
             return route.fulfill(json={'ok': False, 'error': 'offline_test'})
         if 'ebi.ac.uk' in url or not url.startswith(base):
             return route.abort('blockedbyclient')
@@ -298,19 +298,20 @@ def main():
                 + (f': {premature_ai}' if premature_ai else ''),
             )
 
-            def open_applicable_passphrase(secret):
+            def open_applicable_ft_form():
                 open_form_btn = page.locator('#drawerFulltext [data-ft-action="open-form"]').first
                 if open_form_btn.count() > 0 and open_form_btn.is_visible():
                     open_form_btn.click()
                     ft_form = page.locator('#drawerFulltext form[data-ft-form]').first
                     expect(ft_form).to_be_visible()
-                    inp = ft_form.locator('input[name="passphrase"]')
-                    expect(inp).to_be_visible()
-                    inp.fill(secret)
-                    return inp, 'fulltext'
+                    expect(ft_form.locator('input[name="passphrase"]')).to_have_count(0)
+                    btn = ft_form.locator('button[type="submit"]')
+                    expect(btn).to_be_visible()
+                    btn.focus()
+                    return ft_form, 'fulltext'
                 return None, ''
 
-            early_pass_input, early_pass_kind = open_applicable_passphrase('early-secret')
+            early_ft_form, early_ft_kind = open_applicable_ft_form()
             scrolled = page.evaluate('''() => {
                 const body = document.getElementById('drawerBody');
                 body.scrollTop = 100;
@@ -324,10 +325,10 @@ def main():
             wait_drawer_settled()
             after_scroll = page.evaluate('() => document.getElementById("drawerBody")?.scrollTop || 0')
             check(after_scroll == scrolled, f'drawer scroll preserved after deferred merge ({after_scroll} == {scrolled})')
-            if early_pass_input is not None:
+            if early_ft_form is not None:
                 check(
-                    early_pass_input.is_visible() and early_pass_input.input_value() == 'early-secret',
-                    f'drawer {early_pass_kind} passphrase input preserved after deferred merge',
+                    early_ft_form.is_visible(),
+                    f'drawer {early_ft_kind} confirmation form preserved after deferred merge',
                 )
             converged = snapshot_drawer()
             check(converged == baseline, 'early-open drawer converges to exact baseline content')
@@ -395,7 +396,7 @@ def main():
                 + (f': {premature_on_err}' if premature_on_err else ''),
             )
 
-            retry_pass_input, retry_pass_kind = open_applicable_passphrase('retry-secret')
+            retry_ft_form, retry_ft_kind = open_applicable_ft_form()
             err_scrolled = page.evaluate('''() => {
                 const body = document.getElementById('drawerBody');
                 body.scrollTop = 90;
@@ -411,14 +412,14 @@ def main():
                 after_retry_scroll == expected_retry_scroll,
                 f'drawer scroll preserved on retry ({after_retry_scroll} == {expected_retry_scroll})',
             )
-            if retry_pass_input is not None:
+            if retry_ft_form is not None:
                 check(
-                    retry_pass_input.is_visible() and retry_pass_input.input_value() == 'retry-secret',
-                    f'drawer {retry_pass_kind} passphrase preserved on retry',
+                    retry_ft_form.is_visible(),
+                    f'drawer {retry_ft_kind} confirmation form preserved on retry',
                 )
             check(snapshot_drawer() == baseline, 'retry-part converges drawer to baseline content')
 
-            # 5. Library paper with visible fulltext form preserves passphrase + scroll across deferred merge/retry, and maintainer mode shows #drawerPdfLink.
+            # 5. Library paper with visible fulltext form preserves form + scroll across deferred merge/retry, and maintainer mode shows 查询内部全文 when LIBRARY.pdfIds is empty.
             page.goto(base + '?mode=library', wait_until='networkidle')
             page.wait_for_function('() => window.XINZHI_DATA_READY === true')
             lib_paper_id = page.evaluate('''() => {
@@ -457,8 +458,8 @@ def main():
             )
             expect(page.locator('#drawerPdfLink')).to_be_hidden()
             expect(page.locator('#drawerPdfForm')).to_have_count(0)
-            lib_early_pass, lib_early_kind = open_applicable_passphrase('early-secret')
-            check(lib_early_kind == 'fulltext' and lib_early_pass is not None, 'library drawer opened fulltext passphrase form')
+            lib_early_form, lib_early_kind = open_applicable_ft_form()
+            check(lib_early_kind == 'fulltext' and lib_early_form is not None, 'library drawer opened fulltext confirmation form')
             lib_scrolled = page.evaluate('''() => {
                 const body = document.getElementById('drawerBody');
                 body.scrollTop = 100;
@@ -473,8 +474,8 @@ def main():
             lib_after_scroll = page.evaluate('() => document.getElementById("drawerBody")?.scrollTop || 0')
             check(lib_after_scroll == lib_scrolled, f'library drawer scroll preserved after deferred merge ({lib_after_scroll} == {lib_scrolled})')
             check(
-                lib_early_pass.is_visible() and lib_early_pass.input_value() == 'early-secret',
-                'library drawer passphrase preserved after deferred merge',
+                lib_early_form.is_visible(),
+                'library drawer confirmation form preserved after deferred merge',
             )
             check(snapshot_drawer() == lib_baseline, 'early-open library drawer converges to exact baseline content')
 
@@ -496,8 +497,8 @@ def main():
                 + (f': {lib_err_premature_ai}' if lib_err_premature_ai else ''),
             )
             expect(page.locator('#drawerPdfLink')).to_be_hidden()
-            lib_retry_pass, lib_retry_kind = open_applicable_passphrase('retry-secret')
-            check(lib_retry_kind == 'fulltext' and lib_retry_pass is not None, 'failed library drawer opened fulltext passphrase form')
+            lib_retry_form, lib_retry_kind = open_applicable_ft_form()
+            check(lib_retry_kind == 'fulltext' and lib_retry_form is not None, 'failed library drawer opened fulltext confirmation form')
             lib_err_scrolled = page.evaluate('''() => {
                 const body = document.getElementById('drawerBody');
                 body.scrollTop = 90;
@@ -514,18 +515,19 @@ def main():
                 f'library drawer scroll preserved on retry ({lib_after_retry_scroll} == {lib_expected_retry_scroll})',
             )
             check(
-                lib_retry_pass.is_visible() and lib_retry_pass.input_value() == 'retry-secret',
-                'library drawer passphrase preserved on retry',
+                lib_retry_form.is_visible(),
+                'library drawer confirmation form preserved on retry',
             )
             check(snapshot_drawer() == lib_baseline, 'library retry-part converges drawer to baseline content')
 
-            # Maintainer mode shows direct #drawerPdfLink even when LIBRARY.pdfIds is empty.
+            # Maintainer mode shows 查询内部全文 link (not premature 内部下载) when LIBRARY.pdfIds is empty.
             page.goto(base + '?mode=library&maintainer=1', wait_until='domcontentloaded')
             page.wait_for_function('() => window.XINZHI_DATA_STATE?.library === "loaded"')
             page.locator(f'#articlesStream [data-action="open-drawer"][data-paper-id="{lib_paper_id}"]').first.click()
-            expect(page.locator('#drawerPdfLink')).to_be_visible()
-            expect(page.locator('#drawerPdfLink')).to_have_text('内部下载')
-            expect(page.locator('#drawerPdfLink')).to_have_attribute('href', f'/api/pdf?id={lib_paper_id}')
+            expect(page.locator('#drawerPdfLink')).to_be_hidden()
+            expect(page.locator('#drawerFulltext a[data-ft-check]')).to_be_visible()
+            expect(page.locator('#drawerFulltext a[data-ft-check]')).to_have_text('查询内部全文')
+            expect(page.locator('#drawerFulltext a[data-ft-check]')).to_have_attribute('href', f'/api/pdf?id={lib_paper_id}')
 
             check(len(post_calls) == 0, f'no paid POST calls emitted: {post_calls}' if post_calls else 'no paid POST calls emitted')
             check(not errors, f'no page JavaScript errors: {errors}')

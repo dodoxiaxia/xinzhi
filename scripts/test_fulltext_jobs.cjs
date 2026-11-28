@@ -36,7 +36,7 @@ async function claimRun(h) {
  const signal=async h=>{const response=await h.request('/api/fulltext-pending',{method:'GET',query:''});assert.equal(response.status,200);return response.json();};
  assert.deepEqual(await signal(h),{ok:true,pending:false});assert.equal(h.writes.length,0);assert.equal(h.calls.length,0);
  assert.equal((await h.request('/api/fulltext-pending',{query:''})).status,405);assert.equal(h.writes.length,0);
- const wrong=await h.request('/api/acquire',{passphrase:'wrong'});assert.equal(wrong.status,403);assert.equal(h.writes.length,0);assert.equal(h.reads.length,0);assert.equal(h.calls.length,0);
+ const wrong=await h.request('/api/acquire',{accessJwt:null});assert.equal(wrong.status,403);assert.equal(h.writes.length,0);assert.equal(h.reads.length,0);assert.equal(h.calls.length,0);
  const queued=await enqueue(h);assert.equal(queued.state,'queued');assert.equal(h.calls.length,0,'submitting never contacts metadata, PDF sources or a model');
  const writes=h.writes.length;const duplicate=await enqueue(h);assert.equal(duplicate.id,queued.id);assert.equal(h.writes.length,writes,'duplicate request reuses task');
  assert.deepEqual(await signal(h),{ok:true,pending:true});assert.equal(h.writes.length,writes);assert.equal(h.calls.length,0,'aggregate signal never starts acquisition or exposes task details');

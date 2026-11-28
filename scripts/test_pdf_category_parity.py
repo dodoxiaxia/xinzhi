@@ -11,10 +11,16 @@ import hashlib
 import io
 import json
 import shutil
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 import pdf_identity as pi
 
@@ -24,8 +30,8 @@ COLUMNS = ['题名', 'DOI', '期刊', '实际出版日期', '日期来源', '当
 NODE_HARNESS = r"""
 const fs = require('fs'), vm = require('vm');
 const { webcrypto, createHash, generateKeyPairSync, createSign } = require('crypto');
-const { DatabaseSync } = require('node:sqlite');
 const input = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const { createFakeD1 } = require(input.fakeD1Module);
 const original = fs.readFileSync(input.worker, 'utf8');
 const auditDdl = fs.readFileSync(input.auditDdl, 'utf8');
 const source = original.replace('const PDF_LIBRARY = {};', 'const PDF_LIBRARY = ' + JSON.stringify(input.library) + ';').replace('export default {', 'globalThis.worker = {');
@@ -44,18 +50,7 @@ const unsigned = b64u({ alg: 'RS256', kid: accessJwk.kid }) + '.' + b64u({
   exp: nowSec + 300
 });
 const accessJwt = unsigned + '.' + createSign('RSA-SHA256').update(unsigned).sign(keyPair.privateKey).toString('base64url');
-const createAuditDb = () => {
-  const db = new DatabaseSync(':memory:');
-  db.exec(auditDdl);
-  const stmt = (sql, params = []) => ({
-    bind(...bound) { return stmt(sql, bound); },
-    async run() {
-      const info = db.prepare(sql).run(...params);
-      return { success: true, results: [], meta: { changes: Number(info.changes || 0) } };
-    }
-  });
-  return { prepare(sql) { return stmt(sql, []); } };
-};
+const createAuditDb = () => createFakeD1(auditDdl).d1;
 const prefix = '/repos/dodoxiaxia/AI-/contents/', index = '文献索引/文献索引.csv';
 (async () => {
   const out = {};
@@ -144,6 +139,19 @@ def case_csv(case_id, identity, rows, with_category):
 
 
 class PdfCategoryParityTests(unittest.TestCase):
+    def test_pdf_audit_ddl_idempotent_with_python_sqlite3(self):
+        ddl = (ROOT / 'd1/pdf_download_audit.sql').read_text(encoding='utf-8')
+        conn = sqlite3.connect(':memory:')
+        try:
+            conn.executescript(ddl)
+            conn.executescript(ddl)
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'pdf_download_audit_%'")}
+            self.assertIn('pdf_download_audit', tables)
+            self.assertEqual(len(indexes), 4)
+        finally:
+            conn.close()
+
     def test_python_snapshot_and_worker_agree_on_downloads(self):
         node = shutil.which('node')
         if not node:
@@ -159,7 +167,13 @@ class PdfCategoryParityTests(unittest.TestCase):
             python[case_id] = pi.downloadable_ids([paper], snapshot) == [case_id]
         with tempfile.TemporaryDirectory() as d:
             spec = Path(d) / 'cases.json'
-            spec.write_text(json.dumps({'worker': str(ROOT / 'edge/_worker.js'), 'auditDdl': str(ROOT / 'd1/pdf_download_audit.sql'), 'library': library, 'cases': cases}, ensure_ascii=False), encoding='utf-8')
+            spec.write_text(json.dumps({
+                'worker': str(ROOT / 'edge/_worker.js'),
+                'auditDdl': str(ROOT / 'd1/pdf_download_audit.sql'),
+                'fakeD1Module': str(ROOT / 'scripts/fake_d1_sqlite.cjs'),
+                'library': library,
+                'cases': cases,
+            }, ensure_ascii=False), encoding='utf-8')
             result = subprocess.run([node, '-e', NODE_HARNESS, str(spec)], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         worker = json.loads(result.stdout)

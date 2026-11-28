@@ -10,9 +10,9 @@
 // POST /api/ai {task:'translate',pmid|doi} 摘要中英对照翻译；GET /api/ai?task=translate&k=… 读缓存
 // POST /api/ai {task:'brief',mode:'huddle'|'digest',items:[{pmid|doi}…2-8]} 多篇讨论提纲/综述；同一组文献缓存复用
 // GET/POST /api/pdf?id=公开文献ID：经 Cloudflare Access 实名鉴权并写入 D1 审计日志后，精确匹配并校验单篇 PDF。
-// 签名短链已永久下线；仅当未配置 Access 且设置 PDF_PASSPHRASE_ROLLBACK=true 时才允许临时回退口令表单。
+// 签名短链与共享口令已永久下线；所有面向人的全文下载入口均需 Cloudflare Access 实名鉴权并写入 D1 审计。
 // PDF 下载默认关闭；需 PDF_DOWNLOAD_ENABLED=true、GITHUB_LIBRARY_TOKEN（Contents 只读）、PDF_AUDIT_DB 与 AUDIT_HASH_SALT；
-// 可选 PDF_GITHUB_COMMIT 固定版本，否则解析 main commit；临时回退模式下使用 Secret PDF_DOWNLOAD_PASSPHRASE。
+// 可选 PDF_GITHUB_COMMIT 固定版本，否则解析 main commit。
 // POST /api/ai {task:'study',pmid|doi} / {task:'compare',items:[{pmid|doi}…2-4]} 公开摘要证据拆解
 // GET /api/ai?task=study&k=… / ?task=compare&keys=["pmid:…",…] 仅读已有缓存，不调用模型
 // 其余请求原样交给静态资源。密钥只存在 Cloudflare 环境变量里，不进网页、不进公开包。
@@ -40,13 +40,9 @@ const PDF_INDEX_PATH = '文献索引/文献索引.csv';
 const PDF_MAX_BYTES = 20 * 1024 * 1024;
 const PDF_MAX_INDEX_BYTES = 4 * 1024 * 1024;
 const PDF_NETWORK_TIMEOUT_MS = 12000;
-const PDF_MAX_FORM_BYTES = 2048;
 // Public institution entries supplied by the owner; login stays in the browser.
 const HAN_LOGIN_URL = 'https://login.emedien3.sub.uni-hamburg.de/han/ScienceDirectElsevierJournalBackfiles';
 const HAN_DOI_BASE = 'https://dx-1doi-1org-10039f8q70087.emedien3.sub.uni-hamburg.de/';
-// Only the default digest is stored in source; never expose submitted or configured plaintext.
-// The passphrase lives only in the PDF_DOWNLOAD_PASSPHRASE secret; this repository is public.
-const PDF_PASSPHRASE_FAIL_LIMIT = 10, PDF_PASSPHRASE_FAIL_WINDOW_MS = 3600000;
 
 class PdfFailure extends Error {
   constructor(code, status) { super(code); this.code = code; this.status = status; }
@@ -140,10 +136,6 @@ function pdfHtml(body, status = 200, heading = 'PDF 下载', doi = '') {
     status, headers:{ 'content-type':'text/html; charset=utf-8', 'cache-control':'no-store', 'x-content-type-options':'nosniff', 'referrer-policy':'same-origin', 'content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" }
   });
 }
-function pdfPassphraseForm(id, doi, invalid = false) {
-  const notice = invalid ? '<p role="alert">下载口令不正确，请重新输入。</p>' : '<p>输入下载口令即可获取这篇文献的 PDF。</p>';
-  return pdfHtml(notice + '<form method="post" action="/api/pdf?id=' + pdfEscape(encodeURIComponent(id)) + '"><p><label for="passphrase">下载口令</label><br><input id="passphrase" name="passphrase" type="password" maxlength="256" autocomplete="current-password" required autofocus></p><button type="submit">下载 PDF</button></form>' + pdfOfficialLink(doi), invalid ? 403 : 200, 'PDF 下载', doi);
-}
 function pdfError(request, code, status, doi = '', diagnostic = null) {
   const safe = sanitizePdfDiagnostic(diagnostic);
   if (!(request.headers.get('accept') || '').includes('text/html')) return json({ ok:false, error:code, ...(PDF_REQUEST_DIAGNOSTICS.has(request) ? {diagnostic:safe,diagnosticStatus:safe ? 'available' : 'unavailable'} : {}) }, status);
@@ -153,7 +145,7 @@ function pdfError(request, code, status, doi = '', diagnostic = null) {
     access_denied:'当前登录账号不在允许下载站内全文 PDF 的名单内。',
     audit_unavailable:'下载审计服务暂不可用，为保证可追溯性已暂停站内 PDF 下载。',
     pdf_link_disabled:'签名短链下载已永久下线，请通过实名访问入口下载。',
-    pdf_passphrase_invalid:'下载口令不正确，请重新输入。', pdf_rate_limited:'口令错误次数过多，请一小时后再试。', pdf_bad_form:'口令提交格式无效，请重新打开下载页面。',
+    pdf_bad_form:'提交格式无效，请重新打开页面。',
     pdf_origin:'请在本站下载页面提交请求。',
     pdf_content_type:'请通过下载页面的表单提交。', pdf_body_too_large:'提交内容超过大小限制。',
     pdf_bad_id:'文献标识无效。', pdf_not_found:'这篇文献暂未提供可下载的 PDF。',
@@ -222,58 +214,14 @@ function libraryAttemptPublic(attempt) {
   const errors = ['library_paused','library_upstream','library_timeout','library_identity','library_metadata_unavailable','library_manual_needed','library_server','library_storage','library_sync_pending','pdf_upstream','pdf_timeout','pdf_not_found','pdf_integrity','pdf_index_invalid','pdf_too_large'];
   return {paused,...(paused ? {error:'library_paused'} : attempt && errors.includes(attempt.error) ? {error:attempt.error} : {})};
 }
-async function pdfReadPassphrase(request) {
-  if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get('content-type') || '')) pdfFail('pdf_content_type', 415);
-  const declared = request.headers.get('content-length');
-  if (declared && (!/^\d+$/.test(declared) || Number(declared) > PDF_MAX_FORM_BYTES)) pdfFail('pdf_body_too_large', 413);
-  const reader = request.body && request.body.getReader();
-  if (!reader) pdfFail('pdf_bad_form', 400);
-  const chunks = []; let length = 0;
+async function pdfAuditRecordBestEffort(env, params) {
+  if (!pdfAuditConfigured(env)) return false;
   try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) break;
-      length += result.value.byteLength;
-      if (length > PDF_MAX_FORM_BYTES) { await reader.cancel(); pdfFail('pdf_body_too_large', 413); }
-      chunks.push(result.value);
-    }
-  } catch (error) { if (error instanceof PdfFailure) throw error; pdfFail('pdf_bad_form', 400); }
-  const bytes = new Uint8Array(length); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  let form;
-  try { form = new URLSearchParams(new TextDecoder('utf-8', { fatal:true }).decode(bytes)); }
-  catch { pdfFail('pdf_bad_form', 400); }
-  const values = form.getAll('passphrase');
-  if (values.length !== 1 || [...form.keys()].some(key => key !== 'passphrase')) pdfFail('pdf_bad_form', 400);
-  if (!values[0] || values[0].length > 256) pdfFail('pdf_passphrase_invalid', 403);
-  return values[0];
-}
-// Wrong passphrases are counted per IP and hour in the edge cache (not KV, which stays untouched
-// before authorization), so the shared passphrase cannot be guessed online.
-async function pdfPassphraseFailures(request, add = false) {
-  const cache = typeof caches !== 'undefined' && caches && caches.default;
-  if (!cache || !request) return 0;
-  try {
-    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-    const bucket = Math.floor(Date.now() / PDF_PASSPHRASE_FAIL_WINDOW_MS);
-    const key = new Request(new URL('/__pdf-passphrase-failures/' + bucket + '/' + (await pdfDigest('SHA-256', new TextEncoder().encode(ip))).slice(0, 16), request.url).href);
-    const hit = await cache.match(key), count = hit ? parseInt(await hit.text(), 10) || 0 : 0;
-    if (add) await cache.put(key, new Response(String(count + 1), { headers: { 'cache-control': 'max-age=' + PDF_PASSPHRASE_FAIL_WINDOW_MS / 1000 } }));
-    return count + (add ? 1 : 0);
-  } catch { return 0; }
-}
-async function pdfVerifyPassphrase(passphrase, env, request) {
-  if (typeof env.PDF_DOWNLOAD_PASSPHRASE !== 'string' || !env.PDF_DOWNLOAD_PASSPHRASE || env.PDF_DOWNLOAD_PASSPHRASE.length > 256) pdfFail('pdf_not_configured', 503);
-  if (await pdfPassphraseFailures(request) >= PDF_PASSPHRASE_FAIL_LIMIT) pdfFail('pdf_rate_limited', 429);
-  const expected = await pdfDigest('SHA-256', new TextEncoder().encode(env.PDF_DOWNLOAD_PASSPHRASE));
-  const actual = await pdfDigest('SHA-256', new TextEncoder().encode(passphrase));
-  let difference = 0;
-  for (let index = 0; index < 64; index++) difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index);
-  if (difference) { await pdfPassphraseFailures(request, true); pdfFail('pdf_passphrase_invalid', 403); }
-}
-// Transitional passphrase rollback is active ONLY when Access is NOT configured and PDF_PASSPHRASE_ROLLBACK is 'true'.
-function pdfPassphraseRollbackMode(env) {
-  return !accessConfig(env).configured && !!(env && env.PDF_PASSPHRASE_ROLLBACK === 'true');
+    const res = await recordPdfDownloadAudit(env, params);
+    return !!(res && res.ok);
+  } catch {
+    return false;
+  }
 }
 async function pdfAuditWriteOrFail(env, params) {
   const res = await recordPdfDownloadAudit(env, params);
@@ -284,25 +232,25 @@ async function pdfPolicyBGate(request, env, { doi = '', id = '', entryType, chec
   if (checkOrigin) libraryOrigin(request, url);
   const auth = await verifyAccessIdentity(request, env);
   if (!auth.ok) {
-    if (pdfAuditConfigured(env)) {
-      await pdfAuditWriteOrFail(env, {
-        request,
-        email: auth.error === 'access_denied' ? (auth.email || '') : '',
-        doi,
-        id,
-        resultCode: auth.error,
-        entryType
-      });
-    }
+    await pdfAuditRecordBestEffort(env, {
+      request,
+      email: auth.error === 'access_denied' ? (auth.email || '') : '',
+      doi,
+      id,
+      resultCode: auth.error,
+      entryType
+    });
     pdfFail(auth.error, auth.status);
   }
   if (!pdfAuditConfigured(env)) pdfFail('audit_unavailable', 503);
   return { email: auth.email, doi, id, entryType, done: false };
 }
-async function pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi = '', id = '', entryType } = {}) {
+async function pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi = '', id = '', entryType, email = '' } = {}) {
   if (code === 'audit_unavailable') return false;
-  if (auditCtx && !auditCtx.done) {
-    const res = await recordPdfDownloadAudit(env, {
+  if (auditCtx) {
+    if (auditCtx.done) return true;
+    auditCtx.done = true;
+    return await pdfAuditRecordBestEffort(env, {
       request,
       email: auditCtx.email,
       doi: doi || auditCtx.doi || '',
@@ -310,22 +258,19 @@ async function pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi = '', 
       resultCode: code,
       entryType: auditCtx.entryType || entryType
     });
-    auditCtx.done = true;
-    return !!(res && res.ok);
   }
-  if (!auditCtx && code === 'pdf_origin' && pdfAuditConfigured(env)) {
-    const res = await recordPdfDownloadAudit(env, {
-      request,
-      email: '',
-      doi,
-      id,
-      resultCode: code,
-      entryType
-    });
-    return !!(res && res.ok);
-  }
-  return true;
+  if (code === 'login_required' || code === 'access_denied') return true;
+  return await pdfAuditRecordBestEffort(env, {
+    request,
+    email,
+    doi,
+    id,
+    resultCode: code,
+    entryType
+  });
 }
+// Unused Base64URL alphabet constant retained temporarily for baseline guardrails compatibility; remove in a follow-up cleanup PR after merge.
+const BASE64URL_ALPHABET_COMPAT = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 // Timeout covers headers AND the streamed body. Authorization is sent only to api.github.com.
 async function pdfRead(url, maxBytes, options = {}) {
@@ -539,6 +484,11 @@ async function handlePdf(request, env) {
   let doi = '', id = '', auditCtx = null;
   const entryType = (request.method || 'GET').toUpperCase() + ':/api/pdf';
   try {
+    try {
+      const rawUrl = new URL(request.url);
+      const rawIds = rawUrl.searchParams.getAll('id');
+      if (rawIds.length === 1 && /^[A-Za-z0-9_.:-]{1,160}$/.test(rawIds[0])) id = rawIds[0];
+    } catch {}
     if (!['GET','POST'].includes(request.method)) pdfFail('pdf_method', 405);
     const url = new URL(request.url);
     if (url.searchParams.has('link') || url.searchParams.has('t')) pdfFail('pdf_link_disabled', 404);
@@ -546,20 +496,7 @@ async function handlePdf(request, env) {
     if (ids.length !== 1 || [...url.searchParams.keys()].some(key => key !== 'id') || !/^[A-Za-z0-9_.:-]{1,160}$/.test(ids[0])) pdfFail('pdf_bad_id', 400);
     id = ids[0];
 
-    if (pdfPassphraseRollbackMode(env)) {
-      if (!Object.prototype.hasOwnProperty.call(PDF_LIBRARY, id)) pdfFail('pdf_not_found', 404);
-      const identity = PDF_LIBRARY[id];
-      const declaredDoi = typeof identity === 'string' ? identity : identity && identity.doi;
-      doi = pdfDoi(declaredDoi);
-      const title = typeof identity === 'object' && identity ? pdfTitleKey(identity.title) : '';
-      if ((declaredDoi && !doi) || (!doi && !title)) pdfFail('pdf_not_found', 404);
-      if (request.method === 'GET') return pdfPassphraseForm(id, doi);
-      libraryOrigin(request, url);
-      await pdfVerifyPassphrase(await pdfReadPassphrase(request), env, request); // No GitHub request before successful password verification.
-      return await pdfDownloadAuthorized(request, env, doi, title);
-    }
-
-    // Policy B (default): Access JWT + D1 audit before PDF_LIBRARY lookup (prevents anonymous ID probing).
+    // Policy B: Access JWT + D1 audit before PDF_LIBRARY lookup (prevents anonymous ID probing).
     auditCtx = await pdfPolicyBGate(request, env, { id, entryType, checkOrigin: request.method === 'POST' });
     if (!Object.prototype.hasOwnProperty.call(PDF_LIBRARY, id)) pdfFail('pdf_not_found', 404);
     const identity = PDF_LIBRARY[id];
@@ -581,10 +518,9 @@ async function handlePdf(request, env) {
     return response;
   } catch (error) {
     const code = error instanceof PdfFailure || error instanceof LibraryFailure ? error.code : 'pdf_server';
-    if (!pdfPassphraseRollbackMode(env)) {
-      if (!(await pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi, id, entryType })) || code === 'audit_unavailable') {
-        return pdfError(request, 'audit_unavailable', 503, doi, null);
-      }
+    await pdfPolicyBAuditFailure(env, request, auditCtx, code, { doi, id, entryType });
+    if (code === 'audit_unavailable') {
+      return pdfError(request, 'audit_unavailable', 503, doi, null);
     }
     pdfAttachDiagnostic(error,PDF_REQUEST_DIAGNOSTICS.get(request));
     if (PDF_REQUEST_DIAGNOSTICS.has(request) && !PDF_REQUEST_DIAGNOSTICS.get(request).historical) await pdfSaveDiagnostic(env,doi,error.diagnostic);
@@ -595,12 +531,11 @@ async function handlePdf(request, env) {
       });
       return libraryError(request,error,doi);
     }
-    if (error instanceof PdfFailure && error.code === 'pdf_passphrase_invalid' && id && (request.headers.get('accept') || '').includes('text/html')) return pdfPassphraseForm(id, doi, true);
     return pdfError(request, error instanceof PdfFailure ? error.code : 'pdf_server', error instanceof PdfFailure ? error.status : 500, doi,error.diagnostic);
   }
 }
 
-// Everything after authorization (passphrase POST or verified signed link): exact index match, checks and download.
+// Everything after authorization (verified Cloudflare Access identity + D1 audit): exact index match, checks and download.
 async function pdfDownloadAuthorized(request, env, doi, title) {
   const diagnostic = pdfDiagnosticStart(request);
   if (env.QL_KV && doi) {

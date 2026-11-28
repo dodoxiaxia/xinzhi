@@ -13,15 +13,13 @@ async function browserCheck() {
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
     });
     await page.goto(origin+'/api/acquire?doi='+encodeURIComponent(doi));
-    await page.locator('#passphrase').fill('synthetic-passphrase');
+    assert.equal(await page.locator('#passphrase, input[name="passphrase"]').count(),0,'no passphrase input under Policy B');
     const [download]=await Promise.all([page.waitForEvent('download'),page.locator('button[type="submit"]').click()]);
     assert.deepEqual(fs.readFileSync(await download.path()),pdf);
     assert.equal(requests.filter(r=>r.method==='POST').length,1,'one acquire+download submission returns attachment under Access JWT + D1 audit');
-    assert(requests.every(r=>!r.url.includes('synthetic-passphrase')));
     assert(!requests.some(r=>r.url.includes('/api/fulltext?')),'direct attachment without second request');
     assert.equal(h.auditWrap.rows().filter(r=>r.result_code==='success').length,1);
     assert.equal(JSON.parse(h.values.get('library:paper:'+doi)).paper.fulltextStatus,'available');
-    assert(!h.writes.some(w=>typeof w.value==='string' && w.value.includes('synthetic-passphrase')));
     console.log('Offline browser direct download passed: Access-gated /api/acquire?download=1 direct attachment, D1 audit row, and persisted cache. Synthetic sources only.');
   } finally { await browser.close(); }
 }
@@ -37,10 +35,10 @@ async function downloaded(response) {
 (async()=>{
   let h=harness();
   const form=await h.request('/api/acquire',{method:'GET',headers:{accept:'text/html'}});
-  const html=await form.text();assert(html.includes('&amp;download=1'));assert(html.includes('输入一次'));assert(!html.includes('<script'));
+  const html=await form.text();assert(html.includes('&amp;download=1'));assert(html.includes('需实名登录后提交'));assert(!html.includes('type="password"'));assert(!html.includes('<script'));
   assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
-  // Policy B: /api/acquire?download=1 enforces Access JWT + D1 audit (even if passphrase is wrong/absent), never bypassing auth.
-  await downloaded(await h.request('/api/acquire',{query,body:''}));
+  // Policy B: /api/acquire?download=1 enforces Access JWT + D1 audit even with PDF_DOWNLOAD_PASSPHRASE removed.
+  await downloaded(await h.request('/api/acquire',{query,body:'',env:{PDF_DOWNLOAD_PASSPHRASE:undefined}}));
   assert.equal(JSON.parse(h.values.get('library:paper:'+doi)).paper.fulltextStatus,'available');
   assert.equal(h.auditWrap.rows().filter(r=>r.result_code==='success').length,1);
   const calls=h.calls.length,writes=h.writes.length;

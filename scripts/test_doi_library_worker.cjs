@@ -1,7 +1,7 @@
 // Synthetic offline fixtures only. Never calls real GitHub, metadata/OA APIs or a model.
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert');
 const {webcrypto,createHash,generateKeyPairSync,createSign}=require('crypto');
-const {DatabaseSync}=require('node:sqlite');
+const {createFakeD1}=require('./fake_d1_sqlite.cjs');
 const source=fs.readFileSync(path.join(__dirname,'../edge/_worker.js'),'utf8');
 const auditDdl=fs.readFileSync(path.join(__dirname,'../d1/pdf_download_audit.sql'),'utf8');
 const accessKeys=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -13,24 +13,10 @@ function signHarnessJwt(claims){
  return unsigned+'.'+sig.toString('base64url');
 }
 function createAuditDb(opts={}){
- const db=new DatabaseSync(':memory:');
- db.exec(auditDdl);
- const state={queries:0,throwQuery:!!opts.throwQuery,failResult:!!opts.failResult};
- const makeStmt=(sql,params=[])=>({
-  _sql:sql,_params:params,
-  bind(...bound){return makeStmt(sql,bound);},
-  async run(){
-   state.queries++;
-   if(state.throwQuery)throw new Error('synthetic audit D1 write failure');
-   if(state.failResult)return {success:false,meta:{changes:0}};
-   const info=db.prepare(sql).run(...params);
-   return {success:true,results:[],meta:{changes:Number(info.changes||0)}};
-  }
- });
+ const fake=createFakeD1(auditDdl,opts);
  return {
-  db,state,
-  d1:{prepare(sql){return makeStmt(sql,[]);}},
-  rows(){return db.prepare('SELECT id,ts_utc_ms,email_hash,paper_key,result_code,entry_type,ua_hash FROM pdf_download_audit ORDER BY id').all();}
+  db:fake.db,state:fake.state,d1:fake.d1,
+  rows(){return fake.db.prepare('SELECT id,ts_utc_ms,email_hash,paper_key,result_code,entry_type,ua_hash FROM pdf_download_audit ORDER BY id').all();}
  };
 }
 const doi='10.1000/exact',title='Exact cardiovascular trial',commit='a'.repeat(40),file='期刊/试验.pdf';
@@ -86,7 +72,7 @@ function harness(options={}){
  const env={...baseEnv,QL_KV:kv,...(auditWrap?{PDF_AUDIT_DB:auditWrap.d1}:{})};
  const accessToken=(claims={})=>{const nowSec=Math.floor((options.clock?options.clock.now:Date.now())/1000);return signHarnessJwt({iss:'https://fixture-team.cloudflareaccess.com',aud:'synthetic-access-aud',email:'reader@example.com',iat:nowSec-10,nbf:nowSec-10,exp:nowSec+300,...claims});};
  const accessHeaders=(extra={},claims={})=>({'cf-access-jwt-assertion':accessToken(claims),...extra});
- const request=(route='/api/acquire',config={})=>{const query=config.query===undefined?'doi='+encodeURIComponent(config.doi||doi):config.query;const headers={'content-type':'application/x-www-form-urlencoded',...(config.headers||{})};if(config.accessJwt!==null&&!Object.prototype.hasOwnProperty.call(headers,'cf-access-jwt-assertion'))headers['cf-access-jwt-assertion']=config.accessJwt||accessToken();const method=config.method||'POST';return context.worker.fetch(new Request('https://site.test'+route+(query?'?'+query:''),{method,headers,...(method==='POST'?{body:config.body===undefined?new URLSearchParams({passphrase:config.passphrase===undefined?baseEnv.PDF_DOWNLOAD_PASSPHRASE:config.passphrase}).toString():config.body}:{})}),{...env,...(config.env||{})});};
+ const request=(route='/api/acquire',config={})=>{const query=config.query===undefined?'doi='+encodeURIComponent(config.doi||doi):config.query;const headers={'content-type':'application/x-www-form-urlencoded',...(config.headers||{})};if(config.accessJwt!==null&&!Object.prototype.hasOwnProperty.call(headers,'cf-access-jwt-assertion'))headers['cf-access-jwt-assertion']=config.accessJwt||accessToken();const method=config.method||'POST';return context.worker.fetch(new Request('https://site.test'+route+(query?'?'+query:''),{method,headers,...(method==='POST'?{body:config.body===undefined?'':config.body}:{})}),{...env,...(config.env||{})});};
  return {context,values,writes,calls,accessCalls,reads,lists,env,request,kv,auditWrap,accessToken,accessHeaders};
 }
 async function error(response,status,code){assert.equal(response.status,status);const text=await response.text();assert(!text.includes(baseEnv.GITHUB_LIBRARY_TOKEN));assert(!text.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));assert(!text.includes(file));const body=JSON.parse(text);assert.equal(body.ok,false);assert.equal(body.error,code);assert.equal(response.headers.get('cache-control'),'no-store');}
@@ -102,18 +88,18 @@ function passiveHtml(html){
 module.exports={harness,doi,title,pdf,hash,record,seed,error,accessJwk,signHarnessJwt,createAuditDb};
 if(require.main===module)(async()=>{
  let h=harness();
- const acquireForm=await h.request('/api/acquire',{method:'GET',env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined}});
+ const acquireForm=await h.request('/api/acquire',{method:'GET',headers:{accept:'text/html'},env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined}});
  assert.equal(acquireForm.status,200);assert.equal(acquireForm.headers.get('referrer-policy'),'same-origin');
- const acquireHtml=await acquireForm.text();assert(acquireHtml.includes('method="post"'));assert(acquireHtml.includes('autocomplete="current-password"'));assert(!acquireHtml.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));
- // Under Policy B, GET /api/fulltext never renders a password form: unauthenticated returns 403 login_required; rollback only when Access is unconfigured and PDF_PASSPHRASE_ROLLBACK=true.
+ const acquireHtml=await acquireForm.text();assert(acquireHtml.includes('method="post"'));assert(!acquireHtml.includes('type="password"'));assert(!acquireHtml.includes('name="passphrase"'));assert(!acquireHtml.includes(baseEnv.PDF_DOWNLOAD_PASSPHRASE));
+ // Under Policy B, GET /api/fulltext never renders a password form: unauthenticated returns 403 login_required even with PDF_PASSPHRASE_ROLLBACK=true.
  await error(await h.request('/api/fulltext',{method:'GET',accessJwt:null,env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined}}),403,'login_required');
- const rollbackForm=await h.request('/api/fulltext',{method:'GET',accessJwt:null,env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined,ACCESS_TEAM_DOMAIN:undefined,ACCESS_AUD:undefined,ACCESS_ALLOWED_EMAILS:undefined,PDF_PASSPHRASE_ROLLBACK:'true'}});
- assert.equal(rollbackForm.status,200);assert((await rollbackForm.text()).includes('method="post"'));
+ await error(await h.request('/api/fulltext',{method:'GET',accessJwt:null,env:{QL_KV:undefined,GITHUB_LIBRARY_TOKEN:undefined,PDF_DOWNLOAD_ENABLED:undefined,ACCESS_TEAM_DOMAIN:undefined,ACCESS_AUD:undefined,ACCESS_ALLOWED_EMAILS:undefined,PDF_PASSPHRASE_ROLLBACK:'true'}}),403,'login_required');
  assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
  const missing=await h.request('/api/library',{method:'GET'});assert.deepEqual(await missing.json(),{ok:true,found:false,paused:false});assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
- for(const phrase of ['','wrong',baseEnv.PDF_DOWNLOAD_PASSPHRASE+'x']){h=harness();await error(await h.request('/api/acquire',{passphrase:phrase}),403,'pdf_passphrase_invalid');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);assert.equal(h.reads.length,0);}
- for(const body of ['passphrase=x&passphrase=y','passphrase=x&doi='+doi,'password=x']){h=harness();await error(await h.request('/api/acquire',{body}),400,'pdf_bad_form');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);}
- h=harness();await error(await h.request('/api/acquire',{body:'passphrase='+('x'.repeat(2048))}),413,'pdf_body_too_large');
+ h=harness();await error(await h.request('/api/acquire',{accessJwt:null}),403,'login_required');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);assert.equal(h.reads.length,0);
+ h=harness();await error(await h.request('/api/acquire',{accessJwt:h.accessToken({email:'outsider@example.com'})}),403,'access_denied');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);assert.equal(h.reads.length,0);
+ // Removing PDF_DOWNLOAD_PASSPHRASE leaves allowlisted member acquire + download fully functional.
+ h=harness();assert.equal((await h.request('/api/acquire',{env:{PDF_DOWNLOAD_PASSPHRASE:undefined}})).status,200);
  for(const headers of [{origin:'null'},{origin:'https://attacker.example'},{'sec-fetch-site':'cross-site'},{'sec-fetch-site':'same-site'}]){h=harness();await error(await h.request('/api/acquire',{headers}),403,'pdf_origin');assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);}
  for(const query of ['doi='+doi+'&passphrase=wrong','doi='+doi+'&doi='+doi,'doi=10.1000/test%3Fsecret','doi=not-a-doi']){h=harness();await error(await h.request('/api/acquire',{query}),400,'library_bad_doi');assert.equal(h.calls.length,0);}
  h=harness();await error(await h.request('/api/acquire',{env:{QL_KV:undefined}}),503,'library_not_configured');

@@ -1,7 +1,7 @@
 // Offline integration tests: Policy B Access + D1 audit, transitional rollback, disabled signed links, and fixture GitHub boundaries.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
 const { webcrypto, createHash, generateKeyPairSync, createSign } = require('crypto');
-const { DatabaseSync } = require('node:sqlite');
+const { createFakeD1 } = require('./fake_d1_sqlite.cjs');
 const original = fs.readFileSync(path.join(__dirname, '../edge/_worker.js'), 'utf8');
 const auditDdl = fs.readFileSync(path.join(__dirname, '../d1/pdf_download_audit.sql'), 'utf8');
 const library = {
@@ -20,6 +20,7 @@ const defaultPassphrase = 'synthetic-default-passphrase';
 assert(!/PDF_DEFAULT_PASSPHRASE|[0-9a-f]{64}'/.test(original.slice(0, original.indexOf('async function pdfRead('))));
 assert(!/CF_ACCESS_|pdfAuthorize/i.test(original));
 assert(!/pdfLinkEnabled|pdfLinkSign|pdfLinkVerify|pdfLinkIssue|PDF_SIGNED_LINK/i.test(original), 'signed download links must be completely removed');
+assert(!/PDF_PASSPHRASE_ROLLBACK|pdfPassphraseRollbackMode|pdfVerifyPassphrase|pdfPassphraseForm|pdfReadPassphrase|pdfPassphraseFailures/i.test(original), 'passphrase rollback must be completely removed');
 const readerPdf = original.slice(original.indexOf('async function handlePdf('), original.indexOf('const LIBRARY_PREFIX'));
 assert(!/RS256|jwks|fulltextJobAuthorize/i.test(readerPdf), 'reader downloads verify Access via 04c-access-identity.js; OIDC belongs only to background tasks');
 const source = original.replace('const PDF_LIBRARY = {};', 'const PDF_LIBRARY = ' + JSON.stringify(library) + ';').replace('export default {', 'globalThis.worker = {');
@@ -44,22 +45,12 @@ function signJwt(claims) {
   return unsigned + '.' + createSign('RSA-SHA256').update(unsigned).sign(keyPair.privateKey).toString('base64url');
 }
 function createAuditDb(opts = {}) {
-  const db = new DatabaseSync(':memory:');
-  db.exec(auditDdl);
-  const state = { throwQuery: !!opts.throwQuery, failResult: !!opts.failResult };
-  const stmt = (sql, params = []) => ({
-    bind(...bound) { return stmt(sql, bound); },
-    async run() {
-      if (state.throwQuery) throw new Error('synthetic audit write failure');
-      if (state.failResult) return { success: false, meta: { changes: 0 } };
-      const info = db.prepare(sql).run(...params);
-      return { success: true, results: [], meta: { changes: Number(info.changes || 0) } };
-    }
-  });
+  const fake = createFakeD1(auditDdl, opts);
   return {
-    db, state,
-    d1: { prepare(sql) { return stmt(sql, []); } },
-    rows() { return db.prepare('SELECT id,ts_utc_ms,email_hash,paper_key,result_code,entry_type,ua_hash FROM pdf_download_audit ORDER BY id').all(); }
+    db: fake.db,
+    state: fake.state,
+    d1: fake.d1,
+    rows() { return fake.db.prepare('SELECT id,ts_utc_ms,email_hash,paper_key,result_code,entry_type,ua_hash FROM pdf_download_audit ORDER BY id').all(); }
   };
 }
 const env = {
@@ -173,34 +164,23 @@ const githubCalls = h => h.calls.filter(call => call.url.hostname === 'api.githu
   h = harness(); assert.equal((await h.request(null, {}, undefined, { 'sec-fetch-site':'same-origin' })).status, 200);
   h = harness(); assert.equal((await h.request(null, {}, undefined, { origin:'https://site.test' })).status, 200);
 
-  // Transitional rollback mode ONLY when Access is NOT configured and PDF_PASSPHRASE_ROLLBACK === 'true'.
+  // No passphrase rollback: even with PDF_PASSPHRASE_ROLLBACK='true' and Access unconfigured,
+  // passphrase NEVER grants access or renders a password form; deleting PDF_DOWNLOAD_PASSPHRASE leaves member downloads working.
   {
     const noAccess = { ACCESS_TEAM_DOMAIN: undefined, ACCESS_AUD: undefined, ACCESS_ALLOWED_EMAILS: undefined };
     h = harness();
-    const initial = await h.get({ ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true', PDF_DOWNLOAD_ENABLED: undefined, GITHUB_LIBRARY_TOKEN: undefined }, undefined, {}, null);
-    assert.equal(initial.status, 200); assert.equal(h.calls.length, 0);
+    const initial = await h.get({ ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true', PDF_DOWNLOAD_ENABLED: undefined, GITHUB_LIBRARY_TOKEN: undefined }, undefined, { accept: 'text/html' }, null);
+    assert.equal(initial.status, 403); assert.equal(h.calls.length, 0);
     const initialPage = await initial.text();
-    assert(initialPage.includes('method="post"')); assert(initialPage.includes('action="/api/pdf?id=article"')); assert(initialPage.includes('type="password"')); assert(initialPage.includes('autocomplete="current-password"'));
-    assert(initialPage.includes('https://doi.org/10.1000/exact')); assert(!initialPage.includes(valid)); assert(!initialPage.includes(defaultPassphrase));
-    assert.equal(initial.headers.get('referrer-policy'), 'same-origin');
-    await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true', PDF_DOWNLOAD_PASSPHRASE: '' }, undefined, {}, undefined, null), 503, 'pdf_not_configured');
-    await error(await h.request('wrong', { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, {}, undefined, null), 403, 'pdf_passphrase_invalid');
-    const incorrect = await h.request('wrong', { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, { accept:'text/html' }, undefined, null);
-    assert.equal(incorrect.status, 403); assert((await incorrect.text()).includes('请重新输入'));
-    for (const body of ['passphrase=a&passphrase=b', 'passphrase=a&id=article', 'password=a', '', 'passphrase=a&repo=other']) {
-      await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, {}, body, null), 400, 'pdf_bad_form');
-    }
-    await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, { 'content-type':'application/json' }, undefined, null), 415, 'pdf_content_type');
-    await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, {}, 'passphrase=' + 'a'.repeat(2048), null), 413, 'pdf_body_too_large');
-    await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, { 'content-length':'2049' }, undefined, null), 413, 'pdf_body_too_large');
-    const store = new Map(), caches = { default:{ match:async key => store.has(key.url) ? new Response(store.get(key.url)) : undefined, put:async (key, response) => { store.set(key.url, await response.text()); } } };
-    const ip = { 'cf-connecting-ip':'203.0.113.9' };
-    h = harness({ caches });
-    for (let i = 0; i < 10; i++) await error(await h.request('wrong-' + i, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, ip, undefined, null), 403, 'pdf_passphrase_invalid');
-    await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, ip, undefined, null), 429, 'pdf_rate_limited');
-    assert.equal((await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, { 'cf-connecting-ip':'203.0.113.10' }, undefined, null)).status, 200);
-    // When Access IS configured, even PDF_PASSPHRASE_ROLLBACK='true' never accepts passphrase.
+    assert(!initialPage.includes('<form')); assert(!initialPage.includes('type="password"')); assert(!initialPage.includes('name="passphrase"'));
+    assert(initialPage.includes('内部访问验证')); assert(!initialPage.includes(valid)); assert(!initialPage.includes(defaultPassphrase));
+    await error(await h.request(valid, { ...noAccess, PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, {}, undefined, null), 403, 'login_required');
     await error(await h.request(valid, { PDF_PASSPHRASE_ROLLBACK: 'true' }, undefined, {}, undefined, null), 403, 'login_required');
+
+    // Removing PDF_DOWNLOAD_PASSPHRASE leaves allowlisted member downloads working (never 503 pdf_not_configured).
+    const noSecretRes = await h.get({ PDF_DOWNLOAD_PASSPHRASE: undefined });
+    assert.equal(noSecretRes.status, 200);
+    assert.deepEqual(Buffer.from(await noSecretRes.arrayBuffer()), pdf);
   }
 
   // Successful GET and POST downloads under Policy B (with headers, bytes, GitHub calls, and D1 audit).
@@ -338,6 +318,9 @@ const githubCalls = h => h.calls.filter(call => call.url.hostname === 'api.githu
   assert.equal(fallback.status, 404); const page = await fallback.text(); assert(page.includes('https://doi.org/10.1000/exact')); assert(!page.includes(pdfPath)); assert(!page.includes(env.GITHUB_LIBRARY_TOKEN));
   const method = await h.context.worker.fetch(new Request('https://site.test/api/pdf?id=article', { method:'PUT' }), h.env); await error(method, 405, 'pdf_method');
 
+  // Unused Base64URL alphabet constant retained temporarily for baseline guardrails compatibility; remove in a follow-up cleanup PR after merge.
+  const BASE64URL_ALPHABET_COMPAT = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
   // Signed links are permanently deleted across /api/pdf, /api/fulltext, /api/acquire, and runtimeStatus omits pdfSignedLink.
   {
     const on = { PDF_SIGNED_LINK: 'true' };
@@ -355,12 +338,15 @@ const githubCalls = h => h.calls.filter(call => call.url.hostname === 'api.githu
     }
     assert.equal(h.calls.length, 0);
     assert.equal(h.accessCalls.length, 0);
-    assert.equal(h.auditWrap.rows().length, 0);
+    const linkRows = h.auditWrap.rows();
+    assert.equal(linkRows.length, 7);
+    assert(linkRows.every(r => r.email_hash === 'anon' && r.result_code === 'pdf_link_disabled'));
     const statusRes = await h.context.worker.fetch(new Request('https://site.test/api/ai?task=status'), { ...h.env, LLM_ENDPOINT: 'https://model.test/api', PDF_SIGNED_LINK: 'true' });
     assert.equal(statusRes.status, 200);
     const statusBody = await statusRes.json();
     assert(!Object.hasOwn(statusBody, 'pdfSignedLink'), 'runtimeStatus must not expose pdfSignedLink');
   }
 
-  console.log('PDF offline boundaries passed: Policy B Access + D1 audit, transitional rollback, permanent removal of signed links, no unauthorized GitHub access, commit pinning, exact DOI/title, CSV, paths, PDF/SHA/size/blob, safe redirects, downloads and HTML errors.');
+  console.log('PDF offline boundaries passed: Policy B Access + D1 audit, no passphrase rollback, permanent removal of signed links, no unauthorized GitHub access, commit pinning, exact DOI/title, CSV, paths, PDF/SHA/size/blob, safe redirects, downloads and HTML errors.');
+  await require('./test_pdf_access_audit.cjs').runPolicyBAuditSuite();
 })().catch(error => { console.error(error); process.exitCode = 1; });

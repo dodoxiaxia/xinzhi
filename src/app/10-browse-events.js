@@ -359,7 +359,7 @@
       const doi = exactDoi(ft.dataset.doi), box = ft.closest('[data-ft-doi]') || ft.parentElement;
       if (ft.dataset.ftAction === 'open-form') {
         const form = (box.querySelector('[data-ft-form]') || (box.parentElement && box.parentElement.querySelector('[data-ft-form]')));
-        if (form) { form.hidden = false; form.querySelector('input')?.focus(); }
+        if (form) { form.hidden = false; (form.querySelector('input, button[type="submit"]') || form).focus(); }
       } else if (ft.dataset.ftAction === 'refresh') {
         ft.disabled = true;
         const form = ft.closest('form[data-ft-form]');

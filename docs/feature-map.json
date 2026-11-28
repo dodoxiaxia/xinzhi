@@ -2661,6 +2661,26 @@
           "notes": ""
         },
         {
+          "id": "check-internal-pdf",
+          "label": "查询内部全文",
+          "selector": "a[data-ft-check]",
+          "kind": "link",
+          "visible": "conditional",
+          "viewports": [
+            "mobile",
+            "tablet",
+            "desktop"
+          ],
+          "condition": "仅维护者模式（?maintainer=1）且 pdfIds 为空时对静态题录显示；匿名公开页隐藏，点击直连 /api/pdf?id=...",
+          "setup": [
+            {
+              "goto": "/?mode=library&lane=all&maintainer=1"
+            }
+          ],
+          "stable": true,
+          "notes": ""
+        },
+        {
           "id": "download-pdf",
           "label": "内部下载",
           "selector": "a[data-ft-download]",
@@ -2671,14 +2691,15 @@
             "tablet",
             "desktop"
           ],
-          "condition": "仅维护者模式（?maintainer=1）下显示；匿名公开页隐藏，点击直连 /api/pdf 或 /api/fulltext（由 Access 鉴权）",
+          "condition": "仅维护者模式（?maintainer=1）下对已确认命中全文的文献显示；匿名公开页隐藏，点击直连 /api/pdf 或 /api/fulltext（由 Access 鉴权）",
           "setup": [
             {
               "goto": "/?mode=library&lane=all&maintainer=1"
             }
           ],
           "stable": true,
-          "notes": ""
+          "notes": "",
+          "skip": "需要 /api/library 返回已核验记录或非空 pdfIds；本地静态服务不提供 API（由 scripts/test_download_inline_ui.cjs 覆盖）"
         },
         {
           "id": "load-more",
@@ -5353,29 +5374,6 @@
         "notes": ""
       },
       {
-        "id": "request-passphrase",
-        "label": "全文口令",
-        "selector": "[data-ft-form] input[name=\"passphrase\"]",
-        "kind": "input",
-        "visible": "conditional",
-        "viewports": [
-          "mobile",
-          "tablet",
-          "desktop"
-        ],
-        "condition": "完成所列操作后显示",
-        "setup": [
-          {
-            "goto": "/?mode=library&q=10.9999/feature-map-unlisted"
-          },
-          {
-            "click": "[data-ft-action=\"open-form\"]"
-          }
-        ],
-        "stable": true,
-        "notes": ""
-      },
-      {
         "id": "request-submit",
         "label": "提交全文申请",
         "selector": "[data-ft-form] button[type=\"submit\"]",
@@ -6046,13 +6044,14 @@
         "id": "download-ready",
         "label": "内部可下载",
         "selector": ".ft-badge-ready",
-        "trigger": "仅维护者模式（?maintainer=1）下显示；匿名公开页不渲染可下载徽标",
+        "trigger": "仅维护者模式（?maintainer=1）下对已确认命中全文的文献显示；匿名公开页不渲染可下载徽标",
         "setup": [
           {
             "goto": "/?mode=library&lane=all&maintainer=1"
           }
         ],
-        "expect": "attached"
+        "expect": "attached",
+        "skip": "需要 /api/library 返回已核验记录或非空 pdfIds；本地静态服务不提供 API（由 scripts/test_download_inline_ui.cjs 覆盖）"
       },
       {
         "id": "download-failed",
@@ -6106,7 +6105,7 @@
       },
       {
         "id": "fulltext-form-expanded",
-        "label": "展开全文口令框",
+        "label": "展开全文申请框",
         "selector": "[data-ft-form]:not([hidden])",
         "trigger": "按 setup 顺序操作",
         "setup": [

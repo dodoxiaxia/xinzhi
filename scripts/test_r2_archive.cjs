@@ -69,14 +69,14 @@ async function verifyNext(h, doi) {
 const scenarios = {
   // librarySave from an open-access/GitHub fetch (acquire).
   async acquire(h) {
-    const response = await h.context.worker.fetch(new Request('https://site.test/api/acquire?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({passphrase:h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()}), h.env);
+    const response = await h.context.worker.fetch(new Request('https://site.test/api/acquire?doi=' + encodeURIComponent(libDoi), {method:'POST', headers:h.accessHeaders(), body:''}), h.env);
     h.trace.push(response.status); assert.equal(response.status, 200); await response.json();
     return [hash(libPdf)];
   },
   // Reader upload: quarantined first, stored as library:pdf only after the verifier passes (librarySave).
   async reader(h) {
-    const data = new FormData(); data.append('pdf', new Blob([readerPdf], {type:'application/pdf'}), 'paper.pdf'); data.append('passphrase', 'synthetic-passphrase');
-    assert.equal((await send(h, 'POST', '/api/muse/reader-upload?doi=' + encodeURIComponent(libDoi), {accept:'application/json'}, data)).status, 202);
+    const data = new FormData(); data.append('pdf', new Blob([readerPdf], {type:'application/pdf'}), 'paper.pdf');
+    assert.equal((await send(h, 'POST', '/api/muse/reader-upload?doi=' + encodeURIComponent(libDoi), h.accessHeaders({accept:'application/json'}), data)).status, 202);
     assert.equal(h.r2.heads.length + h.r2.puts.length, 0, 'an unverified upload is never archived');
     await verifyNext(h, libDoi);
     return [hash(readerPdf)];

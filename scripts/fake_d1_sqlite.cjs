@@ -58,7 +58,7 @@ const KEYWORDS = new Set([
   'SET', 'NOTHING', 'DELETE', 'CREATE', 'TABLE', 'IF', 'PRIMARY', 'KEY', 'UNIQUE',
   'CHECK', 'DEFAULT', 'WITHOUT', 'ROWID', 'INDEX', 'DROP', 'ALTER', 'RENAME', 'TO',
   'ADD', 'COLUMN', 'TRUE', 'FALSE', 'PRAGMA', 'BEGIN', 'COMMIT', 'ROLLBACK',
-  'TRANSACTION', 'CONSTRAINT', 'UNION', 'ALL'
+  'TRANSACTION', 'CONSTRAINT', 'UNION', 'ALL', 'AUTOINCREMENT'
 ]);
 
 function tokenize(sql) {
@@ -426,7 +426,8 @@ class Parser {
       defaultExpr: null,
       checks: [],
       primaryKey: false,
-      unique: false
+      unique: false,
+      autoIncrement: false
     };
     while (!this.isOp(',') && !this.isOp(')') && !this.eof()) {
       if (this.matchKw('CONSTRAINT')) {
@@ -434,6 +435,9 @@ class Parser {
       } else if (this.matchKw('PRIMARY')) {
         this.expectKw('KEY');
         colDef.primaryKey = true;
+        if (this.matchKw('AUTOINCREMENT')) colDef.autoIncrement = true;
+      } else if (this.matchKw('AUTOINCREMENT')) {
+        colDef.autoIncrement = true;
       } else if (this.matchKw('NOT')) {
         this.expectKw('NULL');
         colDef.notNull = true;
@@ -1165,6 +1169,7 @@ class FakeSqliteEngine {
           tableChecks: ast.tableChecks,
           uniqueConstraints,
           uniqueIndexes: [],
+          nextRowId: 0,
           rows: [],
           sql: rawSql ? rawSql.replace(/;\s*$/, '') : null
         });
@@ -1290,6 +1295,15 @@ class FakeSqliteEngine {
           for (let i = 0; i < colNames.length; i++) {
             candidate[colNames[i]] = vals[i] === undefined ? null : vals[i];
           }
+          for (const col of tbl.columns) {
+            if (col.autoIncrement || (col.primaryKey && col.type === 'INTEGER' && tbl.primaryKey.length === 1 && tbl.primaryKey[0] === col.name)) {
+              if (candidate[col.name] === null || candidate[col.name] === undefined) {
+                candidate[col.name] = ++tbl.nextRowId;
+              } else if (typeof candidate[col.name] === 'number' && Number.isFinite(candidate[col.name]) && candidate[col.name] > tbl.nextRowId) {
+                tbl.nextRowId = candidate[col.name];
+              }
+            }
+          }
 
           const conflictIdx = ast.onConflict
             ? this.findConflictIndex(tbl, candidate, ast.onConflict.targetCols)
@@ -1367,6 +1381,9 @@ function createFakeD1(ddlSql = '', opts = {}) {
     throwPrepare: typeof opts.throwPrepare === 'function' ? opts.throwPrepare : !!opts.throwPrepare,
     throwQuery: typeof opts.throwQuery === 'function' ? opts.throwQuery : !!opts.throwQuery,
     failResult: typeof opts.failResult === 'function' ? opts.failResult : !!opts.failResult,
+    zeroChanges: typeof opts.zeroChanges === 'function' ? opts.zeroChanges : !!opts.zeroChanges,
+    emptyResult: typeof opts.emptyResult === 'function' ? opts.emptyResult : !!opts.emptyResult,
+    missingMeta: typeof opts.missingMeta === 'function' ? opts.missingMeta : !!opts.missingMeta,
     failBatchUnknown: typeof opts.failBatchUnknown === 'function' ? opts.failBatchUnknown : !!opts.failBatchUnknown
   };
 
@@ -1404,7 +1421,10 @@ function createFakeD1(ddlSql = '', opts = {}) {
     const execRun = () => {
       state.queries++;
       if (shouldThrow(state.throwQuery, sql, params, 'run')) throw new Error('synthetic D1 write failure');
+      if (shouldThrow(state.emptyResult, sql, params, 'run')) return {};
+      if (shouldThrow(state.missingMeta, sql, params, 'run')) return { success: true };
       if (shouldThrow(state.failResult, sql, params, 'run')) return { success: false, meta: { changes: 0 } };
+      if (shouldThrow(state.zeroChanges, sql, params, 'run')) return { success: true, results: [], meta: { changes: 0 } };
       const res = engine.exec(sql, params);
       return { success: true, results: [], meta: { changes: res.changes } };
     };

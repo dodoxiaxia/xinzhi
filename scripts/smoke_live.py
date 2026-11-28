@@ -745,8 +745,9 @@ class BrowserChecks:
             miss.get_by_role('heading', name='未找到站内文献', exact=True).wait_for()
             miss.locator('[data-ft-action="open-form"]').click()
             form = miss.locator('form[data-ft-form]')
-            form.locator('input[type=password][name=passphrase]').wait_for()
             form.locator('button[type=submit]').wait_for()
+            require(form.locator('input[type=password][name=passphrase]').count() == 0,
+                    'Policy B request form has no passphrase input', 'found passphrase input')
         return '#requestsModalBackdrop 仅此浏览器保存; .doi-empty form[data-ft-form] controls visible; not submitted'
 
     def no_translate(self):

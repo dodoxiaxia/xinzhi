@@ -192,11 +192,10 @@ def check_cards(browser, base, width, evidence):
     stale = stream.locator('form[data-ft-form]').evaluate('(form) => form.outerHTML')
     ui.go('&maintainer=0&q=' + quote(PREFIX + 'existing'))
     stream.locator('[data-ft-action="open-form"]').click()
-    stream.locator('form[data-ft-form] input[name="passphrase"]').fill('synthetic-test-value')
+    expect(stream.locator('form[data-ft-form] input[name="passphrase"]')).to_have_count(0)
     stream.locator('form[data-ft-form]').evaluate('(form) => form.requestSubmit()')
     expect(stream.locator('form[data-ft-form] .ft-error')).to_have_text(
         '库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。')
-    expect(stream.locator('form[data-ft-form] input')).to_have_value('')
     ui.go('&maintainer=0&q=' + quote(PREFIX + 'unclassified'))
     expect(stream.locator('a[data-ft-download]')).to_have_count(0)
     expect(stream.locator('.ft-badge-ready')).to_have_count(0)
@@ -224,11 +223,9 @@ def check_cards(browser, base, width, evidence):
       const form = status.querySelector('form[data-ft-form]');
       form.dataset.doi = status.dataset.ftDoi;
       form.hidden = false;
-      form.elements.passphrase.value = 'synthetic-test-value';
       form.requestSubmit();
     }""", stale)
     expect(stream.locator('form[data-ft-form] .ft-error')).to_have_text('库里已有，可点「内部下载」')
-    expect(stream.locator('form[data-ft-form] input')).to_have_value('')
     ui.go('&maintainer=1&q=' + quote(PREFIX + 'unclassified'))
     expect(stream.locator('.ft-badge-ready')).to_have_text('已取得全文，待归类入库')
     expect(stream.locator('a[data-ft-download]')).to_have_text('内部下载')

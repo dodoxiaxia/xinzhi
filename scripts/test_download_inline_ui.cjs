@@ -15,6 +15,7 @@ const ANON_URL = '/?mode=library&lane=all&range=all&maintainer=0';
 const MAINT_URL = '/?mode=library&lane=all&range=all&maintainer=1';
 const CARD_LINK = '#articlesStream [data-paper-id="' + paperId + '"] a[data-ft-download]';
 const STATIC_LINK = '#articlesStream [data-paper-id="' + staticPaper.id + '"] a[data-ft-download]';
+const STATIC_CHECK = '#articlesStream [data-paper-id="' + staticPaper.id + '"] a[data-ft-check]';
 
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
@@ -30,7 +31,7 @@ const STATIC_LINK = '#articlesStream [data-paper-id="' + staticPaper.id + '"] a[
     if (u.origin === 'https://www.ebi.ac.uk') return route.fulfill({ json: { hitCount: 0, resultList: { result: [] } } });
     if (u.origin !== origin) { errors.push('Unexpected origin ' + u.origin); return route.abort(); }
     if (u.pathname === '/api/ai' && u.searchParams.get('task') === 'status') {
-      return route.fulfill({ json: { ok: true, canGenerate: false, pdfSignedLink: true } });
+      return route.fulfill({ json: { ok: true, canGenerate: false } });
     }
     if (u.pathname === '/api/library') {
       if (u.searchParams.has('doi')) return route.fulfill({ json: { ok: true, found: true, paper, status: 'available' } });
@@ -95,7 +96,7 @@ const STATIC_LINK = '#articlesStream [data-paper-id="' + staticPaper.id + '"] a[
     assert((await page.locator('#drawerFulltext').innerText()).includes('公开页仅提供出版社链接'));
     await page.locator('#drawerCloseBtn').click();
 
-    // ---------- 2. 维护者视图：即使 LIBRARY.pdfIds 为空，也直接显示「内部下载」直链，不展开口令框 ----------
+    // ---------- 2. 维护者视图：DOI_FULLTEXT 已核验条目显示「内部下载」；pdfIds 为空时静态题录显示「查询内部全文」，均无口令框 ----------
     await open(MAINT_URL, CARD_LINK);
     assert.equal(await page.locator('form[data-ft-dl-form], #drawerPdfForm').count(), 0, '维护者视图也无下载口令框');
     assert.equal((await page.locator(CARD_LINK).innerText()).trim(), '内部下载');
@@ -104,8 +105,9 @@ const STATIC_LINK = '#articlesStream [data-paper-id="' + staticPaper.id + '"] a[
     assert.equal(await page.locator(CARD_LINK).getAttribute('title'), '需实名登录后下载；仅内部成员可用');
     assert.equal(await page.locator(CARD_LINK).getAttribute('href'), '/api/fulltext?doi=' + ENC);
 
-    assert.equal((await page.locator(STATIC_LINK).innerText()).trim(), '内部下载');
-    assert.equal(await page.locator(STATIC_LINK).getAttribute('href'), '/api/pdf?id=' + staticPaper.id);
+    assert.equal(await page.locator(STATIC_LINK).count(), 0, 'pdfIds 为空时静态题录不直接显示内部下载');
+    assert.equal((await page.locator(STATIC_CHECK).innerText()).trim(), '查询内部全文');
+    assert.equal(await page.locator(STATIC_CHECK).getAttribute('href'), '/api/pdf?id=' + staticPaper.id);
 
     let tab = await newTab(page.locator(CARD_LINK).click());
     assert(tab.url().includes('/api/fulltext?doi=' + ENC), '点击内部下载直跳 /api/fulltext');

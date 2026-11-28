@@ -1,13 +1,12 @@
 'use strict';
-// DOI 检索「未找到站内文献」空状态：后台刷新（列表先于 DOI lookup 返回）时「获取全文」口令框保持展开且输入不丢失。
-// 离线浏览器测试：context.route 假后端 + 合成数据与合成口令，不连任何真实服务。
+// DOI 检索「未找到站内文献」空状态：后台刷新（列表先于 DOI lookup 返回）时「获取全文」确认表单保持展开。
+// 离线浏览器测试：context.route 假后端 + 合成数据，不连任何真实服务。
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { chromium } = require('playwright');
 
 const root = path.resolve(__dirname, '..');
 const origin = 'https://doi-miss-persist.invalid';
 const TEST_DOI = '10.1234/doi.miss.persist';
-const TEST_PASS = 'fake-doi-miss-pass';
 
 (async () => {
   const browser = await chromium.launch({
@@ -103,10 +102,10 @@ const TEST_PASS = 'fake-doi-miss-pass';
 
     await openFormBtn.click();
     const form = page.locator('.empty-state.doi-empty form[data-ft-form]');
-    const passInput = form.locator('input[name="passphrase"]');
+    const submitBtn = form.locator('button[type="submit"]');
     await form.waitFor({ state: 'visible' });
-    await passInput.fill(TEST_PASS);
-    assert.equal(await passInput.inputValue(), TEST_PASS);
+    assert.equal(await form.locator('input[name="passphrase"]').count(), 0, 'Policy B 表单无口令输入框');
+    await submitBtn.focus();
 
     // 刷新后的那一次 /api/library?doi= 先 hold 住，复现补录列表先返回的竞态
     holdNextDoiLookup = true;
@@ -133,25 +132,16 @@ const TEST_PASS = 'fake-doi-miss-pass';
     assert.equal(libraryListGets, 2, '超过 60s TTL 后切回页面应触发补录列表刷新');
     assert.equal(doiLookupGets, 2, '超过 60s TTL 后切回页面应触发 DOI 复核');
     assert.equal(await emptyHeading.innerText(), '正在核对收录状态', 'DOI 复核仍处于 loading 时标题显示正在核对收录状态');
-    assert.equal(await form.isVisible(), true, '补录列表先返回且 DOI 仍在 loading 时，口令框仍保持展开');
-    assert.equal(await passInput.inputValue(), TEST_PASS, '补录列表先返回且 DOI 仍在 loading 时，口令输入不丢失');
+    assert.equal(await form.isVisible(), true, '补录列表先返回且 DOI 仍在 loading 时，表单仍保持展开');
+    assert.equal(await submitBtn.isVisible(), true);
 
-    // 放行被 hold 的 /api/library?doi=，验证完成后仍保持展开和输入
+    // 放行被 hold 的 /api/library?doi=，验证完成后仍保持展开
     if (releaseHeldDoiLookup) releaseHeldDoiLookup();
     await emptyHeading.filter({ hasText: '未找到站内文献' }).waitFor();
-    assert.equal(await form.isVisible(), true, 'DOI 复核完成后口令框仍保持展开');
-    assert.equal(await passInput.inputValue(), TEST_PASS, 'DOI 复核完成后口令输入不丢失');
+    assert.equal(await form.isVisible(), true, 'DOI 复核完成后表单仍保持展开');
+    assert.equal(await submitBtn.isDisabled(), false);
 
     assert.equal(requests.filter(r => r.method === 'POST').length, 0, '未提交前不应发送 POST 请求');
-    const stored = await page.evaluate(() => JSON.stringify({
-      local: { ...localStorage },
-      session: { ...sessionStorage },
-      cookie: document.cookie,
-      href: location.href
-    }));
-    assert(!stored.includes(TEST_PASS), '合成口令未出现在 localStorage/sessionStorage/cookie/location.href');
-    assert(!consoleLines.some(l => l.includes(TEST_PASS)), '合成口令未出现在 console 日志');
-    assert(!requests.some(r => r.url.includes(TEST_PASS)), '合成口令未出现在请求 URL');
     assert.deepEqual(errors, [], '页面应无 pageerror');
 
     console.log('DOI miss fulltext form persistence UI checks passed.');

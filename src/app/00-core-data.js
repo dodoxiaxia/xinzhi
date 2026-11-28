@@ -12,8 +12,8 @@
   // Global Data
   const FEEDS = window.FEEDS || { items: [] };
   const LIBRARY = window.LIBRARY || { papers: [] };
-  // The build lists the papers whose file the server can find in the literature index; local preview data has no list and keeps the old rule.
-  const PDF_LIBRARY_IDS = new Set(Array.isArray(LIBRARY.pdfIds) ? LIBRARY.pdfIds.map(String) : LIBRARY.papers.filter(p => p.doi || p.title).map(p => String(p.id)));
+  // The build lists the papers whose file the server can find in the literature index; missing pdfIds shares the empty to-be-checked semantics of [].
+  const PDF_LIBRARY_IDS = new Set(Array.isArray(LIBRARY.pdfIds) ? LIBRARY.pdfIds.map(String) : []);
   const CURATED = window.CURATED || [];
   const HEALTH = window.SOURCE_HEALTH || { sources: [] };
   const CONTENT_STATUS = window.CONTENT_STATUS || {};
@@ -365,8 +365,8 @@
   }
   function hasRequestLibraryPdf(doi, title) {
     const paper = requestLibraryMatch(doi, title);
-    if (!paper || !pdfDownloadUrl(paper)) return false;
-    return PDF_LIBRARY_IDS.size ? PDF_LIBRARY_IDS.has(String(paper.id)) : true;
+    if (!paper) return false;
+    return PDF_LIBRARY_IDS.size > 0 && PDF_LIBRARY_IDS.has(String(paper.id));
   }
   function supplementalPaper(raw) {
     if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^doi-[a-f0-9]{16}$/.test(raw.id)) return null;
@@ -485,7 +485,7 @@
     } finally { clearTimeout(timer); }
   }
   // Submitting a request, retrying and refreshing all happen inside the status block, so there is no second page
-  // to visit and come back from. The passphrase goes in the POST body of a same-origin request, never in a URL.
+  // to visit and come back from. Access identity is verified by the Worker on same-origin POSTs.
   function liveFtForm(doi, form, inDrawer) {
     if (form && form.isConnected) return form;
     const forms = [...document.querySelectorAll('form[data-ft-form]')].filter(f => exactDoi(f.dataset.doi) === doi);
@@ -536,8 +536,7 @@
         });
       }
       if (live) {
-        const inp = live.querySelector('input[name="passphrase"]'), btn = live.querySelector('button[type="submit"]'), err = live.querySelector('.ft-error');
-        if (inp) inp.value = '';
+        const btn = live.querySelector('button[type="submit"]'), err = live.querySelector('.ft-error');
         if (err) err.textContent = '已提交，正在处理';
         if (btn) btn.disabled = true;
         delete live.dataset.busy;
@@ -572,8 +571,8 @@
   }
   async function submitFulltextForm(form) {
     if (!form || form.dataset.busy === '1' || form.dataset.ftUncertain === '1') return;
-    const doi = exactDoi(form.dataset.doi), input = form.querySelector('input[name="passphrase"]'), error = form.querySelector('.ft-error'), button = form.querySelector('button[type="submit"]');
-    if (!doi || !input || !input.value || (button && button.disabled)) return;
+    const doi = exactDoi(form.dataset.doi), error = form.querySelector('.ft-error'), button = form.querySelector('button[type="submit"]');
+    if (!doi || (button && button.disabled)) return;
     const inDrawer = !!(form.closest && form.closest('#drawerFulltext'));
     const cardId = form.closest?.('[data-paper-id]')?.dataset.paperId;
     const paper = inDrawer ? state.activeDrawerPaper : cardId ? allPapersMap.get(cardId) : exactDoiPapers(doi)[0];
@@ -583,7 +582,6 @@
       || !!(rec && sameDoiTitle(paper?.title, rec.title) && rec.fulltextStatus === 'available')
       || !!(libMatch && PDF_LIBRARY_IDS.has(String(libMatch.id)));
     if (inStaticOrAvailable) {
-      input.value = '';
       const msg = ftMaintainerMode() ? '库里已有，可点「内部下载」' : '库里已有记录；公开页仅提供出版社链接，需实名登录后下载站内全文 PDF。';
       if (error) error.textContent = msg;
       else showToast(msg);
@@ -592,13 +590,20 @@
     const mode = form.dataset.mode, route = mode === 'muse-retry' ? '/api/muse/retry' : mode === 'legacy-retry' ? '/api/acquire/retry' : '/api/acquire';
     const prevJob = DOI_JOBS.get(doi);
     const prev = { mode: mode || 'submit', jobId: prevJob ? prevJob.id : '', jobState: prevJob ? prevJob.state : '' };
-    const messages = { pdf_passphrase_invalid: '全文口令不正确，请重新输入。', pdf_rate_limited: '口令错误次数过多，请一小时后再试。', library_paused: '这篇暂时停止获取，请稍后再试。', library_identity: '这篇的全文来源还在核对中，暂时不能重新提交。', muse_owner_conflict: '这篇已有任务在进行，请刷新状态。' };
+    const messages = {
+      login_required: '请先通过实名访问验证登录，再提交全文获取申请。',
+      access_denied: '当前登录账号不在允许提交全文获取的名单内。',
+      audit_unavailable: '下载审计服务暂不可用，请稍后再试。',
+      library_paused: '这篇暂时停止获取，请稍后再试。',
+      library_identity: '这篇的全文来源还在核对中，暂时不能重新提交。',
+      muse_owner_conflict: '这篇已有任务在进行，请刷新状态。'
+    };
     if (error) error.textContent = ''; if (button) button.disabled = true;
     form.dataset.busy = '1';
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 45000);
     try {
       const response = await fetch(route + '?doi=' + encodeURIComponent(doi), { method: 'POST', cache: 'no-store', signal: controller.signal,
-        headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ passphrase: input.value }).toString() });
+        headers: { accept: 'application/json' } });
       let result = null; try { result = await response.json(); } catch (e) { result = null; }
       if (!response.ok && response.status !== 202) {
         const code = result && typeof result.error === 'string' ? result.error : '';
@@ -610,10 +615,6 @@
       if (!result || result.ok !== true) {
         throw Object.assign(new Error('submit_unconfirmed'), { uncertain: true });
       }
-      const liveNow = liveFtForm(doi, form, inDrawer);
-      const liveNowInput = liveNow && liveNow.querySelector('input[name="passphrase"]');
-      if (liveNowInput) liveNowInput.value = '';
-      input.value = '';
       if (result && result.job) mergeDoiJob(doi, result.job);
       if (typeof recordConfirmedRequest === 'function') {
         const matchedPaper = exactDoiPapers(doi)[0] || DOI_FULLTEXT.get(doi) || {};
@@ -634,8 +635,7 @@
       if (exactDoi(state.search) !== doi && !DOI_TOUCHED.has(doi)) refreshSupplementalView();
       const live = liveFtForm(doi, form, inDrawer);
       if (live) {
-        const liveInput = live.querySelector('input[name="passphrase"]'), liveBtn = live.querySelector('button[type="submit"]');
-        if (liveInput) liveInput.value = '';
+        const liveBtn = live.querySelector('button[type="submit"]');
         if (liveBtn) liveBtn.disabled = false;
         delete live.dataset.busy;
         delete live.dataset.ftUncertain;
@@ -676,19 +676,15 @@
       const paperId = inDrawer ? drawerPaperId : (paperEl ? String(paperEl.dataset.paperId || '') : '');
       const doi = exactDoi(form.dataset.doi);
       if (!doi) return;
-      const input = form.querySelector('input[name="passphrase"]');
       const btn = form.querySelector('button[type="submit"]');
       const err = form.querySelector('.ft-error');
       const recheck = form.querySelector('[data-ft-action="refresh"]');
-      const inputFocused = !!(input && document.activeElement === input);
       const btnFocused = !!(btn && document.activeElement === btn);
       const recheckFocused = !!(recheck && document.activeElement === recheck);
       snaps.push({
         inDrawer,
         paperId,
         doi,
-        value: input ? input.value : '',
-        inputDisabled: !!(input && input.disabled),
         btnDisabled: !!(btn && btn.disabled),
         btnText: btn ? btn.textContent : '',
         errorText: err ? err.textContent : '',
@@ -698,12 +694,8 @@
         ariaBusy: form.getAttribute('aria-busy'),
         hasRecheck: !!recheck,
         recheckDisabled: !!(recheck && recheck.disabled),
-        inputFocused,
         btnFocused,
-        recheckFocused,
-        selStart: inputFocused && typeof input.selectionStart === 'number' ? input.selectionStart : null,
-        selEnd: inputFocused && typeof input.selectionEnd === 'number' ? input.selectionEnd : null,
-        selDir: inputFocused ? (input.selectionDirection || 'none') : null
+        recheckFocused
       });
     });
     return snaps;
@@ -727,13 +719,8 @@
       const form = findFtSnapshotTarget(snap);
       if (!form) continue;
       form.hidden = false;
-      const input = form.querySelector('input[name="passphrase"]');
       const btn = form.querySelector('button[type="submit"]');
       const err = form.querySelector('.ft-error');
-      if (input) {
-        input.value = snap.value;
-        input.disabled = snap.inputDisabled;
-      }
       if (btn) {
         btn.disabled = snap.btnDisabled;
         if (snap.btnText) btn.textContent = snap.btnText;
@@ -744,14 +731,7 @@
       form.classList.toggle('is-busy', snap.isBusyClass);
       if (snap.ariaBusy) form.setAttribute('aria-busy', snap.ariaBusy); else form.removeAttribute('aria-busy');
       setFtRecheckButton(form, snap.doi, snap.hasRecheck, snap.recheckDisabled);
-      if (snap.inputFocused && input && !input.disabled) {
-        try {
-          input.focus({ preventScroll: true });
-          if (snap.selStart !== null && snap.selEnd !== null) {
-            input.setSelectionRange(snap.selStart, snap.selEnd, snap.selDir || 'none');
-          }
-        } catch (e) { /* ignore */ }
-      } else if (snap.btnFocused && btn && !btn.disabled) {
+      if (snap.btnFocused && btn && !btn.disabled) {
         try { btn.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
       } else if (snap.recheckFocused) {
         const recheck = form.querySelector('[data-ft-action="refresh"]');

@@ -65,13 +65,13 @@ async function browserCheck() {
       const req = route.request();
       assert.equal(new URL(req.url()).origin,origin,'the institution is never navigated in this test');
       requests.push({method:req.method(),url:req.url()});
-      // The maintainer's browser carries the cookie set by ?maintainer=1.
-      const response = await h.context.worker.fetch(new Request(req.url(),{method:req.method(),headers:{...req.headers(),cookie:'xz_maintainer=1'},
+      // The maintainer's browser carries the cookie set by ?maintainer=1 and Access JWT.
+      const response = await h.context.worker.fetch(new Request(req.url(),{method:req.method(),headers:{...req.headers(),cookie:'xz_maintainer=1','cf-access-jwt-assertion':h.accessToken()},
         ...(req.method() === 'POST' ? {body:req.postData()} : {})}),h.env);
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
     });
     await page.goto(origin + '/api/acquire?doi=' + encodeURIComponent(doi));
-    await page.locator('#passphrase').fill('synthetic-passphrase');
+    assert.equal(await page.locator('#passphrase, input[name="passphrase"]').count(),0);
     await page.locator('button[type="submit"]').click();
     await page.getByText('后台已接受任务，正在等待处理结果。',{exact:true}).waitFor();
     assert.equal(h.webhooks.length,1);
@@ -92,13 +92,10 @@ async function browserCheck() {
     await page.getByRole('link',{name:'下载 PDF',exact:true}).waitFor();
     assert((await page.locator('main').innerText()).includes('Drive 已报告，待确认'));
     assert((await page.locator('main').innerText()).includes('三端完成尚未确认'));
-    await page.getByRole('link',{name:'下载 PDF',exact:true}).click();
-    await page.locator('#passphrase').fill('synthetic-passphrase');
-    const [download] = await Promise.all([page.waitForEvent('download'),page.locator('button[type="submit"]').click()]);
+    const [download] = await Promise.all([page.waitForEvent('download'),page.getByRole('link',{name:'下载 PDF',exact:true}).click()]);
     assert.deepEqual(fs.readFileSync(await download.path()),pdf);
     assert.equal(h.webhooks.length,1,'status refresh and the protected download never re-dispatch');
-    assert.equal(requests.filter(r => r.method === 'POST').length,2,'one acquisition submission and one later protected download');
-    assert(requests.every(r => !r.url.includes('synthetic-passphrase')));
+    assert.equal(requests.filter(r => r.method === 'POST').length,1,'one acquisition submission; Access-gated download uses GET');
     console.log('Offline Grok browser passed: protected form, accepted task, login pause, same-task verified completion, partial archive display and exact PDF download.');
   } finally { await browser.close(); }
 }
@@ -136,7 +133,7 @@ async function browserCheck() {
     assert.equal(h.webhooks.length,0,'existing files do not invoke a Bot');
   }
   h = setup();
-  await error(await h.request('/api/acquire',{passphrase:'wrong'}),403,'pdf_passphrase_invalid');
+  await error(await h.request('/api/acquire',{accessJwt:null}),403,'login_required');
   assert.equal(h.reads.length,0); assert.equal(h.writes.length,0); assert.equal(h.webhooks.length,0);
   await error(await h.request('/api/acquire',{headers:{origin:'https://attacker.invalid'}}),403,'pdf_origin');
   assert.equal(h.webhooks.length,0);

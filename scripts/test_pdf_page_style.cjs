@@ -72,7 +72,7 @@ function checkPage(label, response, html) {
   const html = { accept: 'text/html' }, bare = { QL_KV: undefined, GITHUB_LIBRARY_TOKEN: undefined, PDF_DOWNLOAD_ENABLED: undefined, ACCESS_TEAM_DOMAIN: undefined, ACCESS_AUD: undefined, ACCESS_ALLOWED_EMAILS: undefined };
   const pages = [
     ['pdf access denied/login page', await h.request('/api/pdf', { method: 'GET', query: 'id=article', accessJwt: null, headers: html }), 403],
-    ['pdf rollback password form', await h.request('/api/pdf', { method: 'GET', query: 'id=article', accessJwt: null, headers: html, env: { ...bare, PDF_PASSPHRASE_ROLLBACK: 'true' } }), 200],
+    ['pdf login required even with rollback flag', await h.request('/api/pdf', { method: 'GET', query: 'id=article', accessJwt: null, headers: html, env: { ...bare, PDF_PASSPHRASE_ROLLBACK: 'true' } }), 403],
     ['pdf error page', await h.request('/api/pdf', { method: 'GET', query: 'id=unknown', headers: html }), 404],
     ['acquire form', await h.request('/api/acquire', { method: 'GET', headers: html, env: bare }), 200],
     ['fulltext access login page', await h.request('/api/fulltext', { method: 'GET', accessJwt: null, headers: html, env: bare }), 403]

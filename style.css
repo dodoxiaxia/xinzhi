@@ -434,6 +434,7 @@ main.main-content { min-width: 0; }
 .ft-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-basis: 100%; margin-top: 8px; }
 .ft-form[hidden] { display: none; }
 .ft-form label { font-size: 13px; color: var(--text-secondary); }
+.ft-form-hint { font-size: 13px; color: var(--text-secondary); }
 .ft-form input { min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text-primary); }
 .ft-error { color: var(--accent); font-size: 13px; }
 /* 卡片 / 阅读台内口令下载：复用 .ft-form，另补提交中状态与换行 */

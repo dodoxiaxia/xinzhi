@@ -3,9 +3,10 @@ const assert=require('node:assert/strict');
 const {harness,doi,title,pdf,hash,record}=require('./test_doi_library_worker.cjs');
 (async()=>{
   let h=harness();const form=await h.request('/api/fulltext-source',{method:'GET'});assert.equal(form.status,200);assert.equal(h.calls.length,0);assert.equal(h.writes.length,0);
-  assert.equal((await h.request('/api/fulltext-source',{passphrase:'wrong'})).status,403);assert.equal(h.calls.length,0);
+  assert.equal((await h.request('/api/fulltext-source',{accessJwt:null})).status,403);assert.equal(h.calls.length,0);
+  assert.equal((await h.request('/api/fulltext-source',{accessJwt:h.accessToken({email:'outsider@example.com'})})).status,403);assert.equal(h.calls.length,0);
   h=harness({commit:'b'.repeat(40)});h.values.set('library:paper:'+doi,JSON.stringify(record('manual_needed')));
-  const source=await h.request('/api/fulltext-source',{env:{DOI_LOOKUP_LATEST_MAIN:'true'}}),body=await source.json();
+  const source=await h.request('/api/fulltext-source',{env:{DOI_LOOKUP_LATEST_MAIN:'true',PDF_DOWNLOAD_PASSPHRASE:undefined}}),body=await source.json();
   assert.equal(source.status,200);assert.equal(body.configuredCommit,'a'.repeat(40));assert.equal(body.inspection.resolvedCommit,'b'.repeat(40));assert.equal(body.inspection.candidateFound,true);
   assert.equal(body.inspection.pdfObjectRead,false);assert.equal(body.inspection.indexRowCount,1);assert(!JSON.stringify(body).includes('期刊/试验.pdf'));assert.equal(h.writes.length,0);
   assert(h.calls.every(c=>c.url.pathname.endsWith('/commits/main')||decodeURIComponent(c.url.pathname).endsWith('/文献索引/文献索引.csv')));

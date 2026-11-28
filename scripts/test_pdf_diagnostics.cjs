@@ -118,10 +118,10 @@ async function failed(h, stage, reason, status) {
     const response = await work, body = await response.json(); assert.equal(response.status, 504); diagnostic(body.diagnostic, 'body_timeout', 'body_timeout', 200); assert.equal(body.diagnostic.sourceStage, 'metadata'); assert.equal(time.ticks.size, 0);
   });
   await test('authorization/origin errors and GET form do zero KV reads/writes and source calls', async () => {
-    for (const config of [{ passphrase: 'wrong' }, { headers: { origin: 'https://attacker.invalid' } }, { headers: { 'sec-fetch-site': 'cross-site' } }, { method: 'GET' }]) {
+    for (const config of [{ accessJwt: null }, { accessJwt: harness().accessToken({ email: 'outsider@example.com' }) }, { headers: { origin: 'https://attacker.invalid' } }, { headers: { 'sec-fetch-site': 'cross-site' } }, { method: 'GET' }]) {
       const h = harness(); const response = await h.request('/api/fulltext-source', config), text = await response.text(); assert.equal(h.reads.length, 0); assert.equal(h.writes.length, 0); assert.equal(h.calls.length, 0); assert(!text.includes('configuration')); assert(!text.includes('requestId'));
     }
-    const h = harness(); await h.request('/api/acquire', { passphrase: 'wrong' }); assert.equal(h.reads.length + h.writes.length + h.calls.length, 0);
+    const h = harness(); await h.request('/api/acquire', { accessJwt: null }); assert.equal(h.reads.length + h.writes.length + h.calls.length, 0);
   });
   await test('protected configuration error exposes only bools and sanitized commit state', async () => {
     const h = harness(); const response = await h.request('/api/fulltext-source', { env: { PDF_GITHUB_COMMIT: secret } }), body = await response.json(); assert.equal(response.status, 503); assert.equal(body.configuration.configuredCommit, null); assert.equal(body.configuration.configuredCommitState, 'invalid'); assert(!JSON.stringify(body).includes(secret)); assert.equal(h.writes.length, 0);

@@ -157,7 +157,7 @@ async function main() {
       const doi = String(u.searchParams.get('doi') || '').toLowerCase();
       acquirePosts.push({ pathname: u.pathname, doi, mode: acquireMode });
       if (acquireMode === 'forbidden') {
-        return route.fulfill({ status: 403, json: { ok: false, error: 'invalid_passphrase' } });
+        return route.fulfill({ status: 403, json: { ok: false, error: 'login_required' } });
       }
       if (acquireMode === 'uncertain502') {
         return route.fulfill({ status: 502, json: { error: 'upstream_timeout' } });
@@ -376,7 +376,7 @@ async function main() {
     await page.goto(origin + '/?mode=library&q=' + encodeURIComponent('10.1000/req-fail-then-ok'));
     await page.locator('[data-ft-action="open-form"]').first().waitFor();
     await page.locator('[data-ft-action="open-form"]').first().click();
-    await page.locator('#articlesStream form[data-ft-form]:not([hidden]) input[name="passphrase"]').first().fill('fake-pass');
+    assert.equal(await page.locator('#articlesStream form[data-ft-form]:not([hidden]) input[name="passphrase"]').count(), 0, 'Policy B form has no passphrase input');
     await page.locator('#articlesStream form[data-ft-form]:not([hidden]) button[type="submit"]').first().click();
     await page.locator('#articlesStream form[data-ft-form]:not([hidden]) .ft-error').first().waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('xz_browser_requests_v1')), null, '403 failure must not write browser request record');
@@ -384,7 +384,6 @@ async function main() {
     // Uncertain 502 + lookup found:false + no job -> does NOT record and does NOT auto-requeue
     acquireMode = 'uncertain502';
     const postsBeforeUncertain = acquirePosts.length;
-    await page.locator('#articlesStream form[data-ft-form]:not([hidden]) input[name="passphrase"]').first().fill('fake-pass');
     await page.locator('#articlesStream form[data-ft-form]:not([hidden]) button[type="submit"]').first().click();
     await page.waitForFunction(() => (document.querySelector('#articlesStream form[data-ft-form]:not([hidden]) .ft-error')?.textContent || '').includes('没有提交上'));
     assert.equal(acquirePosts.length, postsBeforeUncertain + 1, 'Uncertain submit checks read-only lookup instead of auto-requeuing');
@@ -395,14 +394,11 @@ async function main() {
     await page.locator('[data-ft-action="open-form"]').first().waitFor();
     await page.locator('[data-ft-action="open-form"]').first().click();
     acquireMode = 'ok';
-    await page.locator('#articlesStream form[data-ft-form]:not([hidden]) input[name="passphrase"]').first().fill('fake-pass');
     await page.locator('#articlesStream form[data-ft-form]:not([hidden]) button[type="submit"]').first().click();
     await page.waitForFunction(() => Number(document.querySelector('#requestsCounter')?.textContent || '0') === 1);
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('xz_browser_requests_v1') || '[]'));
     assert.equal(saved.length, 1);
     assert.equal(saved[0].doi, overLimitNonCoreDoi);
-    // Ensure passphrase never hits localStorage
-    assert(!JSON.stringify(saved).includes('fake-pass'), 'Passphrase must never persist in localStorage');
 
     // Simulate server finishing fulltext later; reload under default lane=core where >100 list omits it
     kvJobs.delete(overLimitNonCoreDoi);

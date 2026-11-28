@@ -22,12 +22,15 @@ function pdfAuditConfigured(env) {
 
 function pdfAuditPaperKey(target) {
   const { doi, id } = target && typeof target === 'object' ? target : {};
-  const cleanDoi = typeof doi === 'string' ? doi.trim() : '';
-  if (cleanDoi) return 'doi:' + cleanDoi;
+  const rawDoi = typeof doi === 'string' ? doi.trim() : '';
+  if (rawDoi) {
+    const cleanDoi = typeof pdfDoi === 'function' ? pdfDoi(rawDoi) : rawDoi.toLowerCase();
+    if (/^10\.\d{4,9}\/[^\s\x00-\x1f\x7f]{1,200}$/.test(cleanDoi)) return 'doi:' + cleanDoi;
+  }
   const cleanId = typeof id === 'string'
     ? id.trim()
     : (typeof id === 'number' && Number.isFinite(id) ? String(id) : '');
-  if (cleanId) return 'id:' + cleanId;
+  if (cleanId && /^[A-Za-z0-9_.:-]{1,160}$/.test(cleanId)) return 'id:' + cleanId;
   return 'unknown';
 }
 
@@ -68,7 +71,7 @@ async function recordPdfDownloadAudit(env, params) {
       .bind(Date.now(), emailHash, paperKey, resultCode, entryType, uaHash)
       .run();
 
-    if (res && res.success !== false && (!res.meta || Number(res.meta.changes) === 1)) {
+    if (res && res.success === true && res.meta && res.meta.changes === 1) {
       return { ok: true };
     }
     return { ok: false, status: 503, error: 'audit_unavailable' };

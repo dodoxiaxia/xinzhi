@@ -29,10 +29,10 @@ async function create(options = {}) {
   return h;
 }
 const ctxFor = h => ({waitUntil: promise => h.waits.push(promise)});
-const form = h => ({'content-type': 'application/x-www-form-urlencoded'});
+const form = h => h.accessHeaders({'content-type': 'application/x-www-form-urlencoded'});
 async function ask(h, route = '/api/acquire', options = {}) {
   const url = base + route + '?doi=' + encodeURIComponent(options.doi || doi);
-  const request = new Request(url, {method: 'POST', headers: form(h), body: new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()});
+  const request = new Request(url, {method: 'POST', headers: form(h), body: ''});
   const ctx = options.ctx === false ? undefined : options.ctx || ctxFor(h);
   const response = await h.context.worker.fetch(request, h.env, ctx);
   const early = {status: response.status, text: await response.clone().text()};
@@ -177,7 +177,7 @@ const jobOf = async result => (await result.response.json()).job;
     result = await ask(h); assert.equal(result.early.status, 202); assert(delays.includes(3000), 'webhook timeout is 3000 ms'); }
   // The answer reaches the caller before the webhook finishes: the notice only runs inside ctx.waitUntil.
   { let release; h = await create({switch: '1', hook: () => new Promise(resolve => { release = () => resolve(new Response('ok')); })});
-    const request = new Request(base + '/api/acquire?doi=' + encodeURIComponent(doi), {method: 'POST', headers: form(h), body: new URLSearchParams({passphrase: h.env.PDF_DOWNLOAD_PASSPHRASE}).toString()});
+    const request = new Request(base + '/api/acquire?doi=' + encodeURIComponent(doi), {method: 'POST', headers: form(h), body: ''});
     const response = await h.context.worker.fetch(request, h.env, ctxFor(h));
     assert.equal(response.status, 202); assert.equal(h.waits.length, 1, 'the notice is handed to ctx.waitUntil');
     await new Promise(resolve => setTimeout(resolve, 30)); release(); await Promise.all(h.waits); assert.equal(h.hooks.length, 1); }
