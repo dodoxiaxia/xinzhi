@@ -710,6 +710,49 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
   // 对照：同一栏目下若访问可见 ?jtier=other&jvis=1，则 other 入口按可见口径隐藏
   loadLegacyUrl('?mode=library&jtier=other&jvis=1', legacyOtherOnlyDataset);
   assert.equal(clickCtx.qfChipVis().tiers.other, false, 'visible ?jtier=other&jvis=1 hides other when column has only Stroke/arXiv');
+
+  // (e) 同档零篇刊显式勾选不误触发整档折叠（live2 每日精选反例）：
+  // 栏目 tier1 present 仅 NEJM、JAMA（The Lancet 为 0 篇）：
+  // ① 选 NEJM + JAMA → 恰好覆盖全部 n>0 本档刊，折叠为整档 ?jtier=tier1
+  // ② 依次多选 The Lancet（0 篇）、NEJM、JAMA → 保留三刊，不折叠成整档
+  const live2CuratedDataset = [
+    { id: 'nejm', journal: 'New England Journal of Medicine', cleanJournal: 'New England Journal of Medicine', lane: 'general', date: '2026-11-18' },
+    { id: 'jama', journal: 'JAMA', cleanJournal: 'JAMA', lane: 'general', date: '2026-11-18' }
+  ];
+
+  // ① present = {NEJM, JAMA}, pick NEJM + JAMA -> folds to whole tier1
+  loadLegacyUrl('?mode=curated', live2CuratedDataset);
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'tier1');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'New England Journal of Medicine');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'JAMA');
+  assert.equal(clickCtx.state.journalTier, 'tier1');
+  assert.deepEqual(Array.from(clickCtx.selectedJournals()), [], 'selecting all n>0 tier1 journals (NEJM + JAMA) folds to whole tier');
+  const foldedTier1Url = new URL(winObj.location.href);
+  assert.equal(foldedTier1Url.searchParams.get('jtier'), 'tier1');
+  assert.equal(foldedTier1Url.searchParams.has('journal'), false);
+  assert.equal(foldedTier1Url.searchParams.has('journals'), false);
+  assert.deepEqual(live2CuratedDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['nejm', 'jama']);
+
+  // ② pick zero-paper The Lancet, then NEJM, then JAMA -> must retain all 3 journals without folding
+  loadLegacyUrl('?mode=curated', live2CuratedDataset);
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'tier1');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'The Lancet');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'New England Journal of Medicine');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'JAMA');
+  assert.equal(clickCtx.state.journalTier, 'tier1');
+  assert.deepEqual(
+    Array.from(clickCtx.selectedJournals()),
+    ['The Lancet', 'New England Journal of Medicine', 'JAMA'],
+    'explicitly picking 0-paper Lancet + NEJM + JAMA must not fold into whole tier1'
+  );
+  const multiTier1Url = new URL(winObj.location.href);
+  assert.equal(multiTier1Url.searchParams.get('jtier'), 'tier1');
+  assert.deepEqual(
+    Array.from(clickCtx.readStateFromUrl(multiTier1Url.search).journals),
+    ['The Lancet', 'New England Journal of Medicine', 'JAMA'],
+    'URL retains all three picked journals including 0-paper The Lancet'
+  );
+  assert.deepEqual(live2CuratedDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['nejm', 'jama']);
 }
 
 console.log('journal tier chip contracts passed');

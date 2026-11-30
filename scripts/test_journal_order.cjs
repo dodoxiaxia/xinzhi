@@ -5,123 +5,13 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { root, createQuickFilterEnv, createProdFilterEnv } = require('./journal_ui_env.cjs');
 
-const root = path.resolve(__dirname, '..');
 const tierSource = fs.readFileSync(path.join(root, 'src/app/journal-tiers.js'), 'utf8');
-const stateSource = fs.readFileSync(path.join(root, 'src/app/01-state-helpers.js'), 'utf8');
-const filtersSource = fs.readFileSync(path.join(root, 'src/app/04-filters.js'), 'utf8');
-const qfSource = fs.readFileSync(path.join(root, 'src/app/09z-quick-filters.js'), 'utf8');
 const ifConfig = JSON.parse(fs.readFileSync(path.join(root, 'config/journal-if-2025.json'), 'utf8'));
 const metricsConfig = JSON.parse(fs.readFileSync(path.join(root, 'config/journal-metrics.json'), 'utf8'));
 
-function createQuickFilterHarness() {
-  const windowObj = {
-    location: { href: 'https://learn.dryz.info/?mode=library', search: '?mode=library' },
-    addEventListener: () => {}
-  };
-  const historyObj = {
-    state: null,
-    replaceState(nextState, _title, nextUrl) {
-      historyObj.state = nextState;
-      const parsed = new URL(nextUrl, 'https://learn.dryz.info');
-      windowObj.location.href = parsed.href;
-      windowObj.location.search = parsed.search;
-    }
-  };
-  const ctx = vm.createContext({
-    URL,
-    URLSearchParams,
-    Map,
-    Set,
-    window: windowObj,
-    globalThis: windowObj,
-    document: { querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, activeElement: null },
-    navigator: {},
-    history: historyObj,
-    safeGet: () => null,
-    safeSet: () => {},
-    $: () => null,
-    $$: () => [],
-    esc: s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
-    cardJournalName: p => (p && (p.cleanJournal || p.journal)) || '',
-    isInternalSourceName: () => false,
-    matchesFilters: () => true,
-    matchesQuery: () => true,
-    matchesSidebarFilters: () => true,
-    isCaseReport: () => false,
-    usesLane: () => ctx.state.mode === 'candidates' || ctx.state.mode === 'library',
-    defaultRange: m => (m === 'candidates' ? '14' : 'all'),
-    getCurrentDataset: () => ctx.__papers || [],
-    weeklyPublicationWindow: () => ({ entries: [] }),
-    LANES: [{ id: 'core', short: '心血管+AI' }],
-    FEEDS: { items: [] }
-  });
-  windowObj.window = windowObj;
-  vm.runInContext(tierSource, ctx);
-
-  const topicHelpers = stateSource.slice(
-    stateSource.indexOf('  const UNCLASSIFIED_TOPIC'),
-    stateSource.indexOf('  function selectedTags(')
-  );
-  const selectedHelper = stateSource.slice(
-    stateSource.indexOf('  function selectedJournals('),
-    stateSource.indexOf('  function readStateFromUrl(')
-  );
-  const readHelpers = stateSource.slice(
-    stateSource.indexOf('  const validView'),
-    stateSource.indexOf('  const URL_STATE_KEYS')
-  );
-  vm.runInContext(topicHelpers + '\n' + selectedHelper + '\n' + readHelpers + '\nthis.readStateFromUrl = readStateFromUrl;', ctx);
-
-  ctx.state = {
-    mode: 'library',
-    viewMode: 'cards',
-    lane: 'core',
-    range: 'all',
-    search: '',
-    clinicalTier: '',
-    publisher: '',
-    journal: '',
-    journals: [],
-    journalTier: '',
-    journalTierLegacy: false,
-    studyDesign: '',
-    tag: '',
-    tags: [],
-    topicUnclassified: false,
-    tagMode: 'any',
-    minor: false,
-    reading: '',
-    favoritesOnly: false,
-    excludeCaseReports: false,
-    ftFilter: '',
-    favoriteJournals: [],
-    page: 1,
-    weeklyCat: '',
-    weeklyPane: 'board',
-    day: '',
-    sourceFilter: ''
-  };
-  ctx.selectedJournals = () => (Array.isArray(ctx.state.journals) && ctx.state.journals.length ? ctx.state.journals : (ctx.state.journal ? [ctx.state.journal] : []));
-  ctx.viewInUrl = false;
-  ctx.activeDeepReadingId = '';
-
-  const syncSnippet = filtersSource.slice(
-    filtersSource.indexOf('  function syncUrl('),
-    filtersSource.indexOf('  // Phones: the Back button')
-  );
-  const favSnippet = filtersSource.slice(
-    filtersSource.indexOf('  function favoriteJournalKey('),
-    filtersSource.indexOf('  // All conditions must hold')
-  );
-  vm.runInContext(syncSnippet + '\n' + favSnippet, ctx);
-  vm.runInContext(qfSource.slice(0, qfSource.indexOf("  document.addEventListener('click'")), ctx);
-  ctx.JT_API = windowObj.XINZHI_JOURNAL_TIERS;
-  return ctx;
-}
-
-const ctx = createQuickFilterHarness();
+const ctx = createQuickFilterEnv();
 const jt = ctx.JT_API;
 
 // 1. 8 visible tiers & exact order; tier1 (6 fixed) & tier2 (5 fixed); exclusive membership; retired generalScience
@@ -669,46 +559,62 @@ for (const tierId of ORDERED_TIERS) {
   assert.deepEqual(htmlNames, Array.from(rows, r => r.name), `${tierId}: journalListHtml order matches tierJournalRows`);
 }
 
-// 6. Real-filter secondary-sort stability (column has papers, active filter reduces some to 0 alongside column-zero journals)
+// 6. Real-filter secondary-sort stability (production matchesFilters from 04-filters.js)
 {
   const parseHtmlPickNames = html => [...html.matchAll(/data-qf-pick-journal="([^"]+)"/g)]
     .map(m => m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
 
-  const filterCtx = createQuickFilterHarness();
-  filterCtx.matchesFilters = (p, _ignoreQ, _skip) => {
-    if (!filterCtx.state.search) return true;
-    return String(p.title || '').toLowerCase().includes(filterCtx.state.search.toLowerCase());
-  };
+  const filterCtx = createProdFilterEnv();
 
-  // (a) tier1: column has Lancet & Science; filter keeps only Lancet -> Lancet first, zero-paper block preserves NEJM, JAMA, The BMJ, Science, Nature
-  for (const mode of ['library', 'candidates']) {
+  // (a) tier1: column has Lancet & Science; production filter keeps only Lancet -> Lancet first, zero-paper block preserves NEJM, JAMA, The BMJ, Science, Nature;
+  // then picking zero-paper Nature pins Nature to top while keeping the remaining order unchanged (both library and candidates modes)
+  for (const [mode, range] of [['library', 'all'], ['candidates', '14']]) {
     filterCtx.state.mode = mode;
+    filterCtx.state.lane = 'core';
+    filterCtx.state.range = range;
     filterCtx.state.journalTier = '';
     filterCtx.state.journals = [];
     filterCtx.state.journal = '';
     filterCtx.state.search = 'cardio';
     filterCtx.__papers = [
-      { id: 't1-lancet', journal: 'The Lancet', cleanJournal: 'The Lancet', title: 'Cardio trial' },
-      { id: 't1-science', journal: 'Science', cleanJournal: 'Science', title: 'Quantum physics' }
+      { id: 't1-lancet', journal: 'The Lancet', cleanJournal: 'The Lancet', title: 'Cardio trial', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+      { id: 't1-science', journal: 'Science', cleanJournal: 'Science', title: 'Quantum physics', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' }
     ];
+    assert.deepEqual(
+      filterCtx.getFilteredArticles().map(p => p.id),
+      ['t1-lancet'],
+      `${mode}: production matchesFilters retains only Lancet for search=cardio`
+    );
     const htmlNames = parseHtmlPickNames(filterCtx.journalListHtml('', 'tier1'));
     assert.deepEqual(
       htmlNames,
       ['The Lancet', 'New England Journal of Medicine', 'JAMA', 'The BMJ', 'Science', 'Nature'],
       `${mode} tier1 zero-paper block preserves NEJM, JAMA, The BMJ, Science, Nature when Science is filtered to 0`
     );
+
+    filterCtx.toggleJournalInTier('tier1', 'Nature');
+    assert.deepEqual(Array.from(filterCtx.selectedJournals()), ['Nature']);
+    const afterPickNature = parseHtmlPickNames(filterCtx.journalListHtml('', 'tier1'));
+    assert.deepEqual(
+      afterPickNature,
+      ['Nature', 'The Lancet', 'New England Journal of Medicine', 'JAMA', 'The BMJ', 'Science'],
+      `${mode} tier1: picking zero-paper Nature pins Nature first and keeps remaining order unchanged`
+    );
   }
 
   // (b) cardioClinical: column-zero (Nature Reviews Cardiology, Open Heart) + filtered-out (Heart) + filtered-in (Circulation: Arrhythmia and Electrophysiology)
   filterCtx.state.mode = 'library';
+  filterCtx.state.lane = 'core';
+  filterCtx.state.range = 'all';
   filterCtx.state.journalTier = '';
   filterCtx.state.journals = [];
   filterCtx.state.journal = '';
   filterCtx.state.search = 'cardio';
   filterCtx.__papers = [
-    { id: 'cc-cae', journal: 'Circulation: Arrhythmia and Electrophysiology', cleanJournal: 'Circulation: Arrhythmia and Electrophysiology', title: 'Cardio pacing' },
-    { id: 'cc-heart', journal: 'Heart', cleanJournal: 'Heart', title: 'Non-matching topic' }
+    { id: 'cc-cae', journal: 'Circulation: Arrhythmia and Electrophysiology', cleanJournal: 'Circulation: Arrhythmia and Electrophysiology', title: 'Cardio pacing', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'cc-heart', journal: 'Heart', cleanJournal: 'Heart', title: 'Non-matching topic', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' }
   ];
+  assert.deepEqual(filterCtx.getFilteredArticles().map(p => p.id), ['cc-cae']);
   const ccHtmlNames = parseHtmlPickNames(filterCtx.journalListHtml('', 'cardioClinical'));
   assert.equal(ccHtmlNames[0], 'Circulation: Arrhythmia and Electrophysiology', 'filtered-in cardioClinical journal sorts first');
   const ccZeroBlock = ccHtmlNames.slice(1);
@@ -719,21 +625,23 @@ for (const tierId of ORDERED_TIERS) {
 
   // (c) other tier: registered 3 journals + extra journals merge and sort together by paper count desc (name tie-breaker)
   filterCtx.state.mode = 'library';
+  filterCtx.state.lane = 'core';
+  filterCtx.state.range = 'all';
   filterCtx.state.search = '';
   filterCtx.state.journalTier = '';
   filterCtx.state.journals = [];
   filterCtx.state.journal = '';
   filterCtx.__papers = [
-    { id: 'o-unk', journal: 'Unknown', cleanJournal: 'Unknown', title: 'Cardio' },
-    { id: 'o-ext1-a', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Cardio' },
-    { id: 'o-ext1-b', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other' },
-    { id: 'o-ext1-c', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other' },
-    { id: 'o-ext1-d', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other' },
-    { id: 'o-ext2-a', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Cardio' },
-    { id: 'o-ext2-b', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Cardio' },
-    { id: 'o-ext2-c', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Other' },
-    { id: 'o-arab-a', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', title: 'Other' },
-    { id: 'o-arab-b', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', title: 'Other' }
+    { id: 'o-unk', journal: 'Unknown', cleanJournal: 'Unknown', title: 'Cardio', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext1-a', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Cardio', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext1-b', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext1-c', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext1-d', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext2-a', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Cardio', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext2-b', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Cardio', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-ext2-c', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Other', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-arab-a', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', title: 'Other', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' },
+    { id: 'o-arab-b', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', title: 'Other', summary: 'Abstract', lane: 'cardio', date: '2026-11-18' }
   ];
   const otherRows = Array.from(filterCtx.tierJournalRows('other'), r => [r.name, r.n]);
   assert.deepEqual(otherRows, [

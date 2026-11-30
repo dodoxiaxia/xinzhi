@@ -5,142 +5,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { root, createQuickFilterEnv, createProdFilterEnv } = require('./journal_ui_env.cjs');
 
-const root = path.resolve(__dirname, '..');
 const tierSource = fs.readFileSync(path.join(root, 'src/app/journal-tiers.js'), 'utf8');
 const rootTierSource = fs.readFileSync(path.join(root, 'journal-tiers.js'), 'utf8');
 assert.equal(tierSource, rootTierSource, 'journal-tiers.js stays identical to src/app/journal-tiers.js');
 
-const stateSource = fs.readFileSync(path.join(root, 'src/app/01-state-helpers.js'), 'utf8');
-const qfSource = fs.readFileSync(path.join(root, 'src/app/09z-quick-filters.js'), 'utf8');
-const weeklySource = fs.readFileSync(path.join(root, 'src/app/09-weekly.js'), 'utf8');
-const filtersSource = fs.readFileSync(path.join(root, 'src/app/04-filters.js'), 'utf8');
 const metricsConfig = JSON.parse(fs.readFileSync(path.join(root, 'config/journal-metrics.json'), 'utf8'));
 
-function createHarness() {
-  const windowObj = {
-    location: { href: 'https://learn.dryz.info/?mode=library', search: '?mode=library' },
-    addEventListener: () => {}
-  };
-  const historyObj = {
-    state: null,
-    replaceState(nextState, _title, nextUrl) {
-      historyObj.state = nextState;
-      const parsed = new URL(nextUrl, 'https://learn.dryz.info');
-      windowObj.location.href = parsed.href;
-      windowObj.location.search = parsed.search;
-    }
-  };
-  const documentObj = {
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    addEventListener: () => {},
-    activeElement: null
-  };
-  const ctx = vm.createContext({
-    URL,
-    URLSearchParams,
-    Map,
-    Set,
-    window: windowObj,
-    globalThis: windowObj,
-    document: documentObj,
-    navigator: {},
-    history: historyObj,
-    safeGet: () => null,
-    safeSet: () => {},
-    $: () => null,
-    $$: () => [],
-    esc: s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
-    cardJournalName: p => (p && (p.cleanJournal || p.journal)) || '',
-    isInternalSourceName: () => false,
-    matchesFilters: () => true,
-    matchesQuery: () => true,
-    matchesSidebarFilters: () => true,
-    isCaseReport: () => false,
-    usesLane: () => ctx.state.mode === 'candidates' || ctx.state.mode === 'library',
-    defaultRange: m => (m === 'candidates' ? '14' : 'all'),
-    getCurrentDataset: () => ctx.__papers || [],
-    weeklyPublicationWindow: items => ({ entries: (items || []).filter(p => p.weeklyPick).map(paper => ({ paper })) }),
-    LANES: [{ id: 'core', short: '心血管+AI' }],
-    FEEDS: { items: [] }
-  });
-  windowObj.window = windowObj;
-
-  vm.runInContext(tierSource, ctx);
-
-  const readHelpers = stateSource.slice(
-    stateSource.indexOf('  const validView'),
-    stateSource.indexOf('  const URL_STATE_KEYS')
-  );
-  const selectedHelper = stateSource.slice(
-    stateSource.indexOf('  function selectedJournals('),
-    stateSource.indexOf('  function readStateFromUrl(')
-  );
-  const topicStart = stateSource.indexOf('  const UNCLASSIFIED_TOPIC');
-  const topicEnd = stateSource.indexOf('  function selectedTags(');
-  assert.ok(topicStart >= 0 && topicEnd > topicStart, 'topic helpers found in 01-state-helpers.js');
-  const topicHelpers = stateSource.slice(topicStart, topicEnd);
-  vm.runInContext(topicHelpers + '\n' + selectedHelper + '\n' + readHelpers + '\nthis.readStateFromUrl = readStateFromUrl;', ctx);
-  ctx.state = {
-    mode: 'library',
-    viewMode: 'cards',
-    lane: 'core',
-    range: 'all',
-    search: '',
-    clinicalTier: '',
-    publisher: '',
-    journal: '',
-    journals: [],
-    journalTier: '',
-    journalTierLegacy: false,
-    studyDesign: '',
-    tag: '',
-    tags: [],
-    topicUnclassified: false,
-    tagMode: 'any',
-    minor: false,
-    reading: '',
-    favoritesOnly: false,
-    excludeCaseReports: false,
-    ftFilter: '',
-    favoriteJournals: [],
-    page: 1,
-    weeklyCat: '',
-    weeklyPane: 'board',
-    day: '',
-    sourceFilter: ''
-  };
-  ctx.selectedJournals = () => (Array.isArray(ctx.state.journals) && ctx.state.journals.length ? ctx.state.journals : (ctx.state.journal ? [ctx.state.journal] : []));
-  ctx.viewInUrl = false;
-  ctx.activeDeepReadingId = '';
-
-  const weeklySnippet = weeklySource.slice(
-    weeklySource.indexOf('  const WEEKLY_CATEGORIES'),
-    weeklySource.indexOf('  function weeklyReadingIds(')
-  ) + '\n' + weeklySource.slice(
-    weeklySource.indexOf('  function weeklyTitleCountText('),
-    weeklySource.indexOf('  function renderWeeklyAuto(')
-  );
-  vm.runInContext(weeklySnippet, ctx);
-
-  const syncSnippet = filtersSource.slice(
-    filtersSource.indexOf('  function syncUrl('),
-    filtersSource.indexOf('  // Phones: the Back button')
-  );
-  const favSnippet = filtersSource.slice(
-    filtersSource.indexOf('  function favoriteJournalKey('),
-    filtersSource.indexOf('  // All conditions must hold')
-  );
-  vm.runInContext(syncSnippet + '\n' + favSnippet, ctx);
-
-  const qfBody = qfSource.slice(0, qfSource.indexOf("  document.addEventListener('click'"));
-  vm.runInContext(qfBody, ctx);
-  ctx.JT_API = windowObj.XINZHI_JOURNAL_TIERS;
-  return ctx;
-}
-
-const ctx = createHarness();
+const ctx = createQuickFilterEnv();
 const jt = ctx.JT_API;
 
 // 1. Visible 8 tiers, exact order, no 'suggested' badges
@@ -854,24 +727,7 @@ ctx.state.journals = [];
 ctx.state.favoriteJournals = [];
 
 // 8. Radar journal counts must use the same filters as the rendered stream (across all 8 visible tiers).
-const radar = createHarness();
-const filtersPart = (start, end) => filtersSource.slice(filtersSource.indexOf(start), filtersSource.indexOf(end));
-Object.assign(radar, {
-  beijingToday: () => '2026-11-19',
-  paperLane: p => p.lane,
-  quicklookOf: () => null,
-  paperDerived: p => (p.derived ||= { text: null }),
-  foldSearch: s => s.toLowerCase(),
-  queryMatches: (text, q) => text.includes(q),
-  exactDoi: () => '',
-  isCaseReport: p => p.studyDesign === '病例报告'
-});
-vm.runInContext([
-  filtersPart('  function hasAbstract(', '  // 摘要明显不完整'),
-  filtersPart('  function datePrecision(', '  function dateLabel('),
-  filtersPart('  function inLane(', '  const usesLane'),
-  filtersPart('  function paperSearchText(', '  // Render Sidebar Filters')
-].join('\n'), radar);
+const radar = createProdFilterEnv();
 
 // Order aligned 1-to-1 with jt.tiers:
 // ['tier1', 'tier2', 'cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'nonJournal', 'other']
@@ -961,33 +817,8 @@ assert.equal(
 
 // 9. Library mode: scoped counts, 0-count journals sorted last, picked pinned first, click results match displayed counts (Stroke 0 / JCE 1)
 {
-  const libListeners = {};
-  const lib = createHarness();
-  Object.assign(lib, {
-    beijingToday: () => '2026-11-19',
-    paperLane: p => p.lane,
-    quicklookOf: () => null,
-    paperDerived: p => (p.derived ||= { text: null }),
-    foldSearch: s => String(s || '').toLowerCase(),
-    queryMatches: (text, q) => String(text || '').toLowerCase().includes(String(q || '').toLowerCase()),
-    exactDoi: () => '',
-    isCaseReport: p => p.studyDesign === '病例报告',
-    document: {
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      addEventListener(evt, fn) { libListeners[evt] = fn; },
-      activeElement: null
-    },
-    renderSidebarFilters: () => {},
-    renderStream: () => { lib.syncUrl(); }
-  });
-  vm.runInContext([
-    filtersPart('  function hasAbstract(', '  // 摘要明显不完整'),
-    filtersPart('  function datePrecision(', '  function dateLabel('),
-    filtersPart('  function inLane(', '  const usesLane'),
-    filtersPart('  function paperSearchText(', '  // Render Sidebar Filters'),
-    qfSource.slice(qfSource.indexOf("  document.addEventListener('click'"), qfSource.indexOf("  document.addEventListener('input'"))
-  ].join('\n'), lib);
+  const lib = createProdFilterEnv({ withClickHandler: true });
+  const libListeners = lib.__listeners;
   assert.equal(typeof libListeners.click, 'function', 'library click listener registered');
 
   const libPapers = [

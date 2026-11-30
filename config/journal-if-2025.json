@@ -1186,10 +1186,10 @@
       "if": 2.5,
       "ifYear": 2025,
       "jcrRelease": "2026",
-      "source": "https://www.bmjchina.com.cn/journals/aboutjournals/overview/2016/0525/524.html",
+      "source": "https://bmjopen.bmj.com/pages/about | https://www.bmjchina.com.cn/journals/aboutjournals/overview/2016/0525/524.html",
       "sourceKind": "publisher",
-      "quote": "日期：2026-08-18 ... 影响因子： 2.5 ● 2025年CiteScore: 4.1",
-      "note": "BMJ 中国官网 2026-08-18 更新；与 bioxbio/if-navi/journalsearches/manusights (2.5) 一致；注：https://bmjopen.bmj.com/pages/about 返回 Cloudflare 人机校验页（Just a moment...）无法直接抓取 2025 JIF 原文摘录，按约定保持原摘录与数值"
+      "quote": "Journal Statistics 2025 ... Impact Factor (JCR): 2.5 | Impact Factor category: Medicine, General & Internal (Rank: 92/336)",
+      "note": "通过 WebSearch 检索 BMJ Open 出版社关于页（bmjopen.bmj.com/pages/about）“Journal Statistics 2025”取得带年份指标摘录，与 BMJ 中国官网 2026-08-18 更新（2.5）一致"
     },
     {
       "name": "NEJM AI",

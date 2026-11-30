@@ -6015,11 +6015,10 @@
   function tierPresentKeys(tierId, rows) {
     const view = tierViewMode(tierId);
     const listRows = rows || tierJournalRows(tierId);
-    const subsetSet = new Set(currentTierSubset(tierId).map(normJournal));
     const presentKeys = new Set();
     listRows.forEach(r => {
       const k = normJournal(r.name);
-      if (k && (r.n > 0 || subsetSet.has(k)) && journalBelongsToTierView(r.name, tierId, view)) presentKeys.add(k);
+      if (k && r.n > 0 && journalBelongsToTierView(r.name, tierId, view)) presentKeys.add(k);
     });
     return presentKeys;
   }
@@ -6030,10 +6029,10 @@
     const key = normJournal(name);
     if (list.some(j => normJournal(j) === key)) list = list.filter(j => normJournal(j) !== key);
     else list.push(name);
-    // 仅当选中集合恰好覆盖本档在当前栏目里的全部成员、且不含跨档显式选刊时才折叠为整档
+    // 仅当选中集合非空、与当前栏目 n>0 本档成员集合大小和成员完全相同、且不含跨档显式选刊时才折叠为整档
     const selectedKeys = new Set(list.map(normJournal));
     const hasCrossTier = list.some(j => !journalBelongsToTierView(j, tierId, view));
-    const allOn = !hasCrossTier && !!(pKeys.size && [...pKeys].every(k => selectedKeys.has(k)));
+    const allOn = !hasCrossTier && pKeys.size > 0 && selectedKeys.size === pKeys.size && [...pKeys].every(k => selectedKeys.has(k));
     const keepLegacy = state.journalTier === tierId && state.journalTierLegacy;
     const nextTier = list.length ? tierId : '';
     return {
