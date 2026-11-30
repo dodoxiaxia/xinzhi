@@ -1,7 +1,8 @@
 """Offline regressions for designs that change clinical evidence interpretation."""
 import unittest
 
-from enrich_metadata import classify_study_design, extract_quantitative_metrics
+from enrich_metadata import classify_study_design, clean_journal_name, enrich_paper, extract_quantitative_metrics
+from publication_status import annotate_publication
 
 
 class StudyDesignTests(unittest.TestCase):
@@ -137,6 +138,110 @@ class OctoberStudyMetadataRegression(unittest.TestCase):
         values = extract_quantitative_metrics('', 'Among 725 205 patients, follow-up was 7 years. ClinicalTrials.gov: NCT03501303.')
         self.assertEqual(values['followUp'], '7 years')
         self.assertEqual(values['trialId'], 'NCT03501303')
+
+
+class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
+    def test_full_review_journals_fallback_only_when_no_direct_evidence(self):
+        title = 'Putting lipids in the diabetes spotlight.'
+        for journal in ('Nature Reviews Cardiology', 'Nature Reviews Neurology', 'Nature reviews. Bioengineering'):
+            with self.subTest(journal=journal):
+                self.assertEqual(classify_study_design(title, '', ['Journal Article'], journal=journal), '叙述综述')
+        # Non-review journals remain unverified for the exact same neutral title.
+        for journal in ('Circulation', 'Nature', 'Nature Medicine', 'Nature Cardiovascular Research', None):
+            with self.subTest(journal=journal):
+                self.assertEqual(classify_study_design(title, '', ['Journal Article'], journal=journal), '研究类型待核验')
+
+    def test_mixed_review_journals_fallback_and_original_cue_guards(self):
+        review_title = 'After CARDIO-TTRansform: Rethinking disease-modifying therapy in transthyretin amyloid cardiomyopathy'
+        for journal in ('Progress in Cardiovascular Diseases', 'Progress in Cardio Dis', 'Trends in Cardiovascular Medicine'):
+            with self.subTest(journal=journal):
+                self.assertEqual(classify_study_design(review_title, '', ['Journal Article'], journal=journal), '叙述综述')
+
+        # Original research cues must keep PCVD/Trends conservative.
+        stay_unknown_titles = (
+            'An analysis of readmissions in heart failure',
+            'The atherosclerotic cardiovascular-kidney-liver-metabolic burden in the Asia-Pacific, 1990-2050: A global burden of disease 2023 analysis',
+            'Prevalence of atrial fibrillation in older adults',
+            'A nationwide survey of cardiology care',
+            'Association of air pollution with heart failure',
+            'Clinical outcomes of transcatheter valve repair',
+            'A non-randomized trial of structured exercise',
+            'A registry-based randomized trial of care',
+            'Cohorts in cardiovascular medicine',
+        )
+        for title in stay_unknown_titles:
+            for journal in ('Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine'):
+                with self.subTest(journal=journal, title=title):
+                    self.assertEqual(classify_study_design(title, '', ['Journal Article'], journal=journal), '研究类型待核验')
+
+        # Direct cohort/observational signal on PCVD resolves as 队列研究, never downgraded to 叙述综述.
+        self.assertEqual(
+            classify_study_design(
+                'Integrating polygenic and classical risk factors in a polish primary-care cohort',
+                '', ['Journal Article'], journal='Progress in Cardiovascular Diseases',
+            ),
+            '队列研究',
+        )
+        # Word boundaries prevent substring false rejections.
+        self.assertEqual(
+            classify_study_design('Trialogue on cardiac imaging', '', ['Journal Article'], journal='Progress in Cardiovascular Diseases'),
+            '叙述综述',
+        )
+
+    def test_direct_design_evidence_never_overridden_by_review_journal(self):
+        self.assertEqual(
+            classify_study_design('SGLT2 inhibitors in heart failure: a systematic review and meta-analysis', '', ['Journal Article'], journal='Nature Reviews Cardiology'),
+            'Meta/综述',
+        )
+        self.assertEqual(
+            classify_study_design('Cardiovascular research in China: pathways, incentives and editorial implications', '', ['Journal Article'], journal='Nature Reviews Cardiology'),
+            '述评观点',
+        )
+        self.assertEqual(
+            classify_study_design('Structured exercise in hypertension', '', ['Editorial'], journal='Trends in Cardiovascular Medicine'),
+            '述评观点',
+        )
+        self.assertEqual(
+            classify_study_design('An open-label randomized controlled trial of care', '', ['Journal Article'], journal='Progress in Cardiovascular Diseases'),
+            'RCT',
+        )
+
+    def test_enrich_paper_canonicalizes_aliases_and_passes_journal_to_study_design(self):
+        cases = [
+            ('Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)', '中华心血管病杂志'),
+            ('National Medical Journal of China (中华医学杂志)', '中华医学杂志'),
+            ('Circulation: Population Health and Outcomes', 'Circulation: Cardiovascular Quality and Outcomes'),
+            ('JACC: Asia', 'JACC Asia'),
+            ('NPJ Digital Medicine', 'npj Digital Medicine'),
+            ('HeartRhythm', 'Heart Rhythm'),
+            ('CCI', 'Catheterization and Cardiovascular Interventions'),
+            ('AJC', 'American Journal of Cardiology'),
+        ]
+        for raw, canonical in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_journal_name(raw), canonical)
+
+        enriched = enrich_paper({
+            'title': 'Evolving paradigms in mechanical circulatory support',
+            'journal': 'Progress in Cardio Dis',
+            'pubTypes': ['Journal Article'],
+        })
+        self.assertEqual(enriched['cleanJournal'], 'Progress in Cardiovascular Diseases')
+        self.assertEqual(enriched['studyDesign'], '叙述综述')
+
+        annotated = annotate_publication({
+            'title': 'Putting lipids in the diabetes spotlight.',
+            'journal': 'Nature Reviews Cardiology',
+            'pubTypes': ['Journal Article'],
+        })
+        self.assertEqual(annotated['studyDesign'], '叙述综述')
+        annotated_mixed_cue = annotate_publication({
+            'title': 'An analysis of readmissions in heart failure',
+            'journal': 'Progress in Cardio Dis',
+            'pubTypes': ['Journal Article'],
+        })
+        self.assertEqual(annotated_mixed_cue['studyDesign'], '研究类型待核验')
+
 
 if __name__ == '__main__':
     unittest.main()

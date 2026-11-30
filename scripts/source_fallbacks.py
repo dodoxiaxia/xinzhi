@@ -42,7 +42,7 @@ def journal_key(value):
              'the new england journal of medicine': 'n engl j med'}
     if value.startswith('europace :'):
         value = 'europace'
-    return re.sub(r'[^a-z0-9]', '', known.get(value, value))
+    return re.sub(r'[^a-z0-9\u4e00-\u9fff]', '', known.get(value, value))
 
 
 def journal_query(journal):
@@ -68,8 +68,8 @@ def snapshot_query_scope(journal, query):
 def coverage(source, pubmed, now):
     journal = clean_journal_name(ALIASES.get(source['name'], source['name']))
     key = journal_key(journal)
-    configured = key in {journal_key(j) for j in pubmed.get('journals', [])}
-    rows = [row for row in pubmed.get('items', []) if key in
+    configured = bool(key) and key in {journal_key(j) for j in pubmed.get('journals', [])}
+    rows = [row for row in pubmed.get('items', []) if key and key in
             {journal_key(row.get('journal')), journal_key(row.get('journalAbbreviation'))}]
     rows = {row.get('pmid') or row.get('id'): row for row in rows if row.get('pmid') or row.get('id')}.values()
     eligible = 0

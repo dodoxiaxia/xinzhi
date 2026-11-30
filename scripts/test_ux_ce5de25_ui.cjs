@@ -14,7 +14,7 @@ const hourAgo = new Date(Date.now() - 3600e3).toISOString();
 const base = (id, extra) => Object.assign({ id, pmid: String(900000 + Number(String(id).replace(/\D/g, '') || 0)), doi: '10.1001/ux.' + id, title: 'Fixture paper ' + id,
   date: today, datePrecision: 'day', journal: 'Circulation', cleanJournal: 'Circulation', publisher: 'AHA', clinicalTier: '心血管综合与其他', tags: ['#心律'], studyDesign: 'RCT', kind: '原始研究' }, extra || {});
 const full = [{ label: 'Background', text: 'Background text.' }, { label: 'Methods', text: 'Methods text.' }, { label: 'Results', text: 'Results text.' }, { label: 'Conclusions', text: 'Conclusion text.' }];
-const tierJournals = ['The Lancet', 'Circulation', 'Heart Rhythm', 'NEJM AI', 'Some Regional Cardiology Journal', 'Science', 'Circulation Research', 'Nature Reviews Cardiology', 'Nature Biomedical Engineering'];
+const tierJournals = ['The Lancet', 'Circulation', 'Heart Rhythm', 'NEJM AI', 'Some Regional Cardiology Journal', 'Science', 'Circulation Research', 'Nature Reviews Cardiology', 'Nature Biomedical Engineering', 'arXiv'];
 const radar = [
   // 摘要拉取：没有 summary / 分段，需要去 Europe PMC 拉
   base('fetch1'), base('fetch2'), base('fetch3'),

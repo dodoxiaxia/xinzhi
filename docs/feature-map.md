@@ -508,13 +508,13 @@
 - **reading-abstract**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf=\"more\"]"}]`
 - **reading-guide**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf=\"more\"]"}]`
 - **reading-quicklook**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf=\"more\"]"}]`
-- **journal-tier**：`[{"goto":"/?mode=library&lane=all"}]`；可见档位为医学四类（综合医学、心血管临床、基础与转化、综述）、顶刊（可见为 Science 与 Nature）、AI 期刊（既有名单整档保留）和其他（Nature Biomedical Engineering 具名）。旧 ?jtier=flagship\|cardioMain\|cardioSub\|ai\|other 仍按历史名单筛选；其中 flagship 的历史集合含 NEJM/Lancet/JAMA/BMJ/Science/Nature，与可见顶刊不同。近7天榜的 AI 期刊芯片只按期刊名单筛选，不与主题「AI 医疗」「AI 前沿」合并。 可见顶刊/其他与旧 id 共用时，链接带 jvis=1 以保留可见口径；无该参数的旧 ?jtier=flagship 仍按历史六刊。
+- **journal-tier**：`[{"goto":"/?mode=library&lane=all"}]`；可见档位为 7 档：心血管临床（临床，含 3 本心血管综述刊与核心心血管刊）、综合医学（综合）、AI 期刊（AI）、基础与转化（转化）、综合科学（综科，仅 Science/Nature/Nature Communications/Scientific Reports/Science Advances/PNAS）、非期刊来源（非期刊，当前范围无条目时自动隐藏）和其他期刊（其他，含未登记刊与专科 Nature 子刊，不再标「建议」角标）。旧链接兼容：?jtier=review 仅命中 Nature Reviews Cardiology（综述（旧链接））；?jtier=flagship&jvis=1 仅命中 Science 与 Nature（顶刊（旧链接））；无 jvis 的 ?jtier=flagship\|cardioMain\|cardioSub\|ai\|other 仍按各自历史名单筛选，?jtier=other&jvis=1 与 ?jtier=ai&jvis=1 按可见口径筛选。近7天榜的 AI 期刊芯片只按期刊名单筛选，不与主题「AI 医疗」「AI 前沿」合并。
 - **journal-menu**：`[{"goto":"/?mode=library&lane=all"}]`
-- **journal-search**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`；暗色输入与占位文字使用主题色；打开期刊清单后聚焦搜索；输入和选项刷新保持键盘焦点。
-- **journal-list**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`
+- **journal-search**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`；暗色输入与占位文字使用主题色；打开期刊清单后聚焦搜索；支持按刊名、别名与无歧义缩写（如 JCE、中华心血管）检索；输入和选项刷新保持键盘焦点。
+- **journal-list**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`；已选刊置顶，当前范围有文章的刊在前，0 篇刊排在末尾（is-empty，雷达下不可勾选但可关注）；不再渲染「建议」角标。
 - **journal-all**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`
-- **journal-follow**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`
-- **journal-pick**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`
+- **journal-follow**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`；按规范刊名与别名匹配关注状态，兼容中英双语写法与缩写。
+- **journal-pick**：`[{"goto":"/?mode=library&lane=all"},{"click":"[data-qf-jtier-menu]"}]`；多选期刊写入 URL 时按成员分别编码，兼容自带逗号的刊名（如 Heart, Lung and Circulation）。
 - **summary**：`[{"goto":"/?mode=library&lane=all"}]`
 - **summary-clear**：`[{"goto":"/?mode=library&lane=all"}]`
 - **summary-remove**：`[{"goto":"/?mode=library&lane=all"}]`

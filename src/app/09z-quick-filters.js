@@ -111,7 +111,11 @@
     return qfPapers().filter(p => matchesFilters(p, false, 'pub'));
   }
   function matchesQuickFilters(p) {
-    if (state.favoritesOnly && !state.favoriteJournals.includes(p.cleanJournal || p.journal || '')) return false;
+    if (state.favoritesOnly) {
+      const name = paperJournalKey(p) || (p && (p.cleanJournal || p.journal)) || '';
+      const key = normJournal(name);
+      if (!key || !(state.favoriteJournals || []).some(j => normJournal(j) === key)) return false;
+    }
     if (state.excludeCaseReports && isCaseReport(p)) return false;
     if (!matchesSidebarFilters(p)) return false;
     return true;
@@ -120,7 +124,9 @@
   const JT = () => (typeof window !== 'undefined' && window.XINZHI_JOURNAL_TIERS) || null;
   function normJournal(name) {
     const api = JT();
-    return api ? api.normalizeJournalName(name) : String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!api) return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const canon = typeof api.canonName === 'function' ? api.canonName(name) : name;
+    return api.normalizeJournalName(canon);
   }
   function paperJournalKey(p) {
     const name = typeof cardJournalName === 'function' ? cardJournalName(p) : (p && (p.cleanJournal || p.journal)) || '';
@@ -139,6 +145,7 @@
     if (!state.journalTier) return false;
     if (state.journalTierLegacy) return true;
     const api = JT();
+    if (api && typeof api.isRetiredVisibleTierId === 'function' && api.isRetiredVisibleTierId(state.journalTier)) return false;
     return !!(api && typeof api.isVisibleTierId === 'function' && !api.isVisibleTierId(state.journalTier));
   }
   function paperMatchesJournalFilter(p) {
@@ -152,7 +159,11 @@
     }
     if (!state.journalTier) return true;
     const api = JT();
-    if (useLegacyTierFilter() && api && typeof api.legacyTierOfName === 'function') {
+    const legacy = useLegacyTierFilter();
+    if (api && typeof api.matchesTierFilter === 'function') {
+      return api.matchesTierFilter(name, state.journalTier, legacy);
+    }
+    if (legacy && api && typeof api.legacyTierOfName === 'function') {
       return api.legacyTierOfName(name) === state.journalTier;
     }
     return paperTierId(p) === state.journalTier;
@@ -170,18 +181,24 @@
   function tierJournalRows(tierId) {
     const api = JT();
     const counts = journalNamesInColumn();
-    const isLegacy = api && typeof api.isVisibleTierId === 'function' && !api.isVisibleTierId(tierId);
+    const isVisible = !api || typeof api.isVisibleTierId !== 'function' || api.isVisibleTierId(tierId);
+    const isRetired = !isVisible && api && typeof api.isRetiredVisibleTierId === 'function'
+      && api.isRetiredVisibleTierId(tierId) && !(state.journalTier === tierId && state.journalTierLegacy);
     const names = api
-      ? (isLegacy && typeof api.namesInLegacyTier === 'function' ? api.namesInLegacyTier(tierId, true) : api.namesInTier(tierId, true))
+      ? (isVisible ? api.namesInTier(tierId, true)
+        : isRetired && typeof api.retiredTierDef === 'function' ? ((api.retiredTierDef(tierId) || {}).names || []).slice()
+        : typeof api.namesInLegacyTier === 'function' ? api.namesInLegacyTier(tierId, true) : [])
       : [];
     const seen = new Set();
     const rows = [];
+    const subset = currentTierSubset(tierId);
+    const picked = new Set(subset.map(normJournal));
     names.forEach(n => {
       const k = normJournal(n);
       if (!k || seen.has(k)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: !!(api && api.isSuggestedName(n)) });
+      rows.push({ name: (hit && hit.name) || (api && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: false });
     });
     if (tierId === 'other') {
       const extra = [];
@@ -195,6 +212,21 @@
       extra.sort((a, b) => b.n - a.n || a.name.localeCompare(b.name, 'zh'));
       rows.push.apply(rows, extra);
     }
+    subset.forEach(j => {
+      const k = normJournal(j);
+      if (!k || seen.has(k)) return;
+      if (api && typeof api.tierOfName === 'function') {
+        const matchesTier = isVisible ? api.tierOfName(j) === tierId
+          : typeof api.matchesTierFilter === 'function' && api.matchesTierFilter(j, tierId, !isRetired);
+        if (!matchesTier) return;
+      }
+      seen.add(k);
+      const hit = counts.get(k);
+      rows.push({ name: (hit && hit.name) || (api && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
+    });
+    // 已选刊置顶，当前范围有文章的在前，0 篇后置
+    const bucket = r => (picked.has(normJournal(r.name)) ? 0 : r.n > 0 ? 1 : 2);
+    rows.sort((a, b) => bucket(a) - bucket(b));
     return rows;
   }
   function tierHasPapers(tierId) {
@@ -252,6 +284,10 @@
     }
     const visible = (api && api.tiers || []).find(t => t.id === id);
     if (visible) return visible;
+    if (!useLegacy && api && typeof api.retiredTierDef === 'function') {
+      const retired = api.retiredTierDef(id);
+      if (retired) return retired;
+    }
     if (api && typeof api.legacyTierDef === 'function') {
       const legacy = api.legacyTierDef(id);
       if (legacy) return legacy;
@@ -529,7 +565,7 @@
   }
 
   function journalPopHtml(tierId, query) {
-    const def = tierDef(tierId);
+    const def = tierDef(tierId, state.journalTier === tierId && useLegacyTierFilter());
     return `<div class="qf-pop-head"><strong>${esc(def.title)}</strong><button type="button" class="qf-pop-close" data-qf-close="1" aria-label="关闭">×</button></div>
       <div class="qf-pop-actions"><button type="button" class="qf-opt${state.journalTier === tierId && !selectedJournals().length ? ' is-on' : ''}" data-qf-jtier-all="${esc(tierId)}">查看整档</button></div>
       <div class="qf-search-wrap"><input type="search" id="qfJournalSearch" class="qf-search" placeholder="搜索刊名…" value="${esc(query || '')}" autocomplete="off" aria-label="搜索期刊"></div>
@@ -537,25 +573,42 @@
   }
   function journalListHtml(query, tierId) {
     const id = tierId || (qfOpen && qfOpen.kind && qfOpen.kind.slice(0, 6) === 'jtier:' ? qfOpen.kind.slice(6) : '');
-    const q = foldSearch(String(query || '').trim());
+    const rawQuery = String(query || '').trim();
+    const fold = s => (typeof foldSearch === 'function' ? foldSearch(s) : String(s == null ? '' : s).toLowerCase());
+    const q = fold(rawQuery);
     const rows = tierJournalRows(id);
     const scopedCounts = state.mode === 'candidates' ? journalNamesInColumn(radarSourceFacetPapers()) : null;
     const subset = currentTierSubset(id);
     const picked = new Set(subset.map(normJournal));
     const whole = state.journalTier === id && !subset.length;
     const fav = new Set((state.favoriteJournals || []).map(normJournal));
-    const filtered = rows.filter(r => !q || foldSearch(r.name).includes(q));
-    if (!filtered.length) return '<p class="qf-empty">没有匹配的期刊</p>';
-    return filtered.map(r => {
+    const api = JT();
+    const normQ = api && typeof api.normalizeJournalName === 'function' ? api.normalizeJournalName(rawQuery) : '';
+    const matchesQueryRow = r => {
+      if (!q && !normQ) return true;
+      const canon = (api && typeof api.canonName === 'function') ? api.canonName(r.name) : r.name;
+      const candidates = [r.name];
+      if (canon && canon !== r.name) candidates.push(canon);
+      if (api && typeof api.aliasesOf === 'function') {
+        api.aliasesOf(canon).forEach(a => candidates.push(a));
+      }
+      return candidates.some(s => (q && fold(s).includes(q)) || (normQ && api.normalizeJournalName(s).includes(normQ)));
+    };
+    const filtered = rows.filter(matchesQueryRow).map(r => {
       const key = normJournal(r.name);
       const n = scopedCounts ? (scopedCounts.get(key)?.n || 0) : r.n;
-      const on = whole || picked.has(key);
-      const disabled = scopedCounts && !n && !picked.has(key);
+      return { r, key, n, isPicked: picked.has(key) };
+    });
+    if (!filtered.length) return '<p class="qf-empty">没有匹配的期刊</p>';
+    const bucket = item => (item.isPicked ? 0 : item.n > 0 ? 1 : 2);
+    filtered.sort((a, b) => bucket(a) - bucket(b));
+    return filtered.map(({ r, key, n, isPicked }) => {
+      const on = whole || isPicked;
+      const disabled = scopedCounts && !n && !isPicked;
       const starred = fav.has(key);
-      const sug = r.suggested ? '<small class="qf-suggested">建议</small>' : '';
       return `<div class="qf-jrow${on ? ' is-on' : ''}${n ? '' : ' is-empty'}" data-qf-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}">
         <button type="button" class="qf-jstar${starred ? ' is-starred' : ''}" data-qf-follow="${esc(r.name)}" aria-label="${starred ? '取消关注' : '关注期刊'}" aria-pressed="${starred}">${starred ? '★' : '☆'}</button>
-        <button type="button" class="qf-jname" data-qf-pick-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}" aria-pressed="${on}"${disabled ? ' disabled' : ''}><span class="qf-jlabel">${esc(r.name)}</span>${sug}<small>${n}</small></button>
+        <button type="button" class="qf-jname" data-qf-pick-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}" aria-pressed="${on}"${disabled ? ' disabled' : ''}><span class="qf-jlabel">${esc(r.name)}</span><small>${n}</small></button>
       </div>`;
     }).join('');
   }
@@ -680,7 +733,8 @@
   function toggleJournal(name) {
     if (!name) return;
     let list = selectedJournals().slice();
-    if (list.includes(name)) list = list.filter(j => j !== name);
+    const key = normJournal(name);
+    if (list.some(j => normJournal(j) === key)) list = list.filter(j => normJournal(j) !== key);
     else { list.push(name); rememberJournal(name); }
     state.journals = list;
     state.journal = list[0] || '';
@@ -691,7 +745,9 @@
   function toggleFollow(name) {
     if (!name) return;
     const f = state.favoriteJournals || [];
-    state.favoriteJournals = f.includes(name) ? f.filter(j => j !== name) : [...f, name];
+    const key = normJournal(name);
+    const has = f.some(j => normJournal(j) === key);
+    state.favoriteJournals = has ? f.filter(j => normJournal(j) !== key) : [...f, name];
     safeSet('xz_favorite_journals', JSON.stringify(state.favoriteJournals));
     if (qfOpen && qfOpen.kind && qfOpen.kind.slice(0, 6) === 'jtier:') refreshJournalList();
     else renderQuickFilters();

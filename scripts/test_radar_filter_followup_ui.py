@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWPORTS = [(390, 844), (1280, 800)]
-TIERS = ['generalMedicine', 'cardioClinical', 'basicTranslational', 'review', 'flagship', 'ai', 'other']
+TIERS = ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other']
 NPJ = 'npj Digital Medicine'
 BMC = 'BMC Medical Informatics and Decision Making'
 PUBLISHER = 'AHA (Circulation)'
@@ -42,13 +42,16 @@ def fixture_public(repo, public):
                            datePrecision='day', title=f'{title} ({key})', summary=abstract))
 
     add(NPJ, 'Springer Nature', title=f'{KEYWORD} Heart outcomes')
+    for ai_journal in ['NEJM AI', 'The Lancet Digital Health', 'Nature Machine Intelligence', 'JMIR AI',
+                       'JMIR Biomedical Engineering', 'JMIR Medical Informatics']:
+        add(ai_journal, 'Fixture publisher', title='AI for medical diagnosis')
     add(BMC, 'Springer Nature', title='AI for medical diagnosis')
     add('Circulation', PUBLISHER, title=f'{KEYWORD} Heart trial')
     add('Circulation', PUBLISHER, title=f'{KEYWORD} Heart imaging', abstract='')
     add('Unlisted Methods Journal', PUBLISHER, title=f'{KEYWORD} AI for medical diagnosis')
     add('Circulation', PUBLISHER, title='Heart prevention')
     add('Circulation', PUBLISHER, 17, title=f'{KEYWORD} Heart 17-day outcomes')
-    for journal in ['JAMA', 'Circulation Research', 'Nature Reviews Cardiology', 'Nature']:
+    for journal in ['JAMA', 'Circulation Research', 'Nature Reviews Cardiology', 'Nature', 'arXiv']:
         add(journal, 'Fixture publisher')
 
     rows = []
@@ -239,9 +242,13 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
         print(f'{width} R3 publisher {initial_pub} → 30d {pub_30} → 14d {pub_restored}, selected {pub_result}, '
               f'domain+keyword+abstract {scoped_pub}/{scoped_result}; #206 {NPJ} {initial_npj} → {initial_npj + 1} → {initial_npj}')
 
-        # R4: zero-count journal selection is blocked, independent of following it.
+        # R4: zero-count journal selection is blocked, independent of following it; zero-count rows sort last.
         load()
         menu()
+        row_empty_flags = pop.locator('#qfJournalList .qf-jrow').evaluate_all(
+            'rows => rows.map(r => r.classList.contains("is-empty"))')
+        assert True in row_empty_flags and False in row_empty_flags, row_empty_flags
+        assert row_empty_flags.index(True) > max(i for i, e in enumerate(row_empty_flags) if not e), row_empty_flags
         journal_search.fill('JMIR')
         zero = journal('JMIR')
         expect(zero.locator('..')).to_have_class(re.compile(r'\bis-empty\b'))
@@ -277,26 +284,33 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
         print(f'{width} R4 zero disabled={disabled}, after pointer pressed={pressed}; follow and selected-zero removal work')
         print(f'{width} R6 current empty button: {empty_copy}')
 
-        # R5: the recommended name can wrap while the tag and count each stay on one line.
+        # R5: long journal name can wrap while count stays on one line, with no '建议' badge; abbreviation search works.
         load()
         menu()
         journal_search.fill(BMC)
-        suggested = journal(BMC)
-        expect(suggested).to_be_visible()
-        lines = suggested.evaluate('''el => {
+        picked_row = journal(BMC)
+        expect(picked_row).to_be_visible()
+        lines = picked_row.evaluate('''el => {
             const lines = node => { const r = document.createRange(); r.selectNodeContents(node); return r.getClientRects().length; };
             const name = el.querySelector('.qf-jlabel') || el.firstChild;
-            return [lines(name), lines(el.querySelector('.qf-suggested')), lines(el.querySelector('small:not(.qf-suggested)'))];
+            return [lines(name), lines(el.querySelector('small'))];
         }''')
         if not baseline:
-            assert lines[0] > 1 and lines[1:] == [1, 1], lines
-            expect(suggested.locator('.qf-suggested')).to_have_text('建议')
-            expect(suggested.locator('small:not(.qf-suggested)')).to_have_text('1')
+            assert lines[0] > 1 and lines[1] == 1, lines
+            expect(picked_row.locator('.qf-suggested')).to_have_count(0)
+            expect(picked_row.locator('small')).to_have_text('1')
         shot('suggested-label')
         journal_search.fill(NPJ)
         expect(journal(NPJ).locator('.qf-suggested')).to_have_count(0)
         assert journal_count(NPJ) == 1
-        print(f'{width} R5 lines name/label/count: {lines}')
+        close.click()
+        menu('cardioClinical')
+        journal_search.fill('JCE')
+        expect(journal('Journal of Cardiovascular Electrophysiology')).to_be_visible()
+        journal_search.fill('中华心血管')
+        expect(journal('中华心血管病杂志')).to_be_visible()
+        close.click()
+        print(f'{width} R5 lines name/count: {lines}')
 
         # R7: the summary action retains the search, while the search's own action clears it.
         load(f'&q={KEYWORD}&range=30')

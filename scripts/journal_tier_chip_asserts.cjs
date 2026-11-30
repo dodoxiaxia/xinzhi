@@ -1,5 +1,5 @@
 'use strict';
-// Assert journal-tier data is present and renderQuickFilters emits the visible menu chips.
+// Assert journal-tier data is present and renderQuickFilters emits the visible 7-tier menu chips.
 // Required by test_weekly_window.cjs so daily.yml pre-release also runs it.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,10 +25,11 @@ const papers = [
   { id: 'gm', journal: 'The Lancet', cleanJournal: 'The Lancet' },
   { id: 'clin1', journal: 'Circulation', cleanJournal: 'Circulation' },
   { id: 'clin2', journal: 'Heart Rhythm', cleanJournal: 'Heart Rhythm' },
-  { id: 'basic', journal: 'Circulation Research', cleanJournal: 'Circulation Research' },
   { id: 'rev', journal: 'Nature Reviews Cardiology', cleanJournal: 'Nature Reviews Cardiology' },
-  { id: 'flag', journal: 'Science', cleanJournal: 'Science' },
+  { id: 'basic', journal: 'Circulation Research', cleanJournal: 'Circulation Research' },
+  { id: 'gsci', journal: 'Science', cleanJournal: 'Science' },
   { id: 'ai', journal: 'NEJM AI', cleanJournal: 'NEJM AI' },
+  { id: 'nonj', journal: 'arXiv', cleanJournal: 'arXiv' },
   { id: 'oth', journal: 'Some Regional Cardiology Journal', cleanJournal: 'Some Regional Cardiology Journal' },
   { id: 'natbme', journal: 'Nature Biomedical Engineering', cleanJournal: 'Nature Biomedical Engineering' }
 ];
@@ -43,7 +44,7 @@ function el(name) {
 
 const state = {
   mode: 'candidates', search: '', favoritesOnly: false, favoriteJournals: [],
-  excludeCaseReports: false, journals: [], journal: '', journalTier: '',
+  excludeCaseReports: false, journals: [], journal: '', journalTier: '', journalTierLegacy: false,
   clinicalTier: '', publisher: '', studyDesign: '', tag: '', lane: 'core',
   range: '14', ftFilter: '', minor: false, reading: '', page: 1
 };
@@ -79,9 +80,14 @@ const ctx = vm.createContext({
 vm.runInContext(tiersSrc, ctx);
 assert.ok(ctx.window.XINZHI_JOURNAL_TIERS, 'XINZHI_JOURNAL_TIERS must be defined');
 const visibleTiers = ctx.window.XINZHI_JOURNAL_TIERS.tiers || [];
-assert.ok(visibleTiers.length >= 7, 'visible menu should include medical four + 顶刊 + AI + 其他');
+assert.deepEqual(
+  Array.from(visibleTiers.map(t => t.id)),
+  ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other'],
+  'visible menu should match the 7-tier order'
+);
 for (const t of visibleTiers) {
   assert.ok(t.id && t.short && t.title, 'visible tier has id/short/title');
+  assert.deepEqual(Array.from(t.suggested || []), [], 'visible tier has no suggested entries');
 }
 
 vm.runInContext(slice, ctx);
@@ -92,12 +98,20 @@ for (const t of visibleTiers) {
     'quick bar should render chip for ' + t.short + '; html=' + html);
   assert.ok(html.includes(t.short), 'quick bar missing label ' + t.short + '; html=' + html);
 }
+assert.ok(!html.includes('data-qf-jtier="review"') && !html.includes('data-qf-jtier="flagship"'),
+  'retired review and flagship chips must not render in quick bar');
+
+// nonJournal chip hides when 0 nonJournal papers exist in scope
+ctx.getCurrentDataset = () => papers.filter(p => p.id !== 'nonj');
+ctx.renderQuickFilters();
+assert.ok(!el('row').innerHTML.includes('data-qf-jtier="nonJournal"'), 'nonJournal chip hidden when 0 papers');
+ctx.getCurrentDataset = () => papers;
 
 // Without the global, no tier chips are emitted.
 ctx.window.XINZHI_JOURNAL_TIERS = undefined;
 ctx.renderQuickFilters();
 const missing = el('row').innerHTML;
-assert.ok(!missing.includes('顶刊') && !missing.includes('综合') && !missing.includes('心刊'),
+assert.ok(!missing.includes('临床') && !missing.includes('综合') && !missing.includes('综科') && !missing.includes('非期刊'),
   'tier chips must not render when XINZHI_JOURNAL_TIERS is missing; html=' + missing);
 
 // 近7天榜：AI 期刊芯片只按期刊名单筛选，并保留期刊清单。

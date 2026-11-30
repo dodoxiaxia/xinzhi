@@ -237,7 +237,7 @@
       favoritesOnly: params.get('favorites') === '1',
       excludeCaseReports: params.get('nocase') === '1',
       journals: parseJournalList(params.get('journals'), params.get('journal')),
-      journalTier: ['generalMedicine', 'cardioClinical', 'basicTranslational', 'review', 'flagship', 'cardioMain', 'cardioSub', 'ai', 'other'].includes(params.get('jtier') || '') ? params.get('jtier') : '',
+      journalTier: ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other', 'review', 'flagship', 'cardioMain', 'cardioSub'].includes(params.get('jtier') || '') ? params.get('jtier') : '',
       journalTierLegacy: ['flagship', 'cardioMain', 'cardioSub', 'ai', 'other'].includes(params.get('jtier') || '') && params.get('jvis') !== '1',
       day: params.get('day') === 'all' || /^\d{4}-\d{2}-\d{2}$/.test(params.get('day') || '') ? params.get('day') : '',
       weeklyCat: ['cardio', 'general', 'aimed', 'aitech'].includes(params.get('wcat')) ? params.get('wcat') : '',
