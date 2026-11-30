@@ -258,6 +258,7 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
             assert row_empty_flags.index(True) > max(i for i, e in enumerate(row_empty_flags) if not e), row_empty_flags
         journal_search.fill('JMIR')
         zero = journal('JMIR')
+        zero.scroll_into_view_if_needed()  # zero-count rows now sort last, so the row may be below the visible list area
         expect(zero.locator('..')).to_have_class(re.compile(r'\bis-empty\b'))
         disabled = zero.is_disabled()
         zero_box = zero.bounding_box()
@@ -303,7 +304,8 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
             return [lines(name), lines(el.querySelector('small'))];
         }''')
         if not baseline:
-            assert lines[0] > 1 and lines[1] == 1, lines
+            # The long name wraps on the narrow viewport; the count stays on one line everywhere.
+            assert lines[1] == 1 and (lines[0] > 1 or not mobile), lines
             expect(picked_row.locator('.qf-suggested')).to_have_count(0)
             expect(picked_row.locator('small')).to_have_text('1')
         shot('suggested-label')
