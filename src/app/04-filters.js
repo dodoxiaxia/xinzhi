@@ -375,8 +375,9 @@
       set('tier', state.clinicalTier, '');
       set('pub', state.publisher, '');
       const js = selectedJournals();
+      const encodeJournalMember = s => String(s).replace(/%/g, '%25').replace(/,/g, '%2C');
       set('journal', js.length === 1 ? js[0] : '', '');
-      set('journals', js.length > 1 ? js.join(',') : '', '');
+      set('journals', js.length > 1 ? js.map(encodeJournalMember).join(',') : '', '');
       set('jtier', state.journalTier || '', '');
       const overlappingLegacy = ['flagship', 'ai', 'other'].includes(state.journalTier);
       if (state.journalTier && !state.journalTierLegacy && overlappingLegacy) u.searchParams.set('jvis', '1');
@@ -597,6 +598,21 @@
     if (!state.search) return '';
     return `<div class="special-search-status"><span class="search-scope" role="status">检索范围：${esc(scope)} · 匹配 ${matched}/${total} ${noun}；切换栏目保留关键词</span><span>搜索：${esc(state.search)}</span><button class="btn-sm" data-clear="search" aria-label="清除检索关键词">清除关键词</button></div>`;
   }
+  function favoriteJournalKey(name) {
+    const raw = String(name || '').trim();
+    if (!raw) return '';
+    const api = typeof window !== 'undefined' ? window.XINZHI_JOURNAL_TIERS : null;
+    if (api && typeof api.normalizeJournalName === 'function') {
+      const canon = typeof api.canonName === 'function' ? api.canonName(raw) : raw;
+      return api.normalizeJournalName(canon);
+    }
+    return raw.normalize('NFKC').replace(/[:.\-–—]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+  function isFavoriteJournal(name) {
+    const key = favoriteJournalKey(name);
+    if (!key) return false;
+    return (state.favoriteJournals || []).some(j => favoriteJournalKey(j) === key);
+  }
   // All conditions must hold; the cheap ones run first and the keyword search last.
   function matchesFilters(p, skipLane, skip) {
     const lane = usesLane();
@@ -606,7 +622,12 @@
       if (!skipLane && !inLane(p, state.lane)) return false;
       if (state.reading==='guide' && !p.hasDraft) return false;
     }
-    if (state.favoritesOnly && !state.favoriteJournals.includes(p.cleanJournal || p.journal || '')) return false;
+    if (state.favoritesOnly) {
+      const favMatched = typeof isFavoriteJournal === 'function'
+        ? isFavoriteJournal(p.cleanJournal || p.journal || '')
+        : (state.favoriteJournals || []).some(j => String(j || '').trim().toLowerCase() === String(p.cleanJournal || p.journal || '').trim().toLowerCase());
+      if (!favMatched) return false;
+    }
     if (state.excludeCaseReports && isCaseReport(p)) return false;
     if (!matchesSidebarFilters(p, skip)) return false;
     if (lane && state.reading==='abstract' && !hasAbstract(p)) return false;
@@ -616,37 +637,42 @@
   }
   // Bit set of the sidebar groups a paper fails, so facet counts need one pass, not one per group.
   const FACET_BITS = { tier: 1, pub: 2, design: 4, tag: 8 };
-  function sidebarMisses(p) {
+  function sidebarMisses(p, skip) {
+    const mask = ~(FACET_BITS[skip] || 0);
     let miss = 0;
-    if (state.clinicalTier && (p.clinicalTier || '综合医学与其他') !== state.clinicalTier) miss |= 1;
-    if (typeof paperMatchesJournalFilter === 'function') {
-      if (!paperMatchesJournalFilter(p)) miss |= 2;
-    } else {
-      const js = selectedJournals();
-      if (js.length) {
-        if (!js.includes(p.cleanJournal) && !js.includes(p.journal)) miss |= 2;
-      } else if (state.journalTier) {
-        miss |= 2;
-      }
-    }
-    if (!selectedJournals().length && !state.journalTier && state.publisher && (p.publisher || '其他学术刊物') !== state.publisher) miss |= 2;
-    if (state.studyDesign && p.studyDesign !== state.studyDesign) miss |= 4;
-    const tags = typeof selectedTags === 'function' ? selectedTags() : (state.tag && state.tag !== 'uncategorized' ? [state.tag] : []);
-    const untagged = typeof isTopicUnclassified === 'function' ? isTopicUnclassified() : (state.tag === 'uncategorized' || !!state.topicUnclassified);
-    if (untagged || tags.length) {
-      if (typeof paperMatchesTopics === 'function') {
-        if (!paperMatchesTopics(p, untagged ? ['uncategorized'] : tags, state.tagMode)) miss |= 8;
+    if ((mask & 1) && state.clinicalTier && (p.clinicalTier || '综合医学与其他') !== state.clinicalTier) miss |= 1;
+    if (mask & 2) {
+      if (typeof paperMatchesJournalFilter === 'function') {
+        if (!paperMatchesJournalFilter(p)) miss |= 2;
       } else {
-        // Legacy standalone VM tests load the sidebar helpers without the topic module.
-        const pTags = paperTopicTags(p);
-        if (untagged ? pTags.length > 0 : !tags.some(t => pTags.includes(t))) miss |= 8;
+        const js = selectedJournals();
+        if (js.length) {
+          if (!js.includes(p.cleanJournal) && !js.includes(p.journal)) miss |= 2;
+        } else if (state.journalTier) {
+          miss |= 2;
+        }
+      }
+      if (!selectedJournals().length && !state.journalTier && state.publisher && (p.publisher || '其他学术刊物') !== state.publisher) miss |= 2;
+    }
+    if ((mask & 4) && state.studyDesign && p.studyDesign !== state.studyDesign) miss |= 4;
+    if (mask & 8) {
+      const tags = typeof selectedTags === 'function' ? selectedTags() : (state.tag && state.tag !== 'uncategorized' ? [state.tag] : []);
+      const untagged = typeof isTopicUnclassified === 'function' ? isTopicUnclassified() : (state.tag === 'uncategorized' || !!state.topicUnclassified);
+      if (untagged || tags.length) {
+        if (typeof paperMatchesTopics === 'function') {
+          if (!paperMatchesTopics(p, untagged ? ['uncategorized'] : tags, state.tagMode)) miss |= 8;
+        } else {
+          // Legacy standalone VM tests load the sidebar helpers without the topic module.
+          const pTags = paperTopicTags(p);
+          if (untagged ? pTags.length > 0 : !tags.some(t => pTags.includes(t))) miss |= 8;
+        }
       }
     }
     return miss;
   }
   function matchesSidebarFilters(p, skip) {
     if (skip === 'sidebar') return true;
-    return (sidebarMisses(p) & ~(FACET_BITS[skip] || 0)) === 0;
+    return sidebarMisses(p, skip) === 0;
   }
 
   let _maxDateCache = null;
@@ -829,7 +855,8 @@
         let jHtml = '';
         for (const [jName, jCount] of sortedJournals) {
           const isJActive = state.journal === jName;
-          jHtml += `<button type="button" class="panel-opt accordion-journal-btn${isJActive ? ' active' : ''}${jCount ? '' : ' is-empty'}" data-filter-journal="${esc(jName)}" aria-pressed="${isJActive}">${state.favoriteJournals?.includes(jName) ? '★ ' : ''}<span class="journal-filter-label">${esc(jName)}</span></button>`;
+          const starred = typeof isFavoriteJournal === 'function' ? isFavoriteJournal(jName) : !!state.favoriteJournals?.includes(jName);
+          jHtml += `<button type="button" class="panel-opt accordion-journal-btn${isJActive ? ' active' : ''}${jCount ? '' : ' is-empty'}" data-filter-journal="${esc(jName)}" aria-pressed="${isJActive}">${starred ? '★ ' : ''}<span class="journal-filter-label">${esc(jName)}</span></button>`;
         }
 
         accHtml += `<div class="accordion-group ${isOpen ? 'open' : ''}">

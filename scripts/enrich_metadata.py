@@ -32,7 +32,7 @@ _JOURNAL_GROUPS = {
     'Circulation: Heart Failure': ['Circ Heart Failure'],
     'Circulation: Arrhythmia and Electrophysiology': ['Circulation: AE', 'Circ: AE', 'Circulation: Arrhythmia & EP'],
     'Circulation: Genomic and Precision Medicine': ['Circ Genomic and Precision Medicine', 'Circulation: Genomic Med'],
-    'Circulation: Cardiovascular Quality and Outcomes': ['Circulation: CQO', 'Circulation: Outcomes'],
+    'Circulation: Cardiovascular Quality and Outcomes': ['Circulation: CQO', 'Circulation: Outcomes', 'Circulation: Population Health and Outcomes'],
     'Arteriosclerosis, Thrombosis, and Vascular Biology': ['ATVB'],
     'Hypertension': ['Hypertension (Dallas, Tex. : 1979)'], 'Stroke': [],
     'European Heart Journal': ['EHJ', 'EHJ: Current Issue', 'EHJ: Advance Access'],
@@ -48,11 +48,15 @@ _JOURNAL_GROUPS = {
     'JACC: Cardiovascular Interventions': ['JACC: Interventions'],
     'JACC: Heart Failure': ['JACC Heart Failure'],
     'JACC: Case Reports': [],
-    'JACC: Basic to Translational Science': ['JACC: BTS'], 'JACC Asia': [],
+    'JACC: Basic to Translational Science': ['JACC: BTS'], 'JACC Asia': ['JACC: Asia'],
     'Journal of Cardiovascular Electrophysiology': ['JCE', 'J. Cardiovasc. Electrophysiol. (JCE)'],
     'International Journal of Cardiology': ['IJC', 'Int. J. Cardiology (IJC)'],
-    'Heart Rhythm': [], 'Heart Rhythm O2': [],
+    'Heart Rhythm': ['HeartRhythm'], 'Heart Rhythm O2': [],
     'Heart': ['Heart Online First', 'Heart (British Cardiac Society)'],
+    'Catheterization and Cardiovascular Interventions': ['CCI'],
+    'American Journal of Cardiology': ['AJC'],
+    '中华心血管病杂志': ['Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)', 'Zhonghua Xin Xue Guan Bing Za Zhi'],
+    '中华医学杂志': ['National Medical Journal of China (中华医学杂志)', 'National Medical Journal of China'],
     'The BMJ': ['BMJ', 'BMJ (Clinical research ed.)'],
     'BMJ Digital Health & AI': ['BMJ Digital Health', 'BMJ Digital Health & AI current issue', 'BMJ Digital Health & AI recent issues'],
     'The Lancet': ['Lancet (London, England)'],
@@ -63,7 +67,7 @@ _JOURNAL_GROUPS = {
     'Journal of the American Medical Informatics Association': ['JAMIA', 'JAMIA-1', 'JAMIA-2'],
     'Nature Medicine': [], 'Nature Machine Intelligence': [],
     'Nature Reviews Cardiology': [], 'Nature Cardiovascular Research': [],
-    'npj Digital Medicine': [], 'npj Artificial Intelligence': [],
+    'npj Digital Medicine': ['NPJ Digital Medicine'], 'npj Artificial Intelligence': [],
     'npj Cardiovascular Health': [], 'npj Health Systems': [],
     'Communications Medicine': [], 'Communications Psychology': [],
     'Scientific Reports': [], 'Cardiovascular Diabetology': [],
@@ -96,6 +100,21 @@ for _name in (
     'BMC Medical Informatics and Decision Making', 'Journal of Imaging Informatics in Medicine',
     'BMC Cardiovascular Disorders', 'Stroke and Vascular Neurology', 'National Science Review',
     'Annals of Internal Medicine', 'Science Robotics', 'OpenAI News', 'arXiv', 'TechRxiv', 'Artificial Intelligence',
+    'Heart, Lung and Circulation', 'Frontiers in Cardiovascular Medicine', 'EuroIntervention',
+    'European Journal of Preventive Cardiology', 'Cardiovascular Revascularization Medicine', 'Atherosclerosis',
+    'Journal of the American Society of Echocardiography', 'Open Heart', 'Clinical Research in Cardiology',
+    'Journal of Stroke and Cerebrovascular Diseases', 'Circulation Journal', 'Journal of Hypertension',
+    'Stroke: Vascular and Interventional Neurology', 'European Heart Journal: Acute Cardiovascular Care',
+    'Global Heart', 'Journal of Cardiac Failure', 'Journal of Thoracic and Cardiovascular Surgery',
+    'ESC Heart Failure', 'Hypertension Research', 'Journal of Cardiovascular Computed Tomography',
+    'Clinical Cardiology', 'American Journal of Hypertension', 'Canadian Journal of Cardiology',
+    'European Heart Journal - Quality of Care and Clinical Outcomes', 'Journal of Cardiovascular Magnetic Resonance',
+    'Radiology: Cardiothoracic Imaging', '实用心脑肺血管病杂志',
+    'PLOS Medicine', '中国全科医学', '中华内科杂志', 'BMJ Medicine', 'BMC Medicine', 'Medical Journal of Australia',
+    'American Journal of Physiology - Heart and Circulatory Physiology',
+    'JMIR', 'JMIR Biomedical Engineering', 'Intelligent Medicine', 'Informatics in Medicine Unlocked',
+    'PLOS Digital Health', 'JAMIA Open', 'Radiology: Artificial Intelligence',
+    'Artificial Intelligence in Medicine', 'BMJ Health & Care Informatics', 'JMIR Cardio',
 ):
     _JOURNAL_GROUPS.setdefault(_name, [])
 _JOURNAL_ALIASES = {_journal_key(alias): canonical
@@ -194,9 +213,126 @@ def classify_clinical_tier(journal, title='', doi=''):
 
 # 4. Study Design
 CASE_REPORT_JOURNALS = re.compile(r'^(?:JACC: Case Reports|European Heart Journal\s*-\s*Case Reports|BMJ Case Reports|HeartRhythm Case Reports)$', re.I)
+_FULL_REVIEW_JOURNAL_KEYS = {'nature reviews cardiology'}
+_REVIEW_FALLBACK_ALLOWED_PUB_TYPES = frozenset({
+    'journal article',
+    'introductory journal article',
+    'review',
+    'systematic review',
+    'scoping review',
+    'meta-analysis',
+    'network meta-analysis',
+    'editorial',
+    'comment',
+    'letter',
+    'news',
+    'published erratum',
+    'historical article',
+    'biography',
+    'portrait',
+    'lecture',
+})
+_REVIEW_FALLBACK_TITLE_CUE_RE = re.compile(
+    r'\b(?:'
+    r'single[- ]arm|'
+    r'non[- ]?randomi[sz]ed|'
+    r'clinical trial|'
+    r'randomi[sz]ed|'
+    r'phase\s+(?:i{1,3}|iv|[1-4])(?:\s*/\s*(?:i{1,3}|iv|[1-4])|[ab])?|'
+    r'(?:a|the)\s+trial|'
+    r'cohorts?|'
+    r'case[-\s\u2010-\u2015]+control|'
+    r'cross[-\s\u2010-\u2015]+sectional|'
+    r'registry[- ]based|'
+    r'pilot\s+(?:stud(?:y|ies)|trial)|'
+    r'prospective\s+(?:stud(?:y|ies)|cohort|trial|registry|analysis)|'
+    r'retrospective|'
+    r'first[-\s\u2010-\u2015]+(?:cases?|patient)|'
+    r'first[-\s\u2010-\u2015]+in[-\s\u2010-\u2015]+(?:human|man|patient)|'
+    r'case\s+of|'
+    r'case[-\s\u2010-\u2015]+stud(?:y|ies)|'
+    r'case[-\s\u2010-\u2015]+reports?|'
+    r'a\s+case'
+    r')\b',
+    re.I,
+)
+_REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
+    r'\b(?:'
+    r'methods|'
+    r'study design|'
+    r'materials and methods|'
+    r'participants?|'
+    r'cohorts?|'
+    r'at random|'
+    r'randomly|'
+    r'random(?:ly)?\s+(?:allocation|assignment)|'
+    r'randomi[sz]ed|'
+    r'(?:were|was) randomi[sz]ed|'
+    r'assigned\b[^.!?]{0,80}\b(?:to|at random)|'
+    r'enrolled|'
+    r'recruited|'
+    r'participants were|'
+    r'patients were|'
+    r'were followed|'
+    r'prospective|'
+    r'retrospective|'
+    r'case[-\s]control|'
+    r'cross[-\s]sectional|'
+    r'observational stud(?:y|ies)|'
+    r'clinical trials?|'
+    r'multicenter|multi[- ]center|'
+    r'single[- ]center|'
+    r'we\s+(?:assigned|studied|enrolled|recruited|randomi[sz]ed|measured|conducted a)|'
+    r'an?\s+\d+[-\s\u2010-\u2015]+year[-\s\u2010-\u2015]+old|'
+    r'the\s+patient\s+(?:was|presented|underwent)|'
+    r'was\s+admitted|'
+    r'case\s+presentation|'
+    r'first[-\s\u2010-\u2015]+patient|'
+    r'first[-\s\u2010-\u2015]+in[-\s\u2010-\u2015]+(?:human|man|patient)'
+    r')\b',
+    re.I,
+)
 
 
-def classify_study_design(title, summary='', publication_types=()):
+def _is_review_fallback_allowed_pub_type(pub_type):
+    t = str(pub_type or '').casefold().strip()
+    if not t:
+        return True
+    return t in _REVIEW_FALLBACK_ALLOWED_PUB_TYPES or t.startswith('research support')
+
+
+def _review_journal_fallback(title_text, summary_text, types, journal):
+    if not journal:
+        return ''
+    j_key = _journal_key(clean_journal_name(journal))
+    if not (j_key in _FULL_REVIEW_JOURNAL_KEYS or j_key.startswith('nature reviews ')):
+        return ''
+    if not all(_is_review_fallback_allowed_pub_type(t) for t in types):
+        return ''
+    if title_text and _REVIEW_FALLBACK_TITLE_CUE_RE.search(title_text):
+        return ''
+    if summary_text and _REVIEW_FALLBACK_SUMMARY_CUE_RE.search(summary_text):
+        return ''
+    return '叙述综述'
+
+
+def resolve_paper_journal(paper):
+    if not isinstance(paper, dict):
+        return clean_journal_name(paper)
+    raw = (paper.get('cleanJournal') or '').strip() or (paper.get('journal') or '').strip()
+    return clean_journal_name(raw)
+
+
+def resolve_paper_study_design(paper, publication_types=None):
+    """Shared study-design resolution for projection and enrichment (excludes case-report journal fallback)."""
+    title = paper.get('title') or ''
+    summary = paper.get('summary') or ''
+    pub_types = paper.get('pubTypes', ()) if publication_types is None else publication_types
+    journal_name = resolve_paper_journal(paper)
+    return classify_study_design(title, summary, pub_types, journal=journal_name)
+
+
+def classify_study_design(title, summary='', publication_types=(), journal=None):
     """Use direct design evidence, never a mention of a design in prior work.
 
     Titles and PubMed publication types take precedence over abstract keywords.
@@ -289,7 +425,7 @@ def classify_study_design(title, summary='', publication_types=()):
         return 'RCT'
     if re.search(validation, direct):
         return '方法/模型验证'
-    return '研究类型待核验'
+    return _review_journal_fallback(title_text, abstract, types, journal) or '研究类型待核验'
 
 # 5. Modality & Clinical Tags
 # AI-generated is not a standalone #大模型/NLP trigger. It counts only when the
@@ -929,12 +1065,12 @@ def enrich_paper(p, drafts_by_doi={}, drafts_by_url={}):
     summary = p.get('summary') or ''
     journal = p.get('journal') or ''
 
-    pub = classify_publisher(journal, url)
-    clean_j = clean_journal_name(journal)
-    tier = classify_clinical_tier(journal, title, doi)
-    design = classify_study_design(title, summary, p.get('pubTypes', ()))
+    clean_j = resolve_paper_journal(p)
+    pub = classify_publisher(clean_j or journal, url)
+    tier = classify_clinical_tier(clean_j or journal, title, doi)
+    design = resolve_paper_study_design(p)
     # A case-report journal is direct evidence of the article type when nothing else is known.
-    if design == '研究类型待核验' and CASE_REPORT_JOURNALS.match(journal):
+    if design == '研究类型待核验' and CASE_REPORT_JOURNALS.match(clean_j):
         design = '病例报告'
     tags = resolve_topic_tags(p, title=title, summary=summary)
     quant_metrics = extract_quantitative_metrics(title, summary)

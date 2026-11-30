@@ -189,6 +189,29 @@ class SourceFallbackTests(unittest.TestCase):
         self.assertEqual(public['pubmedFallback']['errorCategory'], 'pubmed_http_5xx')
         self.assertNotIn('api_key', public['pubmedFallback'])
 
+    def test_chinese_bilingual_journals_keep_distinct_keys_and_ignore_empty_keys(self):
+        snap = snapshot(
+            [
+                {'pmid': '1', 'journal': 'Zhonghua Xin Xue Guan Bing Za Zhi', 'date': '2026-10-06'},
+                {'pmid': '2', 'journal': 'National Medical Journal of China (中华医学杂志)', 'date': '2026-10-06'},
+                {'pmid': '3', 'journal': 'Nature Medicine', 'journalAbbreviation': '', 'date': '2026-10-06'},
+            ],
+            ['中华心血管病杂志', ''],
+        )
+        cv_out = coverage(source('Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)'), snap, NOW)
+        self.assertEqual(cv_out['journal'], '中华心血管病杂志')
+        self.assertTrue(cv_out['configured'])
+        self.assertEqual((cv_out['observedItems'], cv_out['eligibleItems']), (1, 1))
+
+        nmjc_out = coverage(source('National Medical Journal of China (中华医学杂志)'), snap, NOW)
+        self.assertEqual(nmjc_out['journal'], '中华医学杂志')
+        self.assertFalse(nmjc_out['configured'])
+        self.assertEqual((nmjc_out['observedItems'], nmjc_out['eligibleItems']), (1, 1))
+
+        empty_out = coverage(source('---'), snap, NOW)
+        self.assertFalse(empty_out['configured'])
+        self.assertEqual((empty_out['observedItems'], empty_out['eligibleItems']), (0, 0))
+
 
 if __name__ == '__main__':
     unittest.main()

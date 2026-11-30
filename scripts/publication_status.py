@@ -150,7 +150,7 @@ def checked_record(paper, root=ROOT):
 
 def annotate_publication(paper, root=ROOT):
     """Return public status derived from authoritative fields, never raw status objects."""
-    from enrich_metadata import classify_study_design
+    from enrich_metadata import resolve_paper_study_design
     out = dict(paper)
     out.pop('publicationStatus', None)
     record = checked_record(paper, root)
@@ -161,7 +161,7 @@ def annotate_publication(paper, root=ROOT):
     state = status_from_pubmed(types, relations)
     out['studyDesign'] = (LABELS[state] if state else
                           record.get('articleRole') if record and record.get('articleRole') else
-                          classify_study_design(paper.get('title'), paper.get('summary', ''), types))
+                          resolve_paper_study_design(paper, publication_types=types))
     if state:
         pmid = record['pmid'] if record else str(paper.get('pmid') or '')
         out['publicationStatus'] = {'state': state, 'label': LABELS[state],

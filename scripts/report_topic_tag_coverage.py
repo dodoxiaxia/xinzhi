@@ -12,7 +12,7 @@ from enrich_metadata import TOPIC_VOCAB
 
 ROOT = Path(__file__).resolve().parents[1]
 COLUMNS = {'library': '文献库', 'radar': '文献雷达'}
-CARDIO_TIERS = {'cardioClinical', 'basicTranslational', 'review'}
+CARDIO_TIERS = {'cardioClinical', 'basicTranslational'}
 UNSAFE_TEXT = re.compile(
     r'(?i)[\w.+-]+@[\w.-]+|(?:https?|file)://|(?:^|\s)(?:[~.]?/|[a-z]:\\)\S+|'
     r'[/\\](?:home|users|tmp|documents|private|\.local)[/\\]|\b[a-f0-9]{32}\b'
@@ -157,7 +157,7 @@ def render(columns):
         a, b = map(markdown, pair)
         lines.append(f'| {a} | {b} | {stats["library"][3][pair]} | {stats["radar"][3][pair]} | {n} |')
     lines.extend(['', '## 样例', '',
-                  '按公开构建顺序取前 20 条，优先文献库，档次限心血管临床、基础与转化、综述。',
+                  '按公开构建顺序取前 20 条，优先文献库，档次限心血管临床、基础与转化。',
                   '', '| 公开题名 | DOI |', '| --- | --- |'])
     samples = list(dict.fromkeys([*stats['library'][5], *stats['radar'][5]]))
     for title, doi in samples[:20]:
