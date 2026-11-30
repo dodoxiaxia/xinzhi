@@ -246,7 +246,13 @@ _REVIEW_FALLBACK_TITLE_CUE_RE = re.compile(
     r'registry[- ]based|'
     r'pilot\s+(?:stud(?:y|ies)|trial)|'
     r'prospective\s+(?:stud(?:y|ies)|cohort|trial|registry|analysis)|'
-    r'retrospective'
+    r'retrospective|'
+    r'first[-\s\u2010-\u2015]+(?:cases?|patient)|'
+    r'first[-\s\u2010-\u2015]+in[-\s\u2010-\u2015]+(?:human|man|patient)|'
+    r'case\s+of|'
+    r'case[-\s\u2010-\u2015]+stud(?:y|ies)|'
+    r'case[-\s\u2010-\u2015]+reports?|'
+    r'a\s+case'
     r')\b',
     re.I,
 )
@@ -276,7 +282,13 @@ _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'clinical trials?|'
     r'multicenter|multi[- ]center|'
     r'single[- ]center|'
-    r'we\s+(?:assigned|studied|enrolled|recruited|randomi[sz]ed|measured|conducted a)'
+    r'we\s+(?:assigned|studied|enrolled|recruited|randomi[sz]ed|measured|conducted a)|'
+    r'an?\s+\d+[-\s\u2010-\u2015]+year[-\s\u2010-\u2015]+old|'
+    r'the\s+patient\s+(?:was|presented|underwent)|'
+    r'was\s+admitted|'
+    r'case\s+presentation|'
+    r'first[-\s\u2010-\u2015]+patient|'
+    r'first[-\s\u2010-\u2015]+in[-\s\u2010-\u2015]+(?:human|man|patient)'
     r')\b',
     re.I,
 )

@@ -368,6 +368,96 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
                     '研究类型待核验',
                 )
 
+    def test_nature_reviews_fallback_blocks_case_and_first_in_human_evidence(self):
+        # Real Case Study in Nature Reviews Cardiology (DOI 10.1038/nrcardio.2009.34, SECRITT I)
+        secritt_title = 'First case of stenting of a vulnerable plaque in the SECRITT I trial—the dawn of a new era?'
+        secritt_summary = (
+            'Background. A 63-year-old man presented with class II anginal symptoms. '
+            'Investigations. Cardiac catheterization, intravascular ultrasound (IVUS) virtual histology, '
+            'optical coherence tomography and off-line palpography. '
+            'Diagnosis. The patient was diagnosed as having a culprit lesion in the left circumflex artery '
+            'and a vulnerable plaque in the left anterior descending artery. '
+            'Management. The culprit lesion was treated with two overlapping drug-eluting stents. '
+            'The vulnerable plaque was then treated with a self-expanding stent tailored to shield vulnerable plaques '
+            '(vProtect® Luminal Shield). After dilatation of the stent with a low-pressure balloon, IVUS and optical '
+            'coherence tomography showed excellent apposition of the stent to the vessel wall, with no signs of tissue '
+            'prolapse or edge dissections. At the 6-month follow-up appointment, the stent showed complete tissue coverage '
+            'without signs of in-stent restenosis. '
+            'Conclusions. Six months of follow-up has demonstrated that a patient with an IVUS-derived, thin capped '
+            'fibroatheroma was successfully treated with a stent tailored to shield vulnerable plaques.'
+        )
+        for pub_types in ([], ['Journal Article']):
+            for summary in ('', secritt_summary):
+                with self.subTest(pub_types=pub_types, has_summary=bool(summary)):
+                    self.assert_both_routes(
+                        {
+                            'doi': '10.1038/nrcardio.2009.34',
+                            'title': secritt_title,
+                            'summary': summary,
+                            'journal': 'Nature Reviews Cardiology',
+                            'pubTypes': pub_types,
+                        },
+                        '研究类型待核验',
+                    )
+        self.assert_both_routes(
+            {
+                'doi': '10.1038/nrcardio.2009.34',
+                'title': secritt_title,
+                'summary': secritt_summary,
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Case Reports'],
+            },
+            '病例报告',
+        )
+
+        # Title-only case and first-in-human cues must block fallback when summary is empty.
+        for case_title in (
+            'Case of percutaneous mitral valve repair',
+            'Coronary perforation during angioplasty: a case study',
+            'Transcatheter valve-in-valve implantation: a case-report',
+            'A case of spontaneous coronary artery dissection',
+            'First-in-human implantation of a bioresorbable scaffold',
+            'First in man experience with a novel left atrial appendage occluder',
+            'First patient treated with a novel transcatheter device',
+            'First-in-patient evaluation of a leadless pacemaker',
+        ):
+            for pub_types in ([], ['Journal Article']):
+                with self.subTest(title=case_title, pub_types=pub_types):
+                    self.assert_both_routes(
+                        {
+                            'title': case_title,
+                            'summary': '',
+                            'journal': 'Nature Reviews Cardiology',
+                            'pubTypes': pub_types,
+                        },
+                        '研究类型待核验',
+                    )
+
+        # Explicit single-patient narrative in summary must block fallback even with neutral title.
+        neutral_title = 'Putting lipids in the diabetes spotlight.'
+        for case_summary in (
+            'A 63-year-old man presented with exertional angina.',
+            'An 80-year-old woman presented with syncope.',
+            'The patient was diagnosed with severe aortic stenosis.',
+            'The patient presented with acute dyspnea.',
+            'The patient underwent transcatheter aortic valve replacement.',
+            'A man was admitted with chest pain and ST-segment elevation.',
+            'Case presentation: successful closure of a paravalvular leak.',
+            'We describe the first patient treated with this catheter system.',
+            'We describe a first-in-human procedure using intravascular imaging.',
+        ):
+            for pub_types in ([], ['Journal Article']):
+                with self.subTest(summary=case_summary, pub_types=pub_types):
+                    self.assert_both_routes(
+                        {
+                            'title': neutral_title,
+                            'summary': case_summary,
+                            'journal': 'Nature Reviews Cardiology',
+                            'pubTypes': pub_types,
+                        },
+                        '研究类型待核验',
+                    )
+
     def test_case_report_journal_fallback_stays_in_enrichment_only(self):
         # Public projection (annotate_publication) does not apply the case-report journal fallback;
         # enrichment (enrich_paper) preserves origin/main behavior while honoring cleanJournal > journal.
