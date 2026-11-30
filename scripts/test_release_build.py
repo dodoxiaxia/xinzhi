@@ -5,6 +5,7 @@ import datetime
 import io
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,7 @@ def synthetic_root(root):
                     root / 'config/publication-status.json')
     shutil.copyfile(Path(builder.__file__).parents[1] / 'journal-metrics.js',
                     root / 'journal-metrics.js')
+    shutil.copyfile(Path(builder.__file__).parents[1] / 'requirements-ci.txt', root / 'requirements-ci.txt')
     shutil.copyfile(Path(builder.__file__).parents[1] / 'citation-export.js', root / 'citation-export.js')
     tiers = Path(builder.__file__).parents[1] / 'journal-tiers.js'
     if not tiers.is_file():
@@ -76,19 +78,25 @@ class ReleaseBuildTests(unittest.TestCase):
             worker_text = (root / 'public/_worker.js').read_text(encoding='utf-8')
             self.assertNotIn('/* scope-uncertain-list */ null', worker_text)
             self.assertIn('const SCOPE_UNCERTAIN_LIST = {"generatedAt":', worker_text)
-            self.assertNotIn(b'scope-uncertain', bundle_text(root / 'public').encode())
-            self.assertIn(b'root.CITATION_EXPORT = api', bundle_text(root / 'public').encode())
-            public_js = bundle_text(root / "public")
-            self.assertIn('XINZHI_JOURNAL_TIERS', public_js)
-            for short in ('顶刊', '心刊', '子刊', 'AI', '其他'):
-                self.assertIn("short: '" + short + "'", public_js)
+            public_js = (root / 'public' / app_file(root / 'public')).read_text(encoding='utf-8')
+            self.assertNotIn('scope-uncertain', public_js)
+            self.assertNotIn('// synthetic application', public_js)
+            subprocess.run(['node', '-e', """
+                const assert = require('node:assert/strict');
+                const window = {};
+                require('node:vm').runInNewContext(require('node:fs').readFileSync(0, 'utf8'), { window, URL });
+                assert.equal(typeof window.CITATION_EXPORT.mount, 'function');
+                const { tiers, legacyTiers } = window.XINZHI_JOURNAL_TIERS;
+                const labels = new Set([...tiers, ...legacyTiers].map(tier => tier.short));
+                for (const label of ['顶刊', '心刊', '子刊', 'AI', '其他']) assert(labels.has(label), label);
+            """], input=public_js, text=True, check=True)
             self.assertNotIn(b'citation-export.js', (root / 'public/index.html').read_bytes())
             manifest = json.loads((root / 'docs/public-manifest.json').read_text())
             self.assertEqual(manifest['release'], builder.RELEASE)
             self.assertIsNotNone(manifest['buildProvenance']['inputs']['data/curated-archive.json'])
             # Provenance stays private in docs, outside the six-file public bundle.
             self.assertNotIn(b'buildProvenance', bundle_text(root / 'public').encode())
-            for name in ('app.js', 'citation-export.js', 'journal-tiers.js', 'data/candidates.json', 'editorial/source_checked_drafts.json',
+            for name in ('app.js', 'citation-export.js', 'journal-tiers.js', 'requirements-ci.txt', 'data/candidates.json', 'editorial/source_checked_drafts.json',
                          'config/public_library_adjudications.json',
                          'config/public_library_topic_hides.json',
                          'scripts/publication_status.py', 'config/publication-status.json',

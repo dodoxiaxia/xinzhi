@@ -540,6 +540,19 @@ def validate_public(text):
     for pattern in forbidden:
         if re.search(pattern,text):raise ValueError('Public build contains a private field or path')
 
+
+def minify_app_source(root):
+    try:
+        import minify
+    except ImportError as exc:
+        raise ValueError('Public build requires tdewolff-minify; install requirements-ci.txt') from exc
+    names = ('journal-metrics.js', 'citation-export.js', 'journal-tiers.js', 'app.js')
+    # The code follows data assignments in the published script, outside a directive prologue.
+    source = '\n;\n'.join(['', *((root / name).read_text(encoding='utf-8') for name in names)])
+    validate_public(source)
+    return minify.string('application/javascript', source)
+
+
 def main():
     require_fresh_sources(ROOT)  # app.js / edge/_worker.js must match their src parts
     if next(DEST.rglob(INPUT_NAME), None) is not None:
@@ -706,7 +719,9 @@ def main():
     radar_recent,radar_archive=split_radar(radar)
     radar_js=js('RADAR_ARCHIVE',radar_archive if radar else {'rows':[]})+'\n;window.XINZHI_RADAR_READY&&window.XINZHI_RADAR_READY();\n'
     data=dict(LIBRARY=library,FEEDS=candidates,SOURCE_HEALTH=health,CURATED=archive,QUICKLOOKS=ql,CONTENT_STATUS=status,JOURNAL_METRICS=metrics,DEEP_READINGS=readings,WEEKLY_BOARD=weekly,PREGENERATED=prepared,RADAR=radar_recent)
-    assets,app_path,style_path=build_assets(data,radar_js,[(ROOT/name).read_text() for name in ('journal-metrics.js','citation-export.js','journal-tiers.js','app.js')],(ROOT/'style.css').read_text())
+    sources = [minify_app_source(ROOT)]
+    css = (ROOT / 'style.css').read_text(encoding='utf-8')
+    assets,app_path,style_path=build_assets(data,radar_js,sources,css)
     # Reuse time only when all hashed assets match, even after restoring docs.
     from public_bundle import app_file, _global
     try:
@@ -717,7 +732,7 @@ def main():
         if datetime.timedelta(0) <= age < datetime.timedelta(hours=6):
             old_status={**status,'builtAt':old_time}
             trial_data={**data,'CONTENT_STATUS':old_status}
-            trial,trial_app,trial_style=build_assets(trial_data,radar_js,[(ROOT/name).read_text() for name in ('journal-metrics.js','citation-export.js','journal-tiers.js','app.js')],(ROOT/'style.css').read_text())
+            trial,trial_app,trial_style=build_assets(trial_data,radar_js,sources,css)
             if trial_app==old_app and all((DEST/name).is_file() and (DEST/name).read_text()==content for name,content in trial.items()):
                 built_at,status,assets,app_path,style_path=old_time,old_status,trial,trial_app,trial_style
     except (OSError, ValueError, KeyError, IndexError):
