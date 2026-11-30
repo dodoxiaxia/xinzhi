@@ -72,7 +72,7 @@ def main():
                 check(not any(journal(p) == journal_b and p.get('studyDesign') == design for p in pool),
                       'Fixture has a negative intersection')
 
-                pop = open_picker(page, 'cardioClinical')
+                pop = open_picker(page, 'tier2')
                 before = page.url
                 expect(pop.locator('#qfJournalSearch')).to_be_visible()
                 check(page.url == before, f'{width}: opening the tier picker does not select a tier')
@@ -92,7 +92,7 @@ def main():
                 page.reload(wait_until='networkidle')
                 expect(rendered).to_have_count(len(expected))
 
-                pop = open_picker(page, 'generalMedicine')
+                pop = open_picker(page, 'tier1')
                 journal_b_button = choice(pop, 'data-qf-pick-journal', journal_b)
                 expect(journal_b_button.locator('small')).to_have_text('0')
                 expect(journal_b_button).to_have_attribute('aria-pressed', 'false')
@@ -102,7 +102,7 @@ def main():
                 page.locator('[data-qf="more"]').click()
                 reset = choice(pop, 'data-qf-design', '')
                 reset.click()
-                pop = open_picker(page, 'generalMedicine')
+                pop = open_picker(page, 'tier1')
                 journal_b_button.click()
                 expect(journal_b_button).to_have_attribute('aria-pressed', 'true')
                 pop.locator('[data-qf-close]').click()
@@ -113,7 +113,7 @@ def main():
                 page.goto(zero_url, wait_until='networkidle')
                 check(params(page).get('journal') == journal_b and params(page).get('design') == design,
                       f'{width}: applying the design retains the selected journal')
-                pop = open_picker(page, 'generalMedicine')
+                pop = open_picker(page, 'tier1')
                 expect(journal_b_button).to_be_visible()
                 expect(journal_b_button.locator('small')).to_have_text('0')
                 expect(journal_b_button).to_have_attribute('aria-pressed', 'true')
@@ -140,7 +140,7 @@ def main():
                 fits(page, f'{width}/results')
 
                 page.goto(zero_url, wait_until='networkidle')
-                pop = open_picker(page, 'cardioClinical')
+                pop = open_picker(page, 'tier2')
                 journal_a_button = choice(pop, 'data-qf-pick-journal', journal_a)
                 journal_a_button.click()
                 expect(journal_a_button).to_have_attribute('aria-pressed', 'true')
@@ -148,7 +148,7 @@ def main():
                 expect(rendered).to_have_count(len(expected))
 
                 page.goto(zero_url, wait_until='networkidle')
-                pop = open_picker(page, 'generalMedicine')
+                pop = open_picker(page, 'tier1')
                 journal_b_button.click()
                 expect(journal_b_button).to_have_attribute('aria-pressed', 'false')
                 expect(journal_b_button).to_be_disabled()

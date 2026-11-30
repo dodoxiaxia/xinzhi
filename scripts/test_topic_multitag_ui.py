@@ -51,7 +51,7 @@ def exercise(page, base, width, evidence):
     cards = page.locator('#articlesStream article[data-paper-id]')
     total = page.locator('#listTotal')
     summary = page.locator('#qfSummary')
-    tier = page.locator('[data-qf-jtier="cardioClinical"]')
+    tier = page.locator('[data-qf-jtier="tier2"]')
     topic = lambda name: pop.locator(f'[data-qf-topic="{name}"]')
     mode = lambda name: pop.locator(f'[data-qf-topic-mode="{name}"]')
     clear_pop = pop.locator('[data-qf-close]')
@@ -119,7 +119,7 @@ def exercise(page, base, width, evidence):
     expected('both')
     assert cards.count() == tier_count
     assert params(page)['tags'].split(',') == [AF, AI]
-    assert params(page)['jtier'] == 'cardioClinical'
+    assert params(page)['jtier'] == 'tier2'
     shot('tier-summary')
     url = page.url
     page.reload()
@@ -141,10 +141,10 @@ def exercise(page, base, width, evidence):
 
     summary.locator(f'[data-qf-clear-value="{AI}"]').click()
     expected('both', 'af')
-    assert params(page)['tag'] == AF and params(page)['jtier'] == 'cardioClinical'
+    assert params(page)['tag'] == AF and params(page)['jtier'] == 'tier2'
     rich_card.locator(f'.topic-badge[data-filter-tag="{AI}"]').click()
     expected('both')
-    assert params(page)['tags'].split(',') == [AF, AI] and params(page)['jtier'] == 'cardioClinical'
+    assert params(page)['tags'].split(',') == [AF, AI] and params(page)['jtier'] == 'tier2'
     expect(rich_card.locator(f'.topic-badge[data-filter-tag="{AI}"]')).to_have_attribute('aria-pressed', 'true')
     trigger.click()
     uncategorized = pop.locator('[data-qf-topic-unclassified]')

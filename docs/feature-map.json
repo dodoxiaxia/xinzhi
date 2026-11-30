@@ -3759,7 +3759,7 @@
           }
         ],
         "stable": true,
-        "notes": "可见档位为 7 档：心血管临床（临床，含 3 本心血管综述刊与核心心血管刊）、综合医学（综合）、AI 期刊（AI）、基础与转化（转化）、综合科学（综科，仅 Science/Nature/Nature Communications/Scientific Reports/Science Advances/PNAS）、非期刊来源（非期刊，当前栏目数据里没有该档任何期刊的文章时 chip 隐藏）和其他期刊（其他，含未登记刊与专科 Nature 子刊，不再标「建议」角标）。旧链接兼容：?jtier=review 仅命中 Nature Reviews Cardiology（综述（旧链接））；?jtier=flagship&jvis=1 仅命中 Science 与 Nature（顶刊（旧链接））；无 jvis 的 ?jtier=flagship|cardioMain|cardioSub|ai|other 仍按各自历史名单筛选，?jtier=other&jvis=1 与 ?jtier=ai&jvis=1 按可见口径筛选。近7天榜的 AI 期刊芯片只按期刊名单筛选，不与主题「AI 医疗」「AI 前沿」合并。"
+        "notes": "可见档位为 8 档：第一梯队（一梯队：NEJM、The Lancet、JAMA、The BMJ、Science、Nature）、第二梯队（二梯队：European Heart Journal、JACC、Circulation、JAMA Cardiology、Nature Medicine）、心血管临床（临床）、综合医学（综合）、AI 期刊（AI）、基础与转化（转化，并入原综合科学 4 刊及非临床基础/综述/方法刊）、非期刊来源（非期刊，当前栏目数据里没有该档任何期刊的文章时 chip 隐藏）和其他期刊（其他，仅保留未归类跨学科/未知占位与未登记刊，不再标「建议」角标）。旧链接兼容（retired 可见档，不进顶栏）：?jtier=generalScience 命中原综合科学 6 刊（Science、Nature、Nature Communications、Scientific Reports、Science Advances、PNAS）；?jtier=review 仅命中 Nature Reviews Cardiology（综述（旧链接））；?jtier=flagship&jvis=1 仅命中 Science 与 Nature（顶刊（旧链接））。legacy 旧链接兼容：无 jvis 的 ?jtier=flagship|cardioMain|cardioSub|ai|other 仍按各自历史名单筛选，?jtier=other&jvis=1 与 ?jtier=ai&jvis=1 按可见口径筛选。近7天榜的 AI 期刊芯片只按期刊名单筛选，不与主题「AI 医疗」「AI 前沿」合并。"
       },
       {
         "id": "journal-menu",
@@ -3802,7 +3802,7 @@
           }
         ],
         "stable": true,
-        "notes": "暗色输入与占位文字使用主题色；打开期刊清单后聚焦搜索；支持按刊名、别名与无歧义缩写（如 JCE、中华心血管）检索；输入和选项刷新保持键盘焦点。"
+        "notes": "暗色输入与占位文字使用主题色；打开期刊清单后聚焦搜索；支持按刊名、别名与无歧义缩写（如 NEJM、EHJ、JACC、JAMA Netw Open、JCE、中华医学杂志、中华心血管）检索；输入和选项刷新保持键盘焦点。"
       },
       {
         "id": "journal-list",
@@ -3825,7 +3825,7 @@
           }
         ],
         "stable": true,
-        "notes": "已选刊置顶，当前范围有文章的刊在前，0 篇刊排在末尾（is-empty，雷达下不可勾选但可关注）；不再渲染「建议」角标。"
+        "notes": "已选刊置顶，当前范围有文章的刊在前，0 篇刊排在末尾（is-empty，雷达下不可勾选但可关注）。各区内部严格保持分档注册顺序：一梯队/二梯队为固定顺序；心血管临床、综合医学、AI 期刊、基础与转化按全库家族最高 JCR 2025 IF（跨全部档位，含一梯队/二梯队成员；全为 null 才是 null）降序（同家族成组、null 家族置后、同 IF 按家族名代码单元排序）再按族内刊 IF 降序（null 在最后、同 IF 按刊名代码单元排序）；非期刊保持固定顺序；其他期刊按当前栏目篇数降序。不再渲染「建议」角标。"
       },
       {
         "id": "journal-all",

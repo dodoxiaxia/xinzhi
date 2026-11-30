@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWPORTS = [(390, 844), (1280, 800)]
-TIERS = ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other']
+TIERS = ['tier1', 'tier2', 'cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'nonJournal', 'other']
 NPJ = 'npj Digital Medicine'
 BMC = 'BMC Medical Informatics and Decision Making'
 PUBLISHER = 'AHA (Circulation)'
@@ -51,7 +51,7 @@ def fixture_public(repo, public):
     add('Unlisted Methods Journal', PUBLISHER, title=f'{KEYWORD} AI for medical diagnosis')
     add('Circulation', PUBLISHER, title='Heart prevention')
     add('Circulation', PUBLISHER, 17, title=f'{KEYWORD} Heart 17-day outcomes')
-    for journal in ['JAMA', 'Circulation Research', 'Nature Reviews Cardiology', 'Nature', 'arXiv']:
+    for journal in ['JAMA', 'JAMA Network Open', 'Circulation Research', 'Nature Reviews Cardiology', 'Nature', 'arXiv']:
         add(journal, 'Fixture publisher')
 
     rows = []

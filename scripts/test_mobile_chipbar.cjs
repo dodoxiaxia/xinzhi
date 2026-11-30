@@ -13,6 +13,7 @@ const journals = [
   ['The Lancet', 'Lancet'],
   ['Circulation', 'AHA'],
   ['Heart Rhythm', 'Elsevier'],
+  ['JAMA Network Open', 'AMA'],
   ['NEJM AI', 'NEJM'],
   ['Some Regional Cardiology Journal', 'Other'],
   ['Science', 'AAAS'],
@@ -132,8 +133,8 @@ async function testSize(browser, width, height) {
         overlaps
       };
     });
-    assert.deepStrictEqual(layout.tiers, ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other'], label + ': 应渲染 7 档期刊芯片');
-    assert.strictEqual(layout.pageOverflow, false, label + ': 7 档芯片不应导致页面横向溢出');
+    assert.deepStrictEqual(layout.tiers, ['tier1', 'tier2', 'cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'nonJournal', 'other'], label + ': 应渲染 8 档期刊芯片');
+    assert.strictEqual(layout.pageOverflow, false, label + ': 8 档芯片不应导致页面横向溢出');
     assert.ok(layout.scopeText.includes('心血管+AI') && layout.scopeText.includes('近 14 天'), label + ': 标签文案 ' + layout.scopeText);
     assert.deepStrictEqual(layout.overlaps, [], label + ': 标签压住了快捷条按钮 ' + JSON.stringify(layout.overlaps));
     assert.strictEqual(layout.scopeOverflow, false, label + ': 标签文字溢出自己的盒子，可能画到按钮上');

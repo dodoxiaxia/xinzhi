@@ -143,27 +143,44 @@ function createHarness() {
 const ctx = createHarness();
 const jt = ctx.JT_API;
 
-// 1. Visible 7 tiers, exact order, no 'suggested' badges
+// 1. Visible 8 tiers, exact order, no 'suggested' badges
 assert.deepEqual(
   JSON.parse(JSON.stringify(jt.tiers.map(t => [t.id, t.short, t.title]))),
   [
+    ['tier1', '一梯队', '第一梯队'],
+    ['tier2', '二梯队', '第二梯队'],
     ['cardioClinical', '临床', '心血管临床'],
     ['generalMedicine', '综合', '综合医学'],
     ['ai', 'AI', 'AI 期刊'],
     ['basicTranslational', '转化', '基础与转化'],
-    ['generalScience', '综科', '综合科学'],
     ['nonJournal', '非期刊', '非期刊来源'],
     ['other', '其他', '其他期刊']
   ]
+);
+assert.deepEqual(
+  Array.from(jt.namesInTier('tier1', true)),
+  ['New England Journal of Medicine', 'The Lancet', 'JAMA', 'The BMJ', 'Science', 'Nature']
+);
+assert.deepEqual(
+  Array.from(jt.namesInTier('tier2', true)),
+  ['European Heart Journal', 'JACC', 'Circulation', 'JAMA Cardiology', 'Nature Medicine']
 );
 for (const tier of jt.tiers) {
   assert.deepEqual(Array.from(tier.suggested || []), [], `tier ${tier.id} has empty suggested`);
 }
 assert.equal(jt.isVisibleTierId('review'), false);
 assert.equal(jt.isVisibleTierId('flagship'), false);
+assert.equal(jt.isVisibleTierId('generalScience'), false);
 assert.equal(jt.isRetiredVisibleTierId('review'), true);
 assert.equal(jt.isRetiredVisibleTierId('flagship'), true);
+assert.equal(jt.isRetiredVisibleTierId('generalScience'), true);
+assert.equal(jt.isRetiredVisibleTierId('tier1'), false);
+assert.equal(jt.isRetiredVisibleTierId('tier2'), false);
 assert.equal(jt.isRetiredVisibleTierId('cardioClinical'), false);
+assert.deepEqual(
+  Array.from((jt.retiredTierDef('generalScience') || {}).names || []),
+  ['Nature', 'Science', 'Nature Communications', 'Scientific Reports', 'Science Advances', 'PNAS']
+);
 
 // No canonical name appears in two visible tiers.
 const seenVisible = new Map();
@@ -176,24 +193,30 @@ for (const tier of jt.tiers) {
   }
 }
 
-// Representative journal classification across all 7 visible tiers
+// Representative journal classification across all 8 visible tiers
 const expectedTierSamples = {
+  tier1: [
+    'New England Journal of Medicine', 'The Lancet', 'JAMA', 'The BMJ', 'Science', 'Nature'
+  ],
+  tier2: [
+    'European Heart Journal', 'JACC', 'Circulation', 'JAMA Cardiology', 'Nature Medicine'
+  ],
   cardioClinical: [
-    'Circulation', 'JACC', 'JAMA Cardiology', 'European Heart Journal',
     'Heart Rhythm', 'Europace', 'Nature Reviews Cardiology',
     'Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine',
     'Stroke', 'Hypertension', 'Cardiovascular Diabetology', 'Atherosclerosis',
     'Journal of Cardiovascular Electrophysiology', 'European Journal of Heart Failure',
     'Catheterization and Cardiovascular Interventions', 'Heart, Lung and Circulation',
     'International Journal of Cardiology', '中华心血管病杂志', '实用心脑肺血管病杂志',
-    'IJC Heart & Vasculature', 'International Journal of Stroke', 'European Stroke Journal'
+    'IJC Heart & Vasculature', 'International Journal of Stroke', 'European Stroke Journal',
+    'Journal of NeuroInterventional Surgery'
   ],
   generalMedicine: [
-    'New England Journal of Medicine', 'The Lancet', 'JAMA', 'The BMJ',
-    'Nature Medicine', 'JAMA Network Open', 'JAMA Internal Medicine',
+    'JAMA Network Open', 'JAMA Internal Medicine',
     'Annals of Internal Medicine', 'eClinicalMedicine', 'Communications Medicine',
     'Medical Journal of Australia', '中华医学杂志', '中华内科杂志', '中国全科医学',
-    'BMJ Open'
+    'BMJ Open', 'The Lancet Diabetes & Endocrinology', 'JAMA Health Forum',
+    'NEJM Catalyst', '中华外科杂志', 'npj Gut and Liver'
   ],
   ai: [
     'NEJM AI', 'The Lancet Digital Health', 'npj Digital Medicine',
@@ -201,29 +224,33 @@ const expectedTierSamples = {
     'BMC Medical Informatics and Decision Making', 'PLOS Digital Health',
     'JAMIA Open', 'Radiology: Artificial Intelligence',
     'Artificial Intelligence', 'Artificial Intelligence in Medicine',
-    'BMJ Health & Care Informatics', 'Cardiovascular Digital Health Journal', 'Digital Health'
+    'BMJ Health & Care Informatics', 'Cardiovascular Digital Health Journal', 'Digital Health',
+    'npj Health Systems', 'Nature Computational Science', 'Intelligent Systems with Applications',
+    'Science Robotics', '计算机辅助设计与图形学学报'
   ],
   basicTranslational: [
     'Circulation Research', 'JACC: Basic to Translational Science',
     'Cardiovascular Research', 'Nature Cardiovascular Research',
     'Arteriosclerosis, Thrombosis, and Vascular Biology',
-    'American Journal of Physiology - Heart and Circulatory Physiology'
-  ],
-  generalScience: [
-    'Nature', 'Science', 'Nature Communications',
-    'Scientific Reports', 'Science Advances', 'PNAS'
+    'American Journal of Physiology - Heart and Circulatory Physiology',
+    'Nature Communications', 'Scientific Reports', 'Science Advances', 'PNAS',
+    'Nature Biomedical Engineering', 'Nature Methods', 'Cell Reports Medicine',
+    'Nature Reviews Psychology', 'PNAS Nexus', 'eLife'
   ],
   nonJournal: [
     'arXiv', 'OpenAI News', 'Nature News', 'JN Learning', '会议与会议稿',
     'TechRxiv', 'News Center', 'KDD', 'medRxiv', 'Working Papers',
     'ACM会议稿', 'AMIA会议稿', 'EMNLP',
     'IEEE International Conference on Healthcare Informatics',
-    'IJCAI', 'nejm系列', 'AI评论', '博客与评论', 'Springer图书'
+    'IJCAI', 'nejm系列', 'AI评论', '博客与评论', 'Springer图书',
+    'AI Agent Trends', 'AI Co-Clinician', 'Clinician of the Future',
+    'State of Generative AI', '医学信息学研究稿'
   ],
   other: [
-    'Nature Biomedical Engineering', 'Nature Methods', 'PNAS Nexus',
-    'Science Robotics', 'Journal of NeuroInterventional Surgery',
-    'npj Health Systems', 'AI Agent Trends', 'Unknown', 'Some Unlisted Local Journal'
+    'Arabian Journal for Science and Engineering',
+    'Technological Forecasting and Social Change',
+    'Unknown',
+    'Some Unlisted Local Journal'
   ]
 };
 for (const [tierId, names] of Object.entries(expectedTierSamples)) {
@@ -232,7 +259,11 @@ for (const [tierId, names] of Object.entries(expectedTierSamples)) {
     assert.equal(jt.isSuggestedName(name), false, `isSuggestedName(${name}) is false`);
   }
 }
-assert.deepEqual(Array.from(jt.namesInTier('other', true)), [], 'other tier does not hardcode NatBME or other names');
+assert.deepEqual(
+  Array.from(jt.namesInTier('other', true)),
+  ['Arabian Journal for Science and Engineering', 'Technological Forecasting and Social Change', 'Unknown'],
+  'other tier only contains the 3 audit other entries'
+);
 
 // 2. Alias & normalization collision checks (config/journal-metrics.json + bilingual + abbreviations + zero false merges)
 const metricsKeyToId = new Map();
@@ -274,15 +305,17 @@ const aliasFixtures = [
   ['JCE', 'Journal of Cardiovascular Electrophysiology', 'cardioClinical'],
   ['EJHF', 'European Journal of Heart Failure', 'cardioClinical'],
   ['JAHA', 'Journal of the American Heart Association', 'cardioClinical'],
-  ['EHJ', 'European Heart Journal', 'cardioClinical'],
+  ['EHJ', 'European Heart Journal', 'tier2'],
   ['IJC', 'International Journal of Cardiology', 'cardioClinical'],
   ['ATVB', 'Arteriosclerosis, Thrombosis, and Vascular Biology', 'basicTranslational'],
   ['CCI', 'Catheterization and Cardiovascular Interventions', 'cardioClinical'],
   ['AJC', 'American Journal of Cardiology', 'cardioClinical'],
-  ['NEJM', 'New England Journal of Medicine', 'generalMedicine'],
-  ['Lancet', 'The Lancet', 'generalMedicine'],
-  ['BMJ', 'The BMJ', 'generalMedicine'],
+  ['NEJM', 'New England Journal of Medicine', 'tier1'],
+  ['Lancet', 'The Lancet', 'tier1'],
+  ['BMJ', 'The BMJ', 'tier1'],
   ['JAMA Netw Open', 'JAMA Network Open', 'generalMedicine'],
+  ['Lancet Primary Care', 'The Lancet Primary Care', 'generalMedicine'],
+  ['Lancet Rheumatology', 'The Lancet Rheumatology', 'generalMedicine'],
   ['JACC: Asia', 'JACC Asia', 'cardioClinical'],
   ['JACC. Advances', 'JACC: Advances', 'cardioClinical'],
   ['NPJ Digital Medicine', 'npj Digital Medicine', 'ai'],
@@ -330,6 +363,9 @@ const papers = [
   { id: 'sci', journal: 'Science', lane: 'general' },
   { id: 'nat', journal: 'Nature', lane: 'general' },
   { id: 'ncomm', journal: 'Nature Communications', lane: 'general' },
+  { id: 'scirep', journal: 'Scientific Reports', lane: 'general' },
+  { id: 'sciadv', journal: 'Science Advances', lane: 'general' },
+  { id: 'pnas', journal: 'PNAS', lane: 'general' },
   { id: 'circ', journal: 'Circulation', lane: 'cardio', weeklyPick: 1, weeklyCategory: 'aimed' },
   { id: 'hr', journal: 'Heart Rhythm', lane: 'cardio' },
   { id: 'stroke', journal: 'Stroke', lane: 'cardio' },
@@ -345,6 +381,7 @@ const papers = [
   { id: 'plosai', journal: 'PLOS Digital Health', lane: 'aitech' },
   { id: 'arxiv', journal: 'arXiv', lane: 'aitech' },
   { id: 'natbme', journal: 'Nature Biomedical Engineering', lane: 'aitech' },
+  { id: 'arab', journal: 'Arabian Journal for Science and Engineering', lane: 'aitech' },
   { id: 'other', journal: 'Some Regional Cardiology Journal', lane: 'cardio' }
 ];
 const idsFor = () => papers.filter(p => ctx.paperMatchesJournalFilter(p)).map(p => p.id);
@@ -436,19 +473,32 @@ assert.ok(idsFor().includes('plosai'));
 assert.equal(idsFor().includes('ncvr'), false, 'legacy other excludes NCVR (which was in legacy cardioMain)');
 assert.equal(idsFor().includes('bmcai'), false, 'legacy other excludes BMC AI (which was in legacy ai)');
 
-// ?jtier=other&jvis=1 -> visible other (excludes Stroke/JNO/NComm/PLOS/arXiv/NCVR; keeps NatBME & unlisted)
+// ?jtier=other&jvis=1 -> visible other (excludes Stroke/JNO/NComm/PLOS/arXiv/NCVR/NatBME; keeps Arabian & unlisted)
 parsed = applyUrl('?mode=library&jtier=other&jvis=1');
 assert.equal(parsed.journalTierLegacy, false);
-assert.deepEqual(idsFor(), ['natbme', 'other']);
+assert.deepEqual(idsFor(), ['arab', 'other']);
 ctx.syncUrl();
 assert.equal(new URL(ctx.window.location.href).searchParams.get('jvis'), '1');
 
-// New visible tiers in URL (?jtier=generalScience, ?jtier=nonJournal, ?jtier=cardioClinical, ?jtier=generalMedicine, ?jtier=basicTranslational)
-applyUrl('?mode=library&jtier=generalScience');
-assert.equal(ctx.state.journalTierLegacy, false);
-assert.deepEqual(idsFor(), ['sci', 'nat', 'ncomm']);
+// Retired ?jtier=generalScience keeps matching all 6 original generalScience journals without jvis=1
+parsed = applyUrl('?mode=library&jtier=generalScience');
+assert.equal(parsed.journalTier, 'generalScience');
+assert.equal(parsed.journalTierLegacy, false);
+assert.equal(ctx.useLegacyTierFilter(), false);
+assert.equal(ctx.tierDef('generalScience', ctx.useLegacyTierFilter()).title, '综合科学（旧链接）');
+assert.deepEqual(idsFor(), ['sci', 'nat', 'ncomm', 'scirep', 'sciadv', 'pnas']);
 ctx.syncUrl();
+assert.equal(new URL(ctx.window.location.href).searchParams.get('jtier'), 'generalScience');
 assert.equal(new URL(ctx.window.location.href).searchParams.has('jvis'), false);
+
+// New visible tiers in URL (tier1, tier2, nonJournal, generalMedicine, cardioClinical, basicTranslational)
+applyUrl('?mode=library&jtier=tier1');
+assert.equal(ctx.state.journalTierLegacy, false);
+assert.deepEqual(idsFor(), ['nejm', 'lancet', 'jama', 'bmj', 'sci', 'nat']);
+
+applyUrl('?mode=library&jtier=tier2');
+assert.equal(ctx.state.journalTierLegacy, false);
+assert.deepEqual(idsFor(), ['nm', 'circ']);
 
 applyUrl('?mode=library&jtier=nonJournal');
 assert.equal(ctx.state.journalTierLegacy, false);
@@ -457,13 +507,13 @@ ctx.syncUrl();
 assert.equal(new URL(ctx.window.location.href).searchParams.has('jvis'), false);
 
 applyUrl('?mode=library&jtier=generalMedicine');
-assert.deepEqual(idsFor(), ['nm', 'nejm', 'lancet', 'jama', 'bmj', 'jno']);
+assert.deepEqual(idsFor(), ['jno']);
 
 applyUrl('?mode=library&jtier=cardioClinical');
-assert.deepEqual(idsFor(), ['circ', 'hr', 'stroke', 'hlc', 'nrc', 'pcvd']);
+assert.deepEqual(idsFor(), ['hr', 'stroke', 'hlc', 'nrc', 'pcvd']);
 
 applyUrl('?mode=library&jtier=basicTranslational');
-assert.deepEqual(idsFor(), ['cr', 'jbts', 'atvb', 'ncvr']);
+assert.deepEqual(idsFor(), ['ncomm', 'scirep', 'sciadv', 'pnas', 'cr', 'jbts', 'atvb', 'ncvr', 'natbme']);
 
 // 4. Comma-containing journal names multi-select URL round-trip (minimal escaping + legacy bare-comma read)
 const commaList = Array.from(jt.namesContainingComma());
@@ -730,13 +780,15 @@ assert.equal(renderedRowHtml.includes('data-qf-jtier="nonJournal"'), false, 'non
 ctx.state.mode = 'library';
 ctx.__papers = [
   { id: 'p-natbme', journal: 'Nature Biomedical Engineering' },
+  { id: 'p-arab', journal: 'Arabian Journal for Science and Engineering' },
   { id: 'p-unlisted', journal: 'Some Regional Cardiology Journal' },
   { id: 'p-jce', journal: 'Journal of Cardiovascular Electrophysiology' },
   { id: 'p-zh', journal: 'Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)' }
 ];
 const otherRows = ctx.tierJournalRows('other');
-assert.ok(otherRows.some(r => r.name === 'Nature Biomedical Engineering' && r.n === 1 && r.suggested === false));
+assert.ok(otherRows.some(r => r.name === 'Arabian Journal for Science and Engineering' && r.n === 1 && r.suggested === false));
 assert.ok(otherRows.some(r => r.name === 'Some Regional Cardiology Journal' && r.n === 1 && r.suggested === false));
+assert.equal(otherRows.some(r => r.name === 'Nature Biomedical Engineering'), false, 'NatBME moved to basicTranslational');
 assert.equal(otherRows.some(r => r.name === 'Nature Cardiovascular Research'), false, 'NCVR moved to basicTranslational');
 
 // CardioClinical dropdown: positive rows come before 0-count rows; picked journal is pinned at top; no .qf-suggested
@@ -776,7 +828,7 @@ ctx.state.journalTier = '';
 ctx.state.journals = [];
 ctx.state.favoriteJournals = [];
 
-// 8. Radar journal counts must use the same filters as the rendered stream (across all 7 visible tiers).
+// 8. Radar journal counts must use the same filters as the rendered stream (across all 8 visible tiers).
 const radar = createHarness();
 const filtersPart = (start, end) => filtersSource.slice(filtersSource.indexOf(start), filtersSource.indexOf(end));
 Object.assign(radar, {
@@ -797,13 +849,14 @@ vm.runInContext([
 ].join('\n'), radar);
 
 // Order aligned 1-to-1 with jt.tiers:
-// ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other']
+// ['tier1', 'tier2', 'cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'nonJournal', 'other']
 const journals = [
+  'Nature',
   'Circulation',
-  'JAMA',
+  'Stroke',
+  'JAMA Network Open',
   'NEJM AI',
   'Circulation Research',
-  'Nature',
   'arXiv',
   'Some Regional Cardiology Journal'
 ];
@@ -881,7 +934,7 @@ assert.equal(
   'library menu count equals actual filtered result count after picking journal'
 );
 
-// 9. Library mode: scoped counts, 0-count journals sorted last, picked pinned first, click results match displayed counts (Circulation 0 / JCE 1)
+// 9. Library mode: scoped counts, 0-count journals sorted last, picked pinned first, click results match displayed counts (Stroke 0 / JCE 1)
 {
   const libListeners = {};
   const lib = createHarness();
@@ -914,9 +967,9 @@ assert.equal(
 
   const libPapers = [
     {
-      id: 'lib-circ',
-      journal: 'Circulation',
-      cleanJournal: 'Circulation',
+      id: 'lib-stroke',
+      journal: 'Stroke',
+      cleanJournal: 'Stroke',
       title: 'Coronary stent optimization outcomes',
       summary: 'Abstract',
       lane: 'cardio',
@@ -1003,11 +1056,11 @@ assert.equal(
   const libHtml = lib.journalListHtml('', 'cardioClinical');
   const libRows = parseLibRows(libHtml);
   const jceIdx = libRows.findIndex(r => r.name === 'Journal of Cardiovascular Electrophysiology');
-  const circIdx = libRows.findIndex(r => r.name === 'Circulation');
-  assert.ok(jceIdx >= 0 && circIdx >= 0, 'JCE and Circulation both present in library cardioClinical menu');
+  const strokeIdx = libRows.findIndex(r => r.name === 'Stroke');
+  assert.ok(jceIdx >= 0 && strokeIdx >= 0, 'JCE and Stroke both present in library cardioClinical menu');
   assert.equal(libRows[jceIdx].n, 1, 'JCE shows 1 in library current scope');
-  assert.equal(libRows[circIdx].n, 0, 'Circulation shows 0 in library current scope');
-  assert.ok(jceIdx < circIdx, 'JCE (1) sorts before Circulation (0) even though Circulation precedes JCE in JOURNAL_TIERS');
+  assert.equal(libRows[strokeIdx].n, 0, 'Stroke shows 0 in library current scope');
+  assert.ok(jceIdx < strokeIdx, 'JCE (1) sorts before Stroke (0) even though Stroke precedes JCE in JOURNAL_TIERS');
   const hrIdx = libRows.findIndex(r => r.name === 'Heart Rhythm');
   assert.equal(libRows[hrIdx].n, 0, 'lane=core excludes Heart Rhythm general-lane paper from library count');
 
@@ -1016,22 +1069,22 @@ assert.equal(
   assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
   assert.equal(lib.getFilteredArticles().length, libRows[jceIdx].n, 'clicking JCE matches displayed count 1');
 
-  // 重置并点击 Circulation：结果数匹配菜单显示的 0
+  // 重置并点击 Stroke：结果数匹配菜单显示的 0
   resetLib();
-  clickJournalRow(libHtml, 'Circulation');
+  clickJournalRow(libHtml, 'Stroke');
   assert.deepEqual(lib.getFilteredArticles().map(p => p.id), []);
-  assert.equal(lib.getFilteredArticles().length, libRows[circIdx].n, 'clicking Circulation matches displayed count 0');
+  assert.equal(lib.getFilteredArticles().length, libRows[strokeIdx].n, 'clicking Stroke matches displayed count 0');
 
   // 已选刊继续置顶（即使自身在当前范围 0 篇，保留 is-empty 与零篇后置），点击取消后恢复全范围 1 篇；其后仍是 1 篇的 JCE，其余 0 篇刊在后
   const pinnedHtml = lib.journalListHtml('', 'cardioClinical');
   const pinnedRows = parseLibRows(pinnedHtml);
-  assert.equal(pinnedRows[0].name, 'Circulation');
+  assert.equal(pinnedRows[0].name, 'Stroke');
   assert.equal(pinnedRows[0].pressed, true);
-  assert.match(pinnedHtml, /<div class="qf-jrow is-on is-empty" data-qf-journal="Circulation"/);
+  assert.match(pinnedHtml, /<div class="qf-jrow is-on is-empty" data-qf-journal="Stroke"/);
   assert.equal(pinnedRows[0].n, 1);
   assert.equal(pinnedRows[1].name, 'Journal of Cardiovascular Electrophysiology');
   assert.equal(pinnedRows[1].n, 1);
-  clickJournalRow(pinnedHtml, 'Circulation');
+  clickJournalRow(pinnedHtml, 'Stroke');
   assert.equal(lib.getFilteredArticles().length, pinnedRows[0].n, 'cancelling only selected 0-count journal restores full scoped list');
 
   // 存在会被点选替换的 publisher / 其它 tier 条件时，仍按替换后的实际篇数计数
@@ -1039,55 +1092,55 @@ assert.equal(
   const replacedHtml = lib.journalListHtml('', 'cardioClinical');
   const replacedRows = parseLibRows(replacedHtml);
   assert.equal(replacedRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology').n, 1);
-  assert.equal(replacedRows.find(r => r.name === 'Circulation').n, 0);
+  assert.equal(replacedRows.find(r => r.name === 'Stroke').n, 0);
   clickJournalRow(replacedHtml, 'Journal of Cardiovascular Electrophysiology');
   assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
 
-  // 多选连续点击：已选 Circulation（1 篇）时，JCE 显示 2（并集），连续点 JCE 得 2 篇；再点取消回到 1 篇 / 全部 2 篇
+  // 多选连续点击：已选 Stroke（1 篇）时，JCE 显示 2（并集），连续点 JCE 得 2 篇；再点取消回到 1 篇 / 全部 2 篇
   resetLib({ search: '' });
   const multiStep1Html = lib.journalListHtml('', 'cardioClinical');
   const multiStep1Rows = parseLibRows(multiStep1Html);
-  assert.equal(multiStep1Rows.find(r => r.name === 'Circulation').n, 1);
+  assert.equal(multiStep1Rows.find(r => r.name === 'Stroke').n, 1);
   assert.equal(multiStep1Rows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology').n, 1);
-  clickJournalRow(multiStep1Html, 'Circulation');
-  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-circ']);
+  clickJournalRow(multiStep1Html, 'Stroke');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-stroke']);
 
-  const afterCircHtml = lib.journalListHtml('', 'cardioClinical');
-  const afterCircRows = parseLibRows(afterCircHtml);
-  assert.equal(afterCircRows[0].name, 'Circulation', 'selected Circulation pinned first');
-  assert.equal(afterCircRows[0].pressed, true);
-  assert.equal(afterCircRows[0].n, 2, 'cancelling sole selected Circulation restores both core papers');
-  const jceAfterCirc = afterCircRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
-  const hrAfterCirc = afterCircRows.find(r => r.name === 'Heart Rhythm');
-  assert.equal(jceAfterCirc.n, 2, 'JCE row shows union total 2 when Circulation (1) is already selected');
-  assert.equal(hrAfterCirc.n, 1, '0-count Heart Rhythm row shows union total 1 while staying sorted after JCE');
-  assert.ok(afterCircRows.indexOf(jceAfterCirc) < afterCircRows.indexOf(hrAfterCirc), 'positive own-count JCE sorts before 0-count Heart Rhythm');
-  assert.match(afterCircHtml, /<div class="qf-jrow is-empty" data-qf-journal="Heart Rhythm"/);
+  const afterStrokeHtml = lib.journalListHtml('', 'cardioClinical');
+  const afterStrokeRows = parseLibRows(afterStrokeHtml);
+  assert.equal(afterStrokeRows[0].name, 'Stroke', 'selected Stroke pinned first');
+  assert.equal(afterStrokeRows[0].pressed, true);
+  assert.equal(afterStrokeRows[0].n, 2, 'cancelling sole selected Stroke restores both core papers');
+  const jceAfterStroke = afterStrokeRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
+  const hrAfterStroke = afterStrokeRows.find(r => r.name === 'Heart Rhythm');
+  assert.equal(jceAfterStroke.n, 2, 'JCE row shows union total 2 when Stroke (1) is already selected');
+  assert.equal(hrAfterStroke.n, 1, '0-count Heart Rhythm row shows union total 1 while staying sorted after JCE');
+  assert.ok(afterStrokeRows.indexOf(jceAfterStroke) < afterStrokeRows.indexOf(hrAfterStroke), 'positive own-count JCE sorts before 0-count Heart Rhythm');
+  assert.match(afterStrokeHtml, /<div class="qf-jrow is-empty" data-qf-journal="Heart Rhythm"/);
 
-  clickJournalRow(afterCircHtml, 'Journal of Cardiovascular Electrophysiology');
-  assert.equal(lib.getFilteredArticles().length, jceAfterCirc.n, 'clicking JCE matches displayed union count 2');
-  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-circ', 'lib-jce']);
+  clickJournalRow(afterStrokeHtml, 'Journal of Cardiovascular Electrophysiology');
+  assert.equal(lib.getFilteredArticles().length, jceAfterStroke.n, 'clicking JCE matches displayed union count 2');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-stroke', 'lib-jce']);
 
   const afterBothHtml = lib.journalListHtml('', 'cardioClinical');
   const afterBothRows = parseLibRows(afterBothHtml);
-  const circDeselect = afterBothRows.find(r => r.name === 'Circulation');
+  const strokeDeselect = afterBothRows.find(r => r.name === 'Stroke');
   const jceDeselect = afterBothRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
-  assert.equal(circDeselect.pressed, true);
+  assert.equal(strokeDeselect.pressed, true);
   assert.equal(jceDeselect.pressed, true);
-  assert.equal(circDeselect.n, 1, 'cancelling Circulation leaves JCE (1)');
-  assert.equal(jceDeselect.n, 1, 'cancelling JCE leaves Circulation (1)');
+  assert.equal(strokeDeselect.n, 1, 'cancelling Stroke leaves JCE (1)');
+  assert.equal(jceDeselect.n, 1, 'cancelling JCE leaves Stroke (1)');
 
-  clickJournalRow(afterBothHtml, 'Circulation');
-  assert.equal(lib.getFilteredArticles().length, circDeselect.n, 'cancelling Circulation matches displayed count 1');
+  clickJournalRow(afterBothHtml, 'Stroke');
+  assert.equal(lib.getFilteredArticles().length, strokeDeselect.n, 'cancelling Stroke matches displayed count 1');
   assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
 
-  const afterCancelCircHtml = lib.journalListHtml('', 'cardioClinical');
-  const afterCancelCircRows = parseLibRows(afterCancelCircHtml);
-  const jceFinal = afterCancelCircRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
+  const afterCancelStrokeHtml = lib.journalListHtml('', 'cardioClinical');
+  const afterCancelStrokeRows = parseLibRows(afterCancelStrokeHtml);
+  const jceFinal = afterCancelStrokeRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
   assert.equal(jceFinal.n, 2, 'cancelling last selected JCE restores full scoped count 2');
-  clickJournalRow(afterCancelCircHtml, 'Journal of Cardiovascular Electrophysiology');
+  clickJournalRow(afterCancelStrokeHtml, 'Journal of Cardiovascular Electrophysiology');
   assert.equal(lib.getFilteredArticles().length, jceFinal.n, 'cancelling last selected journal matches displayed count 2');
-  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-circ', 'lib-jce']);
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-stroke', 'lib-jce']);
 
   // 10. skip='pub' equivalence & skipping journal matching when building source facet counts
   const cardioNames = Array.from(jt.namesInTier('cardioClinical', true));

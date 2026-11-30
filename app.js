@@ -1653,7 +1653,7 @@
       favoritesOnly: params.get('favorites') === '1',
       excludeCaseReports: params.get('nocase') === '1',
       journals: parseJournalList(params.get('journals'), params.get('journal')),
-      journalTier: ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other', 'review', 'flagship', 'cardioMain', 'cardioSub'].includes(params.get('jtier') || '') ? params.get('jtier') : '',
+      journalTier: ['tier1', 'tier2', 'cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'nonJournal', 'other', 'generalScience', 'review', 'flagship', 'cardioMain', 'cardioSub'].includes(params.get('jtier') || '') ? params.get('jtier') : '',
       journalTierLegacy: ['flagship', 'cardioMain', 'cardioSub', 'ai', 'other'].includes(params.get('jtier') || '') && params.get('jvis') !== '1',
       day: params.get('day') === 'all' || /^\d{4}-\d{2}-\d{2}$/.test(params.get('day') || '') ? params.get('day') : '',
       weeklyCat: ['cardio', 'general', 'aimed', 'aitech'].includes(params.get('wcat')) ? params.get('wcat') : '',
@@ -5959,10 +5959,12 @@
       const hit = counts.get(k);
       rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
     });
-    // 已选刊置顶，当前范围有文章的在前，0 篇后置
+    // 已选刊置顶，当前范围有文章的在前，0 篇后置；同区严格保持 namesInTier 的家族+IF 顺序
     const bucket = r => (picked.has(normJournal(r.name)) ? 0 : r.n > 0 ? 1 : 2);
-    rows.sort((a, b) => bucket(a) - bucket(b));
-    return rows;
+    return rows
+      .map((r, idx) => ({ r, b: bucket(r), idx }))
+      .sort((a, b) => a.b - b.b || a.idx - b.idx)
+      .map(x => x.r);
   }
   function tierHasPapers(tierId, useLegacy) {
     const api = JT();
@@ -6383,15 +6385,15 @@
       }
       return candidates.some(s => (q && fold(s).includes(q)) || (normQ && api.normalizeJournalName(s).includes(normQ)));
     };
-    const filtered = rows.filter(matchesQueryRow).map(r => {
+    const filtered = rows.filter(matchesQueryRow).map((r, idx) => {
       const key = normJournal(r.name);
       const ownN = scopedCounts ? (scopedCounts.get(key)?.n || 0) : r.n;
       const n = isLibrary ? postClickLibraryCount(r.name) : ownN;
-      return { r, key, ownN, n, isPicked: picked.has(key) };
+      return { r, key, ownN, n, isPicked: picked.has(key), idx };
     });
     if (!filtered.length) return '<p class="qf-empty">没有匹配的期刊</p>';
     const bucket = item => (item.isPicked ? 0 : item.ownN > 0 ? 1 : 2);
-    filtered.sort((a, b) => bucket(a) - bucket(b));
+    filtered.sort((a, b) => bucket(a) - bucket(b) || a.idx - b.idx);
     return filtered.map(({ r, key, ownN, n, isPicked }) => {
       const on = whole || isPicked;
       const disabled = state.mode === 'candidates' && !ownN && !isPicked;
@@ -7345,7 +7347,7 @@
       if (type === 'sidebar') clearSidebarFilters();
       if (type === 'tier') state.clinicalTier = '';
       if (['pub', 'publisher'].includes(type)) { state.publisher = ''; if (!selectedJournals().length && !state.journalTier) state.journal = ''; }
-      if (['journal', 'journals', 'jtier'].includes(type)) { state.journal = ''; state.journals = []; state.journalTier = ''; }
+      if (['journal', 'journals', 'jtier'].includes(type)) { state.journal = ''; state.journals = []; state.journalTier = ''; state.journalTierLegacy = false; }
       if (type === 'range') state.range = defaultRange(state.mode);
       if (type === 'lane') state.lane = 'core';
       if (type === 'minor') state.minor = false;
