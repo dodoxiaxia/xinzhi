@@ -5909,20 +5909,26 @@
     });
     return counts;
   }
-  function tierJournalRows(tierId) {
+  function tierViewMode(tierId) {
     const api = JT();
-    const counts = journalNamesInColumn();
     const inLegacyView = !!(api && state.journalTier === tierId && state.journalTierLegacy
       && (typeof api.isLegacyTierId !== 'function' || api.isLegacyTierId(tierId)));
     const isVisible = !inLegacyView && (!api || typeof api.isVisibleTierId !== 'function' || api.isVisibleTierId(tierId));
     const isRetired = !inLegacyView && !isVisible && !!(api && typeof api.isRetiredVisibleTierId === 'function'
       && api.isRetiredVisibleTierId(tierId));
-    const matchesCurrentTier = name => {
-      if (!api) return tierId === 'other';
-      if (isVisible) return typeof api.tierOfName === 'function' ? api.tierOfName(name) === tierId : true;
-      if (typeof api.matchesTierFilter === 'function') return api.matchesTierFilter(name, tierId, !isRetired);
-      return false;
-    };
+    return { api, inLegacyView, isVisible, isRetired };
+  }
+  function journalBelongsToTierView(name, tierId, view) {
+    const v = view || tierViewMode(tierId);
+    if (!v.api) return tierId === 'other';
+    if (v.isVisible) return typeof v.api.tierOfName === 'function' ? v.api.tierOfName(name) === tierId : true;
+    if (typeof v.api.matchesTierFilter === 'function') return v.api.matchesTierFilter(name, tierId, !v.isRetired);
+    return false;
+  }
+  function tierJournalRows(tierId) {
+    const view = tierViewMode(tierId);
+    const { api, isVisible, isRetired } = view;
+    const counts = journalNamesInColumn();
     const names = api
       ? (isVisible ? api.namesInTier(tierId, true)
         : isRetired && typeof api.retiredTierDef === 'function' ? ((api.retiredTierDef(tierId) || {}).names || []).slice()
@@ -5937,34 +5943,41 @@
       if (!k || seen.has(k)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: false });
+      rows.push({
+        name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(n)) || n,
+        n: hit ? hit.n : 0,
+        suggested: false,
+        ord: rows.length
+      });
     });
     if (tierId === 'other') {
-      const extra = [];
       counts.forEach((row, k) => {
         if (seen.has(k)) return;
-        if (matchesCurrentTier(row.name)) {
+        if (journalBelongsToTierView(row.name, tierId, view)) {
           seen.add(k);
-          extra.push({ name: row.name, n: row.n, suggested: false });
+          rows.push({ name: row.name, n: row.n, suggested: false, ord: rows.length });
         }
       });
-      extra.sort((a, b) => b.n - a.n || a.name.localeCompare(b.name, 'zh'));
-      rows.push.apply(rows, extra);
+      rows.sort((a, b) => b.n - a.n || a.name.localeCompare(b.name, 'zh'));
+      rows.forEach((r, idx) => { r.ord = idx; });
     }
     subset.forEach(j => {
       const k = normJournal(j);
       if (!k || seen.has(k)) return;
-      if (api && typeof api.tierOfName === 'function' && !matchesCurrentTier(j)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
+      rows.push({
+        name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(j)) || j,
+        n: hit ? hit.n : 0,
+        suggested: false,
+        ord: rows.length
+      });
     });
-    // 已选刊置顶，当前范围有文章的在前，0 篇后置；同区严格保持 namesInTier 的家族+IF 顺序
+    // 已选刊置顶，当前范围有文章的在前，0 篇后置；同区严格保持原始顺序 ord（namesInTier 家族+IF 顺序）
     const bucket = r => (picked.has(normJournal(r.name)) ? 0 : r.n > 0 ? 1 : 2);
     return rows
-      .map((r, idx) => ({ r, b: bucket(r), idx }))
-      .sort((a, b) => a.b - b.b || a.idx - b.idx)
-      .map(x => x.r);
+      .slice()
+      .sort((a, b) => bucket(a) - bucket(b) || a.ord - b.ord);
   }
   function tierHasPapers(tierId, useLegacy) {
     const api = JT();
@@ -6000,24 +6013,27 @@
     }
   }
   function tierPresentKeys(tierId, rows) {
+    const view = tierViewMode(tierId);
     const listRows = rows || tierJournalRows(tierId);
     const subsetSet = new Set(currentTierSubset(tierId).map(normJournal));
     const presentKeys = new Set();
     listRows.forEach(r => {
       const k = normJournal(r.name);
-      if (k && (r.n > 0 || subsetSet.has(k))) presentKeys.add(k);
+      if (k && (r.n > 0 || subsetSet.has(k)) && journalBelongsToTierView(r.name, tierId, view)) presentKeys.add(k);
     });
     return presentKeys;
   }
   function nextTierSelectionAfterToggle(tierId, name, presentKeys) {
+    const view = tierViewMode(tierId);
     const pKeys = presentKeys || tierPresentKeys(tierId);
     let list = (state.journalTier === tierId ? selectedJournals() : []).slice();
     const key = normJournal(name);
     if (list.some(j => normJournal(j) === key)) list = list.filter(j => normJournal(j) !== key);
     else list.push(name);
-    // 若选中本档全部已出现的刊，视为整档
+    // 仅当选中集合恰好覆盖本档在当前栏目里的全部成员、且不含跨档显式选刊时才折叠为整档
     const selectedKeys = new Set(list.map(normJournal));
-    const allOn = !!(pKeys.size && [...pKeys].every(k => selectedKeys.has(k)));
+    const hasCrossTier = list.some(j => !journalBelongsToTierView(j, tierId, view));
+    const allOn = !hasCrossTier && !!(pKeys.size && [...pKeys].every(k => selectedKeys.has(k)));
     const keepLegacy = state.journalTier === tierId && state.journalTierLegacy;
     const nextTier = list.length ? tierId : '';
     return {
@@ -6063,7 +6079,7 @@
     const tiers = {};
     (api && api.tiers || []).forEach(tier => {
       const legacyActive = state.journalTier === tier.id && useLegacyTierFilter();
-      tiers[tier.id] = tierHasPapers(tier.id, legacyActive);
+      tiers[tier.id] = tierHasPapers(tier.id, legacyActive) || (state.journalTier === tier.id && selectedJournals().length > 0);
     });
     return {
       bar: !doi && state.mode !== 'sources',
@@ -6389,11 +6405,20 @@
       const key = normJournal(r.name);
       const ownN = scopedCounts ? (scopedCounts.get(key)?.n || 0) : r.n;
       const n = isLibrary ? postClickLibraryCount(r.name) : ownN;
-      return { r, key, ownN, n, isPicked: picked.has(key), idx };
+      const ord = typeof r.ord === 'number' ? r.ord : idx;
+      return { r, key, ownN, n, isPicked: picked.has(key), ord, idx };
     });
     if (!filtered.length) return '<p class="qf-empty">没有匹配的期刊</p>';
     const bucket = item => (item.isPicked ? 0 : item.ownN > 0 ? 1 : 2);
-    filtered.sort((a, b) => bucket(a) - bucket(b) || a.idx - b.idx);
+    filtered.sort((a, b) => {
+      const ba = bucket(a);
+      const bb = bucket(b);
+      if (ba !== bb) return ba - bb;
+      if (id === 'other' && ba !== 0) {
+        return b.ownN - a.ownN || a.r.name.localeCompare(b.r.name, 'zh');
+      }
+      return a.ord - b.ord || a.idx - b.idx;
+    });
     return filtered.map(({ r, key, ownN, n, isPicked }) => {
       const on = whole || isPicked;
       const disabled = state.mode === 'candidates' && !ownN && !isPicked;

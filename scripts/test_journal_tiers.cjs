@@ -216,7 +216,7 @@ const expectedTierSamples = {
     'Annals of Internal Medicine', 'eClinicalMedicine', 'Communications Medicine',
     'Medical Journal of Australia', '中华医学杂志', '中华内科杂志', '中国全科医学',
     'BMJ Open', 'The Lancet Diabetes & Endocrinology', 'JAMA Health Forum',
-    'NEJM Catalyst', '中华外科杂志', 'npj Gut and Liver'
+    'NEJM Catalyst', '中华外科杂志', 'npj Gut and Liver', 'npj Health Systems'
   ],
   ai: [
     'NEJM AI', 'The Lancet Digital Health', 'npj Digital Medicine',
@@ -225,7 +225,7 @@ const expectedTierSamples = {
     'JAMIA Open', 'Radiology: Artificial Intelligence',
     'Artificial Intelligence', 'Artificial Intelligence in Medicine',
     'BMJ Health & Care Informatics', 'Cardiovascular Digital Health Journal', 'Digital Health',
-    'npj Health Systems', 'Nature Computational Science', 'Intelligent Systems with Applications',
+    'Nature Computational Science', 'Intelligent Systems with Applications',
     'Science Robotics', '计算机辅助设计与图形学学报'
   ],
   basicTranslational: [
@@ -319,7 +319,17 @@ const aliasFixtures = [
   ['JACC: Asia', 'JACC Asia', 'cardioClinical'],
   ['JACC. Advances', 'JACC: Advances', 'cardioClinical'],
   ['NPJ Digital Medicine', 'npj Digital Medicine', 'ai'],
-  ['Circulation: Population Health and Outcomes', 'Circulation: Cardiovascular Quality and Outcomes', 'cardioClinical']
+  ['Circulation: Population Health and Outcomes', 'Circulation: Cardiovascular Quality and Outcomes', 'cardioClinical'],
+  ['Nat Biomed Eng', 'Nature Biomedical Engineering', 'basicTranslational'],
+  ['Nat Rev Clin Oncol', 'Nature Reviews Clinical Oncology', 'basicTranslational'],
+  ['JAMA Surg', 'JAMA Surgery', 'generalMedicine'],
+  ['Sci Robot', 'Science Robotics', 'ai'],
+  ['Cell Rep Med', 'Cell Reports Medicine', 'basicTranslational'],
+  ['J Neurointerv Surg', 'Journal of NeuroInterventional Surgery', 'cardioClinical'],
+  ['Comput Biol Med', 'Computers in Biology and Medicine', 'ai'],
+  ['Lancet Neurol', 'The Lancet Neurology', 'generalMedicine'],
+  ['NEJM Catal Innov Care Deliv', 'NEJM Catalyst', 'generalMedicine'],
+  ['Zhonghua Wai Ke Za Zhi', '中华外科杂志', 'generalMedicine']
 ];
 for (const [alias, canon, tierId] of aliasFixtures) {
   assert.equal(jt.canonName(alias), canon, `canonName(${alias})`);
@@ -817,6 +827,21 @@ assert.ok(zhSearchHtml.includes('data-qf-pick-journal="中华心血管病杂志"
 const pinyinSearchHtml = ctx.journalListHtml('zhonghua xin', 'cardioClinical');
 assert.ok(pinyinSearchHtml.includes('data-qf-pick-journal="中华心血管病杂志"'),
   'searching pinyin alias finds 中华心血管病杂志');
+const natBmeSearchHtml = ctx.journalListHtml('Nat Biomed Eng', 'basicTranslational');
+assert.ok(natBmeSearchHtml.includes('data-qf-pick-journal="Nature Biomedical Engineering"'),
+  'searching Nat Biomed Eng finds Nature Biomedical Engineering');
+const natRevClinOncolSearchHtml = ctx.journalListHtml('Nat Rev Clin Oncol', 'basicTranslational');
+assert.ok(natRevClinOncolSearchHtml.includes('data-qf-pick-journal="Nature Reviews Clinical Oncology"'),
+  'searching Nat Rev Clin Oncol finds Nature Reviews Clinical Oncology');
+const sciRobotSearchHtml = ctx.journalListHtml('Sci Robot', 'ai');
+assert.ok(sciRobotSearchHtml.includes('data-qf-pick-journal="Science Robotics"'),
+  'searching Sci Robot finds Science Robotics');
+const jnisSearchHtml = ctx.journalListHtml('J Neurointerv Surg', 'cardioClinical');
+assert.ok(jnisSearchHtml.includes('data-qf-pick-journal="Journal of NeuroInterventional Surgery"'),
+  'searching J Neurointerv Surg finds Journal of NeuroInterventional Surgery');
+const zhWaikeSearchHtml = ctx.journalListHtml('Zhonghua Wai Ke Za Zhi', 'generalMedicine');
+assert.ok(zhWaikeSearchHtml.includes('data-qf-pick-journal="中华外科杂志"'),
+  'searching Zhonghua Wai Ke Za Zhi finds 中华外科杂志');
 
 // Picked 0-count journal pins at top of dropdown
 ctx.state.journalTier = 'cardioClinical';

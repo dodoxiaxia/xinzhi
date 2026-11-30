@@ -645,6 +645,44 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
   assert.equal(histObj.state && histObj.state.journalTierLegacy, false);
   assert.deepEqual(fullLegacyDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['arabSci']);
 
+  // (c2) 旧链接中已迁档的选刊（Nature Methods: other -> basicTranslational）在菜单置顶可取消，且再选 Unknown 时不折叠丢失
+  const migratedOtherDataset = [
+    { id: 'natmeth', journal: 'Nature Methods', cleanJournal: 'Nature Methods', lane: 'general', date: '2026-11-18' },
+    { id: 'unk', journal: 'Unknown', cleanJournal: 'Unknown', lane: 'general', date: '2026-11-18' }
+  ];
+  loadLegacyUrl('?mode=library&jtier=other&jvis=1&journal=' + encodeURIComponent('Nature Methods'), migratedOtherDataset);
+  assert.equal(clickCtx.state.journalTier, 'other');
+  assert.equal(clickCtx.state.journalTierLegacy, false);
+  assert.deepEqual(migratedOtherDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['natmeth']);
+  assert.equal(clickCtx.qfChipVis().tiers.other, true, 'qfChipVis keeps other visible for migrated selected journal');
+
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'other');
+  const migratedMenuBefore = parseMenuRows(makeNode('qfPop').innerHTML);
+  assert.equal(migratedMenuBefore[0].name, 'Nature Methods', 'migrated selected journal Nature Methods stays in menu and pinned first');
+  assert.equal(migratedMenuBefore[0].pressed, true, 'migrated selected journal shows pressed=true');
+  assert.ok(migratedMenuBefore.some(r => r.name === 'Unknown' && r.pressed === false));
+
+  // Clicking Nature Methods cancels it cleanly
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'Nature Methods');
+  assert.deepEqual(Array.from(clickCtx.selectedJournals()), []);
+  assert.equal(clickCtx.state.journalTier, '');
+
+  // Reload migrated URL, open other menu, check Unknown -> must NOT collapse to whole-tier and drop Nature Methods
+  loadLegacyUrl('?mode=library&jtier=other&jvis=1&journal=' + encodeURIComponent('Nature Methods'), migratedOtherDataset);
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'other');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'Unknown');
+  assert.equal(clickCtx.state.journalTier, 'other');
+  assert.equal(clickCtx.state.journalTierLegacy, false);
+  assert.deepEqual(Array.from(clickCtx.selectedJournals()), ['Nature Methods', 'Unknown'],
+    'selecting sole in-tier member Unknown does not fold away migrated Nature Methods');
+  const migratedUrlAfter = new URL(winObj.location.href);
+  assert.equal(migratedUrlAfter.searchParams.get('jtier'), 'other');
+  assert.equal(migratedUrlAfter.searchParams.get('jvis'), '1');
+  const urlSelectedAfter = clickCtx.readStateFromUrl(migratedUrlAfter.search).journals;
+  assert.deepEqual(Array.from(urlSelectedAfter), ['Nature Methods', 'Unknown'],
+    'URL journals parameter retains Nature Methods and Unknown after picking Unknown');
+  assert.deepEqual(migratedOtherDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['natmeth', 'unk']);
+
   // (d) 栏目只有历史 other 成员（Stroke、arXiv）时，旧 ?jtier=other 链接入口仍可见并可打开菜单
   const legacyOtherOnlyDataset = [
     { id: 'stroke', journal: 'Stroke', cleanJournal: 'Stroke', lane: 'cardio', date: '2026-11-18' },

@@ -3,7 +3,6 @@
 // legacy ?jtier= compatibility against pinned origin/main rosters, family+IF ordering,
 // tierJournalRows stable bucket ordering, and config/journal-if-2025.json integrity.
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -327,7 +326,8 @@ assert.equal(typeof ifConfig.notice, 'string');
 assert.ok(ifConfig.notice.includes('null'));
 assert.ok(Array.isArray(ifConfig.journals) && ifConfig.journals.length > 0);
 
-const VALID_SOURCE_KINDS = new Set(['repo-verified', 'publisher', 'aggregator-2']);
+const RELOAD_PAGE_URL = 'https://journalcitationreports.zendesk.com/hc/en-gb/articles/47808147130129-2026';
+const VALID_SOURCE_KINDS = new Set(['repo-verified', 'publisher', 'aggregator-2', 'jcr-reload']);
 const metricsByNorm = new Map();
 for (const entry of metricsConfig.journals) {
   metricsByNorm.set(jt.normalizeJournalName(entry.name), entry);
@@ -346,6 +346,7 @@ for (const row of ifConfig.journals) {
   const validIf = row.if === null || (typeof row.if === 'number' && Number.isFinite(row.if) && row.if > 0);
   assert.ok(validIf, `IF for ${row.name} must be finite positive number or null, got ${row.if}`);
 
+  const metric = metricsByNorm.get(norm);
   if (row.if !== null) {
     assert.ok(VALID_SOURCE_KINDS.has(row.sourceKind), `${row.name} invalid sourceKind: ${row.sourceKind}`);
     assert.equal(typeof row.source, 'string');
@@ -356,20 +357,49 @@ for (const row of ifConfig.journals) {
     assert.equal(row.sourceKind, null, `${row.name} null IF must have sourceKind=null`);
   }
 
-  const metric = metricsByNorm.get(norm);
   if (row.sourceKind === 'repo-verified') {
     assert.ok(metric && metric.jif && metric.jif.status === 'verified',
       `repo-verified ${row.name} must have jif.status==='verified' in config/journal-metrics.json`);
     assert.equal(row.if, metric.jif.value,
       `repo-verified ${row.name} IF (${row.if}) must match journal-metrics.json (${metric.jif.value})`);
+  } else if (row.sourceKind === 'jcr-reload') {
+    assert.ok(typeof row.juneValue === 'number' && Number.isFinite(row.juneValue) && row.juneValue > 0,
+      `jcr-reload ${row.name} must have finite positive juneValue`);
+    assert.ok(row.source.includes(RELOAD_PAGE_URL),
+      `jcr-reload ${row.name} source must include reload page URL`);
+    assert.ok(typeof row.quote === 'string' && row.quote.length > 0 && row.quote.length <= 200,
+      `jcr-reload ${row.name} quote must be non-empty and <= 200 chars`);
+    if (metric && metric.jif && metric.jif.status === 'verified') {
+      assert.equal(row.repoValue, metric.jif.value,
+        `jcr-reload ${row.name} must record repoValue (${row.repoValue}) matching verified journal-metrics.json (${metric.jif.value})`);
+    }
   }
-  if (metric && metric.jif && metric.jif.status === 'verified') {
+
+  if (metric && metric.jif && metric.jif.status === 'verified' && row.sourceKind !== 'jcr-reload') {
     assert.equal(row.if, metric.jif.value,
       `journal-if-2025.json ${row.name} IF (${row.if}) must match verified journal-metrics.json (${metric.jif.value})`);
   }
 }
 
-execFileSync('python3', [path.join(root, 'scripts/sync_journal_order.py'), '--check'], { stdio: 'pipe' });
+// Recompute JOURNAL_ORDER_META directly in Node (no stdio pipe subprocess, works inside sandbox too)
+const expectedOrderMeta = {};
+for (const row of ifConfig.journals) {
+  expectedOrderMeta[row.name] = [row.family, row.if];
+}
+assert.deepEqual(
+  JSON.parse(JSON.stringify(jt.orderMeta)),
+  expectedOrderMeta,
+  'JOURNAL_ORDER_META in src/app/journal-tiers.js matches config/journal-if-2025.json'
+);
+const generatedBlockMatch = tierSource.match(
+  /\/\/ <generated:journal-order>\r?\n\s*const JOURNAL_ORDER_META = ([\s\S]*?);\r?\n\s*\/\/ <\/generated:journal-order>/
+);
+assert.ok(generatedBlockMatch, 'generated journal-order block present in src/app/journal-tiers.js');
+assert.deepEqual(
+  JSON.parse(generatedBlockMatch[1]),
+  expectedOrderMeta,
+  'generated JOURNAL_ORDER_META literal matches sync_journal_order.py output'
+);
 
 // 4. Independent recomputation and structural verification of the 4 ordered tiers
 const ORDERED_TIERS = ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational'];
@@ -546,47 +576,47 @@ const gmNames = Array.from(jt.namesInTier('generalMedicine', true));
 const aiNames = Array.from(jt.namesInTier('ai', true));
 const btNames = Array.from(jt.namesInTier('basicTranslational', true));
 
-// ai: The Lancet (109.0) > Nature (94.6) > NEJM (84.5) > BMJ (55.1) > Science (47.3) > European Heart Journal (45.6) > Radiology (20.1) > ...
+// ai: The Lancet (109.0) > Nature (94.6) > NEJM (85.0) > BMJ (55.1) > Science (47.3) > European Heart Journal (43.5) > Radiology (20.1) > ...
 assert.ok(aiNames.indexOf('The Lancet Digital Health') < aiNames.indexOf('NEJM AI'),
-  'ai: The Lancet family (109.0) precedes NEJM AI (84.5)');
+  'ai: The Lancet family (109.0) precedes NEJM AI (85.0)');
 assert.ok(aiNames.indexOf('Nature Computational Science') < aiNames.indexOf('NEJM AI'),
-  'ai: Nature family (94.6) precedes NEJM AI (84.5)');
+  'ai: Nature family (94.6) precedes NEJM AI (85.0)');
 assert.ok(aiNames.indexOf('NEJM AI') < aiNames.indexOf('BMJ Health & Care Informatics'),
-  'ai: NEJM AI (global NEJM IF=84.5) precedes BMJ family (55.1) and all lower-IF families');
+  'ai: NEJM AI (global NEJM IF=85.0) precedes BMJ family (55.1) and all lower-IF families');
 assert.ok(aiNames.indexOf('NEJM AI') < aiNames.indexOf('Radiology: Artificial Intelligence'),
   'ai: NEJM AI precedes Radiology: Artificial Intelligence (20.1)');
 assert.ok(aiNames.indexOf('BMJ Digital Health & AI') < aiNames.indexOf('Science Robotics'),
   'ai: BMJ family (global IF=55.1) precedes Science family (47.3)');
 
-// generalMedicine: The Lancet (109.0) > Nature (94.6) > NEJM (84.5) > JAMA (65.4) > BMJ (55.1) > npj (18.0) > Annals (17.2)
+// generalMedicine: The Lancet (109.0) > Nature (94.6) > NEJM (85.0) > JAMA (65.4) > BMJ (55.1) > npj (18.0) > Annals (17.3)
 assert.ok(gmNames.indexOf('The Lancet Primary Care') < gmNames.indexOf('Nature Health'),
   'generalMedicine: The Lancet family (109.0) precedes Nature Health (94.6)');
 assert.ok(gmNames.indexOf('Nature Health') < gmNames.indexOf('NEJM Evidence'),
-  'generalMedicine: Nature Health (global Nature IF=94.6) precedes NEJM family (84.5)');
+  'generalMedicine: Nature Health (global Nature IF=94.6) precedes NEJM family (85.0)');
 assert.ok(gmNames.indexOf('NEJM Catalyst') < gmNames.indexOf('JAMA Internal Medicine'),
-  'generalMedicine: NEJM family (84.5) precedes JAMA family (65.4)');
+  'generalMedicine: NEJM family (85.0) precedes JAMA family (65.4)');
 assert.ok(gmNames.indexOf('JAMA Otolaryngology-Head & Neck Surgery') < gmNames.indexOf('BMJ Evidence-Based Medicine'),
   'generalMedicine: JAMA family (global IF=65.4) precedes BMJ family (55.1)');
 assert.ok(gmNames.indexOf('BMJ Open') < gmNames.indexOf('npj Gut and Liver'),
   'generalMedicine: BMJ family (global IF=55.1) precedes npj family (18.0)');
 
-// cardioClinical: Nature (94.6) > BMJ (55.1) > European Heart Journal (45.6) > Circulation (41.3) > JACC (22.3) > Radiology (20.1) > npj (18.0) > Cardiovascular Diabetology (15.6)
+// cardioClinical: Nature (94.6) > BMJ (55.1) > European Heart Journal (43.5) > Circulation (41.4) > JACC (22.3) > Radiology (20.1) > npj (18.0) > Cardiovascular Diabetology (15.6)
 assert.ok(cardioNames.indexOf('Nature Reviews Cardiology') < cardioNames.indexOf('Stroke and Vascular Neurology'),
   'cardioClinical: Nature family (94.6) precedes BMJ family (55.1)');
 assert.ok(cardioNames.indexOf('Open Heart') < cardioNames.indexOf('European Heart Journal - Cardiovascular Pharmacotherapy'),
-  'cardioClinical: BMJ family (global IF=55.1) precedes European Heart Journal family (45.6)');
+  'cardioClinical: BMJ family (global IF=55.1) precedes European Heart Journal family (43.5)');
 assert.ok(cardioNames.indexOf('European Heart Journal Supplements') < cardioNames.indexOf('Circulation: Arrhythmia and Electrophysiology'),
-  'cardioClinical: European Heart Journal family (45.6) precedes Circulation family (41.3)');
+  'cardioClinical: European Heart Journal family (43.5) precedes Circulation family (41.4)');
 assert.ok(cardioNames.indexOf('Circulation: Genomic and Precision Medicine') < cardioNames.indexOf('JACC: Cardiovascular Imaging'),
-  'cardioClinical: Circulation family (global IF=41.3) precedes JACC family (22.3)');
+  'cardioClinical: Circulation family (global IF=41.4) precedes JACC family (22.3)');
 assert.ok(cardioNames.indexOf('Circulation: Genomic and Precision Medicine') < cardioNames.indexOf('Cardiovascular Diabetology'),
   'cardioClinical: Circulation family sits in the flagship front block ahead of Cardiovascular Diabetology (15.6) and Stroke (11.1)');
 
-// basicTranslational: Nature (94.6) > Science (47.3) > Circulation (41.3) > JACC (22.3) > National Science Review (18.1)
+// basicTranslational: Nature (94.6) > Science (47.3) > Circulation (41.4) > JACC (22.3) > National Science Review (18.1)
 assert.ok(btNames.indexOf('Science Advances') < btNames.indexOf('Circulation Research'),
-  'basicTranslational: Science family (global IF=47.3) precedes Circulation Research (41.3)');
+  'basicTranslational: Science family (global IF=47.3) precedes Circulation Research (41.4)');
 assert.ok(btNames.indexOf('Circulation Research') < btNames.indexOf('JACC: Basic to Translational Science'),
-  'basicTranslational: Circulation Research (global IF=41.3) precedes JACC (22.3)');
+  'basicTranslational: Circulation Research (global IF=41.4) precedes JACC (22.3)');
 
 // 5. tierJournalRows bucket stability test (selected -> positive papers -> zero papers; family+IF order preserved inside each bucket)
 for (const tierId of ORDERED_TIERS) {
@@ -637,6 +667,94 @@ for (const tierId of ORDERED_TIERS) {
   const htmlNames = [...html.matchAll(/data-qf-pick-journal="([^"]+)"/g)]
     .map(m => m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
   assert.deepEqual(htmlNames, Array.from(rows, r => r.name), `${tierId}: journalListHtml order matches tierJournalRows`);
+}
+
+// 6. Real-filter secondary-sort stability (column has papers, active filter reduces some to 0 alongside column-zero journals)
+{
+  const parseHtmlPickNames = html => [...html.matchAll(/data-qf-pick-journal="([^"]+)"/g)]
+    .map(m => m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
+
+  const filterCtx = createQuickFilterHarness();
+  filterCtx.matchesFilters = (p, _ignoreQ, _skip) => {
+    if (!filterCtx.state.search) return true;
+    return String(p.title || '').toLowerCase().includes(filterCtx.state.search.toLowerCase());
+  };
+
+  // (a) tier1: column has Lancet & Science; filter keeps only Lancet -> Lancet first, zero-paper block preserves NEJM, JAMA, The BMJ, Science, Nature
+  for (const mode of ['library', 'candidates']) {
+    filterCtx.state.mode = mode;
+    filterCtx.state.journalTier = '';
+    filterCtx.state.journals = [];
+    filterCtx.state.journal = '';
+    filterCtx.state.search = 'cardio';
+    filterCtx.__papers = [
+      { id: 't1-lancet', journal: 'The Lancet', cleanJournal: 'The Lancet', title: 'Cardio trial' },
+      { id: 't1-science', journal: 'Science', cleanJournal: 'Science', title: 'Quantum physics' }
+    ];
+    const htmlNames = parseHtmlPickNames(filterCtx.journalListHtml('', 'tier1'));
+    assert.deepEqual(
+      htmlNames,
+      ['The Lancet', 'New England Journal of Medicine', 'JAMA', 'The BMJ', 'Science', 'Nature'],
+      `${mode} tier1 zero-paper block preserves NEJM, JAMA, The BMJ, Science, Nature when Science is filtered to 0`
+    );
+  }
+
+  // (b) cardioClinical: column-zero (Nature Reviews Cardiology, Open Heart) + filtered-out (Heart) + filtered-in (Circulation: Arrhythmia and Electrophysiology)
+  filterCtx.state.mode = 'library';
+  filterCtx.state.journalTier = '';
+  filterCtx.state.journals = [];
+  filterCtx.state.journal = '';
+  filterCtx.state.search = 'cardio';
+  filterCtx.__papers = [
+    { id: 'cc-cae', journal: 'Circulation: Arrhythmia and Electrophysiology', cleanJournal: 'Circulation: Arrhythmia and Electrophysiology', title: 'Cardio pacing' },
+    { id: 'cc-heart', journal: 'Heart', cleanJournal: 'Heart', title: 'Non-matching topic' }
+  ];
+  const ccHtmlNames = parseHtmlPickNames(filterCtx.journalListHtml('', 'cardioClinical'));
+  assert.equal(ccHtmlNames[0], 'Circulation: Arrhythmia and Electrophysiology', 'filtered-in cardioClinical journal sorts first');
+  const ccZeroBlock = ccHtmlNames.slice(1);
+  const expectedCcZeroBlock = Array.from(filterCtx.JT_API.namesInTier('cardioClinical', true))
+    .filter(n => n !== 'Circulation: Arrhythmia and Electrophysiology');
+  assert.deepEqual(ccZeroBlock, expectedCcZeroBlock,
+    'cardioClinical zero-paper block keeps column-zero (Nature Reviews Cardiology) and filtered-out (Heart) in canonical ord order');
+
+  // (c) other tier: registered 3 journals + extra journals merge and sort together by paper count desc (name tie-breaker)
+  filterCtx.state.mode = 'library';
+  filterCtx.state.search = '';
+  filterCtx.state.journalTier = '';
+  filterCtx.state.journals = [];
+  filterCtx.state.journal = '';
+  filterCtx.__papers = [
+    { id: 'o-unk', journal: 'Unknown', cleanJournal: 'Unknown', title: 'Cardio' },
+    { id: 'o-ext1-a', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Cardio' },
+    { id: 'o-ext1-b', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other' },
+    { id: 'o-ext1-c', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other' },
+    { id: 'o-ext1-d', journal: 'Extra Journal Alpha', cleanJournal: 'Extra Journal Alpha', title: 'Other' },
+    { id: 'o-ext2-a', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Cardio' },
+    { id: 'o-ext2-b', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Cardio' },
+    { id: 'o-ext2-c', journal: 'Extra Journal Beta', cleanJournal: 'Extra Journal Beta', title: 'Other' },
+    { id: 'o-arab-a', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', title: 'Other' },
+    { id: 'o-arab-b', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', title: 'Other' }
+  ];
+  const otherRows = Array.from(filterCtx.tierJournalRows('other'), r => [r.name, r.n]);
+  assert.deepEqual(otherRows, [
+    ['Extra Journal Alpha', 4],
+    ['Extra Journal Beta', 3],
+    ['Arabian Journal for Science and Engineering', 2],
+    ['Unknown', 1],
+    ['Technological Forecasting and Social Change', 0]
+  ], 'other tier merges registered and extra journals sorted by count desc');
+  assert.deepEqual(
+    parseHtmlPickNames(filterCtx.journalListHtml('', 'other')),
+    ['Extra Journal Alpha', 'Extra Journal Beta', 'Arabian Journal for Science and Engineering', 'Unknown', 'Technological Forecasting and Social Change'],
+    'other dropdown unfiltered matches merged count-desc order'
+  );
+  // Filtered other tier: Extra Journal Beta (2) > Extra Journal Alpha (1) = Unknown (1) > 0-count
+  filterCtx.state.search = 'cardio';
+  assert.deepEqual(
+    parseHtmlPickNames(filterCtx.journalListHtml('', 'other')),
+    ['Extra Journal Beta', 'Extra Journal Alpha', 'Unknown', 'Arabian Journal for Science and Engineering', 'Technological Forecasting and Social Change'],
+    'other dropdown under active filter sorts by scoped count desc + name tie-break'
+  );
 }
 
 console.log('journal-order unit checks passed');
