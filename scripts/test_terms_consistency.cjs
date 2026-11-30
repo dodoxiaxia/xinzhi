@@ -88,6 +88,10 @@ const huddleNodes = {
 const huddleCtx = vm.createContext({
   DEFERRED: false, // non-split page: all data parts are already loaded, as in test_faceted_filters.cjs
   partsSettled: () => true,
+  partsReady: () => true,
+  partsPending: () => false,
+  TIER1_FEEDS: null,
+  ensurePartLoading: () => {},
   PART_STATE: {},
   $: sel => huddleNodes[sel] || null,
   document: { activeElement: null, body: { classList: { add: () => {} } } },
@@ -140,10 +144,13 @@ const drawerNodes = {
   '#drawerFulltext': ftSection
 };
 const readerCtx = vm.createContext({
+  ensurePartLoading: () => {},
   DEFERRED: false, // non-split page: all data parts are already loaded
+  TIER1_FEEDS: null,
   PART_STATE: {},
   prioritizeParts: () => {},
   pumpPartQueue: () => {},
+  loadPart: () => {},
   partsPending: () => false,
   partsReady: () => true,
   $: sel => drawerNodes[sel] || null,
@@ -160,6 +167,8 @@ const readerCtx = vm.createContext({
   designBadgeHtml: () => '',
   esc,
   quicklookOf: () => null,
+  quicklookFullOf: () => null,
+  quicklookShardFor: () => '',
   forgetPaper: () => {},
   prioritizedDesign: () => '',
   validTranslation: () => false,
@@ -178,7 +187,7 @@ const readerCtx = vm.createContext({
   openBodyOnly: () => {},
   aiWaitingMessage: () => '等待确认'
 });
-vm.runInContext(['isInternalSourceName', 'cardJournalName', 'authorAffilHtml', 'cardTakeaway', 'abstractMayBeIncomplete', 'huddleStarSvg', 'officialArticleUrl'].map(fn).join('\n') + '\nlet lastFocus=null;\nlet drawerRegionHtml={};\n' + fn('openReaderDrawer') + '\n' + fn('renderDrawerRegions'), readerCtx);
+vm.runInContext(['isInternalSourceName', 'cardJournalName', 'authorAffilHtml', 'cardTakeaway', 'abstractMayBeIncomplete', 'huddleStarSvg', 'officialArticleUrl'].map(fn).join('\n') + '\nlet lastFocus=null;\nlet drawerRegionHtml={};\n' + fn('readerAbstractState') + '\n' + fn('openReaderDrawer') + '\n' + fn('renderDrawerRegions'), readerCtx);
 
 const renderDrawer = paper => {
   readerCtx.state.activeDrawerPaper = null;

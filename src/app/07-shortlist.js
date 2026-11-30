@@ -251,10 +251,11 @@
   }
 
   let huddleLastFocus=null;
-  function openHuddleModal() {
+  function openHuddleModal({ preserveCitationOpen = false } = {}) {
     const modal = $('#huddleModalBackdrop');
     const body = $('#huddleModalBody');
     if (!modal || !body) return;
+    const citationWasOpen = preserveCitationOpen && !!body.querySelector('[data-citation-export][open]');
     const activeControl = body.contains(document.activeElement) ? document.activeElement.closest('[data-action]') : null;
     const focusAction = activeControl ? { action: activeControl.dataset.action, paperId: activeControl.dataset.paperId, mode: activeControl.dataset.mode } : null;
 
@@ -269,6 +270,22 @@
     } else {
       state.huddleCompare = state.huddleCompare.filter(id => state.huddle.includes(id));
     }
+    const isAuthorPending = p => Boolean(
+      DEFERRED && !partsReady('feeds') && p
+      && !(Array.isArray(p.authors) && p.authors.length)
+      && (p.snapshot || (typeof TIER1_FEEDS !== 'undefined' && TIER1_FEEDS && TIER1_FEEDS.includes(p)))
+    );
+    const feedsAuthorsPending = list.some(isAuthorPending);
+    if (feedsAuthorsPending && PART_STATE.feeds === 'idle') {
+      ensurePartLoading('feeds');
+    }
+    const feedsPending = DEFERRED && partsPending('feeds');
+    const feedsFailed = DEFERRED && !feedsPending && PART_STATE.feeds === 'error';
+    const authorStatusHtml = feedsAuthorsPending
+      ? (feedsFailed
+        ? '<p class="data-loading-note" role="status">作者信息加载失败，暂不可导出引用。 <button type="button" class="btn-sm" data-action="retry-part" data-part="feeds">重试</button></p>'
+        : '<p class="data-loading-note" role="status">正在加载作者信息，补全后可导出完整引用。</p>')
+      : '';
     const selected = selectedComparePapers();
     ['clearHuddleBtn', 'copyHuddleSummaryBtn', 'exportHuddleMdBtn'].forEach(id => {
       const button = $('#' + id);
@@ -279,11 +296,12 @@
     });
     const pendingParts = DEFERRED && ['feeds', 'library', 'radar'].some(n => PART_STATE[n] === 'idle' || PART_STATE[n] === 'loading');
     const erroredParts = DEFERRED && !pendingParts && ['feeds', 'library', 'radar'].some(n => PART_STATE[n] === 'error');
+    const erroredPartNames = DEFERRED ? ['feeds', 'library', 'radar'].filter(n => PART_STATE[n] === 'error') : [];
     const missingMsg = pendingParts ? '加载中… '
       : RADAR_LOAD.state === 'loading' ? '正在载入题录存档…'
       : erroredParts ? '部分题录加载失败。'
       : '这条可能已超出站内收录范围。';
-    const missingRetry = erroredParts ? ' <button type="button" class="btn-sm" data-action="retry-part">重试</button>' : '';
+    const missingRetry = erroredParts ? ` <button type="button" class="btn-sm" data-action="retry-part"${erroredPartNames.length ? ` data-part="${erroredPartNames.join(',')}"` : ''}>重试</button>` : '';
     const missingHtml = missing.map(id => `
         <div class="huddle-item huddle-item-missing">
           <div class="huddle-item-content">
@@ -301,7 +319,7 @@
         </div>
       `;
     } else {
-      body.innerHTML = '<p class="study-selection-help" id="compareSelectionHelp">勾选 2–4 篇生成证据对照；选择仅保留在当前浏览器会话，勾选不会调用模型。</p>' + list.map((p, i) => `
+      body.innerHTML = '<p class="study-selection-help" id="compareSelectionHelp">勾选 2–4 篇生成证据对照；选择仅保留在当前浏览器会话，勾选不会调用模型。</p>' + authorStatusHtml + list.map((p, i) => `
         <div class="huddle-item">
           <div class="huddle-item-content">
             <h4>${i + 1}. ${esc(p.draftData?.title_zh || quicklookOf(p)?.title_zh || p.titleZh || p.title)}</h4>
@@ -319,7 +337,17 @@
       `).join('') + missingHtml + (list.length ? compareBoxHtml(list) + (AI_AVAIL === true ? briefHtml('huddle', list) : '') : '');
     }
 
-    window.CITATION_EXPORT?.mount(body, list, { formatter: buildCitations, copy: copyToClipboard, today: beijingToday });
+    window.CITATION_EXPORT?.mount(body, list, {
+      formatter: buildCitations,
+      copy: copyToClipboard,
+      today: beijingToday,
+      isAuthorPending,
+      feedsFailed: feedsAuthorsPending && feedsFailed
+    });
+    if (citationWasOpen) {
+      const citationPanel = body.querySelector('[data-citation-export]');
+      if (citationPanel) citationPanel.open = true;
+    }
 
     const newlyOpened = !modal.classList.contains('open');
     if(newlyOpened) {

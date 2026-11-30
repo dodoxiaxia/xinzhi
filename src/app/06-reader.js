@@ -1,4 +1,41 @@
   // ==== src/app/06-reader.js · Reading drawer and public abstracts ====
+  function readerAbstractState(paper) {
+    const deferred = typeof DEFERRED !== 'undefined' && DEFERRED;
+    const partState = typeof PART_STATE !== 'undefined' ? PART_STATE : {};
+    const isTier1Feed = Boolean(typeof TIER1_FEEDS !== 'undefined' && TIER1_FEEDS && TIER1_FEEDS.includes(paper));
+    const hasOwnAbs = Boolean(paper && (paper.summary?.trim() || (paper.abstractSections || []).some(s => s && s.text && String(s.text).trim())));
+    const qlShard = (paper && !paper.hasDraft && typeof quicklookShardFor === 'function') ? quicklookShardFor(paper) : '';
+    const qlParts = qlShard ? ['quicklooks', 'pregenerated', qlShard] : ['quicklooks', 'pregenerated'];
+    const feedsPending = Boolean(deferred && isTier1Feed && !hasOwnAbs && partsPending('feeds'));
+    const feedsFailed = Boolean(deferred && isTier1Feed && !hasOwnAbs && !feedsPending && partState.feeds === 'error');
+    const qlPending = Boolean(deferred && partsPending(...qlParts));
+    const qlFailed = Boolean(deferred && !qlPending && qlParts.some(n => partState[n] === 'error'));
+    const prePending = Boolean(deferred && partsPending('pregenerated'));
+    const preFailed = Boolean(deferred && !prePending && partState.pregenerated === 'error');
+    const abstractPending = Boolean(!hasOwnAbs && (feedsPending || qlPending || (paper && paper._absState === 'loading')));
+    const abstractFailed = Boolean(!hasOwnAbs && !abstractPending && (feedsFailed || (qlFailed && !(paper && paper.weeklyPick)) || (paper && paper._absState === 'error')));
+    const retryPartsList = [];
+    if (!hasOwnAbs && feedsFailed) retryPartsList.push('feeds');
+    if (!hasOwnAbs && qlFailed && !(paper && paper.weeklyPick)) {
+      qlParts.forEach(n => { if (partState[n] === 'error' && !retryPartsList.includes(n)) retryPartsList.push(n); });
+    }
+    return {
+      isTier1Feed,
+      hasOwnAbs,
+      qlShard,
+      qlParts,
+      feedsPending,
+      feedsFailed,
+      qlPending,
+      qlFailed,
+      prePending,
+      preFailed,
+      abstractPending,
+      abstractFailed,
+      retryParts: retryPartsList
+    };
+  }
+
   // Slide-over Reader Drawer Open/Close
   function openReaderDrawer(paper, { push = true, opener = document.activeElement } = {}) {
     const changedPaper = !state.activeDrawerPaper || state.activeDrawerPaper.id !== paper.id;
@@ -8,10 +45,18 @@
     const drawer = $('#readerDrawer');
     const backdrop = $('#drawerBackdrop');
     if (!drawer || !backdrop) return;
-    if (DEFERRED && !partsReady('pregenerated', 'quicklooks')) {
+    const initialAbs = readerAbstractState(paper);
+    if (DEFERRED && (!partsReady('pregenerated', 'quicklooks') || initialAbs.feedsPending)) {
       prioritizeParts();
       pumpPartQueue();
     }
+    const qlShard = initialAbs.qlShard;
+    if (qlShard && PART_STATE[qlShard] === 'idle') {
+      if (typeof ensurePartLoading === 'function') ensurePartLoading(qlShard);
+      else loadPart(qlShard);
+    }
+    const ql = (typeof quicklookFullOf === 'function') ? quicklookFullOf(paper) : quicklookOf(paper);
+    const qlNeedParts = initialAbs.qlParts;
     const prevScrollTop = (!changedPaper && $('#drawerBody')) ? $('#drawerBody').scrollTop : 0;
 
     const pubClass = getPublisherClass(paper.publisher);
@@ -85,20 +130,23 @@
       }
 
       // AI 速览 (daily batch, labelled unreviewed) + its stored public abstract
-      const ql = quicklookOf(paper);
-      const readerQlPending = partsPending('quicklooks', 'pregenerated');
-      const readerQlFailed = !readerQlPending && DEFERRED && (PART_STATE.quicklooks === 'error' || PART_STATE.pregenerated === 'error');
-      const readerPrePending = partsPending('pregenerated');
-      const readerPreFailed = !readerPrePending && DEFERRED && PART_STATE.pregenerated === 'error';
       if (ql && ql.abstract && !paper.summary && !(paper.abstractSections && paper.abstractSections.length)) {
         paper.abstractSections = [{ label: '', text: ql.abstract }];
         forgetPaper(paper);
         paper._absFetched = true;
-        if (!paper.pmid && ql.pmid) paper.pmid = ql.pmid;
+        paper._absFetchedFromQl = true;
+        if (!paper.pmid && ql.pmid) { paper.pmid = ql.pmid; paper._pmidFromQl = true; }
       }
+      const absState = readerAbstractState(paper);
+      const readerQlPending = absState.qlPending;
+      const readerQlFailed = absState.qlFailed;
+      const readerFeedsPending = absState.feedsPending;
+      const readerFeedsFailed = absState.feedsFailed;
+      const readerPrePending = absState.prePending;
+      const readerPreFailed = absState.preFailed;
       // 公开摘要要去 Europe PMC 拉取时，先标成拉取中再渲染：速览和结构区在拉取期间显示「正在获取摘要…」，
       // 不抢跑写「暂无公开摘要」。拉取结束（含失败）后才按真实结果显示。
-      absFetchPlanned = !paper.weeklyPick && partsReady('quicklooks', 'pregenerated') && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
+      absFetchPlanned = !paper.weeklyPick && !readerFeedsPending && !readerFeedsFailed && partsReady(...qlNeedParts) && !absState.hasOwnAbs && !!(paper.doi || paper.pmid) && !paper._absTries;
       if (absFetchPlanned) { paper._absTries = 1; paper._absState = 'loading'; }
       const quickBox = (ql && !draft) ? `
         <div class="drawer-section quicklook">
@@ -112,17 +160,17 @@
           ${(ql.abstractSource || ql.abstract_source) ? `<p class="text-muted" style="font-size:11.5px;">摘要来源：${esc(ql.abstractSource || ql.abstract_source)}${safeSourceUrl({url:ql.abstractSourceUrl || ql.source_url}) ? ` · <a href="${esc(safeSourceUrl({url:ql.abstractSourceUrl || ql.source_url}))}" target="_blank" rel="noopener">查看来源 ↗</a>` : ''}</p>` : ''}
         </div>` : '';
       const aiBox = (!ql && !draft) ? (() => {
-        if (readerQlPending) {
+        if (readerQlPending || (!absState.hasOwnAbs && readerFeedsPending)) {
           return '<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" role="status">加载中...</p></div>';
         }
-        if (readerQlFailed) {
-          const failed = ['pregenerated', 'quicklooks'].filter(n => PART_STATE[n] === 'error').join(',');
+        if (readerQlFailed || (!absState.hasOwnAbs && readerFeedsFailed)) {
+          const failed = [...qlNeedParts, ...(readerFeedsFailed ? ['feeds'] : [])].filter(n => PART_STATE[n] === 'error').join(',');
           return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" role="status">加载失败，请重试。<button type="button" class="btn-sm" data-action="retry-part" data-part="${failed}">重试</button></p></div>`;
         }
         if (paper.weeklyPick) return '';
         const s = paper._aiState;
         // Do not name this hasAbstract: openReaderDrawer later declares a local const hasAbstract (TDZ).
-        const hasPubAbs = !!(paper.summary || (paper.abstractSections || []).some(sec => sec && sec.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && quicklookOf(paper).abstract));
+        const hasPubAbs = !!(paper.summary || (paper.abstractSections || []).some(sec => sec && sec.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && (quicklookOf(paper).abstract || quicklookOf(paper).hasAbstract)));
         if (!hasPubAbs && paper._absState === 'loading') {
           return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
           <p class="ql-meta" role="status">正在获取摘要…</p></div>`;
@@ -157,10 +205,10 @@
         `).join('');
       } else if (paper.summary) {
         abstractHtml = `<p>${esc(paper.summary)}</p>`;
-      } else if (readerQlPending) {
+      } else if (readerQlPending || readerFeedsPending) {
         abstractHtml = '<p class="text-muted" role="status">加载中...</p>';
-      } else if (readerQlFailed && !paper.weeklyPick) {
-        const failed = ['pregenerated', 'quicklooks'].filter(n => PART_STATE[n] === 'error').join(',');
+      } else if ((readerQlFailed && !paper.weeklyPick) || readerFeedsFailed) {
+        const failed = [...(readerQlFailed && !paper.weeklyPick ? qlNeedParts : []), ...(readerFeedsFailed ? ['feeds'] : [])].filter(n => PART_STATE[n] === 'error').join(',');
         abstractHtml = `<p class="text-muted" role="status">摘要数据加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="${failed}">重试</button></p>`;
       } else if (paper.weeklyPick) {
         abstractHtml = '<p class="text-muted">公开摘要尚未准备好，请查看官方原文。</p>';
@@ -188,7 +236,7 @@
         ${checkedTitle}
         ${takeaway ? `<p class="drawer-takeaway">${esc(takeaway)}</p>` : ''}
       `.trim();
-      const tr = LIVE_TR[trKeyOf(paper)];
+      const tr = LIVE_TR[trKeyOf(paper)] || (paper.doi ? LIVE_TR['doi:' + String(paper.doi).toLowerCase()] : null);
       const zhAbs = (hasAbstract && validTranslation(tr)) ? tr.abstract_zh.split(/\n+/).map(s => `<p>${esc(s)}</p>`).join('') : '';
       const translationReady = !!(hasAbstract && zhAbs);
       const trDeferredNote = (hasAbstract && !translationReady && (paper.pmid || paper.doi) && readerPrePending)
@@ -297,7 +345,7 @@
     if (drawer.classList.contains('reading-mode')) refreshReadingContent();
 
     if (!paper.weeklyPick) {
-      if (!paper.hasDraft && !quicklookOf(paper) && partsReady('quicklooks', 'pregenerated')) aiApiCheck(paper);
+      if (!paper.hasDraft && !ql && partsReady(...qlNeedParts)) aiApiCheck(paper);
       if (partsReady('pregenerated')) {
         trCheck(paper);
         studyCheck(paper);

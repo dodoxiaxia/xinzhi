@@ -491,12 +491,12 @@
       const parts = part ? part.split(',').map(s => s.trim()).filter(Boolean) : neededParts();
       retryParts(parts);
       if (state.mode === 'sources' && !exactDoi(state.search)) renderSourcesHealth();
-      else if (state.mode === 'weekly' && !exactDoi(state.search)) renderDailyDeepRead();
+      else if (state.mode === 'weekly' && !exactDoi(state.search)) { renderDailyDeepRead(); renderWeeklyAuto(); }
       else renderStream();
       if (state.activeDrawerPaper && $('#readerDrawer.open')) {
         openReaderDrawer(state.activeDrawerPaper);
       }
-      if ($('#huddleModalBackdrop.open')) openHuddleModal();
+      if ($('#huddleModalBackdrop.open')) openHuddleModal({ preserveCitationOpen: true });
       restoreFtFormSnapshots(snapshots);
       restoreControlStates(fieldStates);
       return;

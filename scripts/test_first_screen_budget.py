@@ -357,7 +357,7 @@ class FirstScreenBudgetTests(unittest.TestCase):
 
     def test_conservative_decimal_budget_and_production_shape_split(self):
         self.assertEqual(public_split.FIRST_SCREEN_DATA_BUDGET_BR, 100_000)
-        self.assertEqual(public_split.FIRST_SCREEN_TOTAL_BUDGET_BR, 225 * 1024)
+        self.assertEqual(public_split.FIRST_SCREEN_TOTAL_BUDGET_BR, 180 * 1024)
         self.assertEqual(public_split.FIRST_SCREEN_GZIP_TO_BR_RATIO, 1.25)
 
         data = _synthetic_full_data()
@@ -429,6 +429,41 @@ class FirstScreenBudgetTests(unittest.TestCase):
             self.assertEqual(node_pre, pregen)
             self.assertEqual(list(node_pre.keys()), list(pregen.keys()))
             self.assertEqual(list(node_pre['pmid:5000'].keys()), list(pregen['pmid:5000'].keys()))
+
+    def test_large_quicklooks_split_under_3mib_cap(self):
+        self.assertEqual(public_split.QUICKLOOK_SHARD_MAX_BYTES, 3 * 1024 * 1024)
+        data = _synthetic_full_data()
+        # Generate > 3.5 MiB of quicklooks to verify automatic multi-shard cap enforcement.
+        qls = {'10.1000/pick1': {'one_line': 'Latest pick quicklook'}}
+        for i in range(600):
+            qls[f'10.1000/bulk-{i}'] = {
+                'title_zh': f'中文标题 {i}',
+                'one_line': f'一句话速览 {i}',
+                'design': 'Cohort',
+                'limits': 'Retrospective',
+                'why_read': 'Relevant',
+                'findings': [{'text': f'Finding {i}', 'quote': ('q' * 1500) + str(i)}],
+                'abstract': ('a' * 4000) + str(i),
+            }
+        data['QUICKLOOKS'] = qls
+        files, app_path, style_path = public_split.build_assets(
+            data,
+            'window.RADAR_ARCHIVE={"rows":[]};',
+            ['// synthetic app\n'],
+            'body{margin:0;color:#111}',
+        )
+        ql_files = {k: v for k, v in files.items() if k.startswith('assets/data-quicklooks')}
+        self.assertGreaterEqual(len(ql_files), 3)  # index + >=2 shards
+        for name, text in ql_files.items():
+            self.assertLess(len(text.encode('utf-8')), 3 * 1024 * 1024, name)
+        with tempfile.TemporaryDirectory() as d:
+            pub = Path(d)
+            for rel, text in files.items():
+                target = pub / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding='utf-8')
+            (pub / 'index.html').write_text(f'<link rel="stylesheet" href="{style_path}"><script src="{app_path}"></script>', encoding='utf-8')
+            self.assertEqual(public_bundle._global(public_bundle.bundle_text(pub), 'QUICKLOOKS'), qls)
 
 
 if __name__ == '__main__':

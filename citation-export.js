@@ -98,21 +98,36 @@
     const copy = make('button', '批量复制引用草稿'), download = make('button', '导出所选 RIS');
     for (const button of [copy, download]) { button.type = 'button'; button.className = 'btn-sm'; }
     copy.dataset.citationCopy = ''; download.dataset.citationRis = '';
+    const retry = make('button', '重试');
+    retry.type = 'button'; retry.className = 'btn-sm';
+    retry.dataset.action = 'retry-part'; retry.dataset.part = 'feeds';
+    const isAuthorPending = typeof options?.isAuthorPending === 'function' ? options.isAuthorPending : () => false;
+    const feedsFailed = Boolean(options?.feedsFailed);
     const status = make('p'); status.setAttribute('role', 'status');
     const warnings = make('ul'); warnings.setAttribute('aria-label', '逐条题录核对提示');
     const selectedIds = () => checks.filter(c => c.checked).map(c => c.dataset.citationId);
     function refresh() {
       const result = plan(papers, selectedIds());
-      copy.disabled = download.disabled = !result.items.length;
-      status.textContent = `已选 ${selectedIds().length} 条，去重后导出 ${result.items.length} 条。引用草稿含缺项，请核对下列逐条提示。`;
+      const waitingAuthors = result.items.some(isAuthorPending);
+      const authorsFailed = waitingAuthors && feedsFailed;
+      copy.disabled = download.disabled = !result.items.length || waitingAuthors;
+      if (authorsFailed) {
+        status.replaceChildren(container.ownerDocument.createTextNode('作者信息加载失败，暂不可复制或导出；请重试。 '), retry);
+      } else if (waitingAuthors) {
+        status.textContent = '正在加载作者信息，补全后即可复制或导出。';
+      } else {
+        status.textContent = `已选 ${selectedIds().length} 条，去重后导出 ${result.items.length} 条。引用草稿含缺项，请核对下列逐条提示。`;
+      }
       warnings.replaceChildren(...result.notices.map(note => make('li', note)));
     }
     copy.addEventListener('click', () => {
       const result = batchCopy(papers, selectedIds(), format.value, options.formatter);
+      if (result.items.some(isAuthorPending)) return;
       if (result.items.length) options.copy(result.text, `已复制 ${result.items.length} 条引用草稿（含逐条缺项提示）`);
     });
     download.addEventListener('click', () => {
       const result = exportRis(papers, selectedIds());
+      if (result.items.some(isAuthorPending)) return;
       if (!result.items.length) return;
       downloadRis(result.text, `精选文献引用-${options.today()}.ris`);
       status.textContent = `已导出 ${result.items.length} 条 RIS 题录；下列缺项提示也写入各条 RIS 的 N1 字段。`;

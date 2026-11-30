@@ -5,6 +5,8 @@
   PART_ORDER.forEach(name => { PART_STATE[name] = 'idle'; });
 
   const TIER1_FEEDS = DEFERRED ? FEEDS.items.slice() : null;
+  const QUICKLOOK_META = {};
+  const QUICKLOOK_SHARDS = {};
   let pendingRadar = null;
   const partQueue = [];
   let inFlight = 0;
@@ -96,7 +98,11 @@
     if (!DEFERRED) return [];
     if (typeof exactDoi === 'function' && exactDoi(state.search)) return ['feeds', 'library', 'quicklooks', 'radar'];
     if (state.mode === 'sources') return ['health'];
-    if (state.mode === 'weekly') return state.weeklyPane === 'reading' ? ['readings'] : [];
+    if (state.mode === 'weekly') {
+      const req = state.weeklyPane === 'reading' ? ['readings'] : [];
+      if (state.search && state.search.trim()) req.push('feeds', 'quicklooks');
+      return req;
+    }
     if (state.search && state.search.trim()) return ['feeds', 'library', 'quicklooks', 'radar'];
     const needQuicklooks = state.reading === 'quicklook';
     if (state.mode === 'candidates') return needQuicklooks ? ['feeds', 'radar', 'quicklooks'] : ['feeds', 'radar'];
@@ -109,14 +115,41 @@
     if (!DEFERRED) return req;
     const extra = [];
     if ($('#readerDrawer.open') || state.activeDrawerPaper) {
-      extra.push('pregenerated', 'quicklooks');
+      extra.push('feeds', 'pregenerated', 'quicklooks');
     } else if (state.mode === 'library' || state.mode === 'candidates') {
       extra.push('quicklooks');
+    }
+    if ($('#huddleModalBackdrop.open')) {
+      extra.push('feeds', 'library');
     }
     if (!extra.length) return req;
     const combined = req.slice();
     extra.forEach(p => { if (!combined.includes(p)) combined.push(p); });
     return combined;
+  }
+
+  function isSafeQuicklookShardSrc(src) {
+    return typeof src === 'string' && /^assets\/data-quicklooks-\d+\.[0-9a-f]{12}\.js$/.test(src);
+  }
+
+  function quicklookShardFor(paper) {
+    if (!DEFERRED || !paper || paper.hasDraft || typeof qlKey !== 'function') return '';
+    if (typeof quicklookFullOf === 'function' && quicklookFullOf(paper)) return '';
+    const meta = QUICKLOOK_META[qlKey(paper)];
+    if (!meta || meta.s == null) return '';
+    const shardId = String(meta.s);
+    return isSafeQuicklookShardSrc(QUICKLOOK_SHARDS[shardId]) ? `quicklooks-${shardId}` : '';
+  }
+
+  function partInfo(name) {
+    if (window.XINZHI_PARTS && window.XINZHI_PARTS.parts && window.XINZHI_PARTS.parts[name]) {
+      return window.XINZHI_PARTS.parts[name];
+    }
+    if (typeof name === 'string' && name.startsWith('quicklooks-')) {
+      const src = QUICKLOOK_SHARDS[name.slice(11)];
+      return isSafeQuicklookShardSrc(src) ? { src } : null;
+    }
+    return null;
   }
 
   function registerPaper(p) {
@@ -139,6 +172,7 @@
     const tier1 = TIER1_FEEDS || [];
     const tier1Set = new Set(tier1);
     const tier1At = (FEEDS.order && Array.isArray(FEEDS.order.at)) ? FEEDS.order.at : [];
+    const patch = (payload && isPlainObject(payload.patch)) ? payload.patch : null;
     const trailing = FEEDS.items.filter(p => !tier1Set.has(p));
     const total = Math.max(
       (FEEDS.order && Number.isInteger(FEEDS.order.total)) ? FEEDS.order.total : 0,
@@ -147,6 +181,20 @@
     const rebuilt = new Array(total);
     tier1.forEach((p, idx) => {
       const pos = tier1At[idx];
+      if (patch && Number.isInteger(pos) && isPlainObject(patch[String(pos)])) {
+        if (p._absFetchedFromQl) {
+          delete p.abstractSections;
+          delete p._absFetched;
+          delete p._absFetchedFromQl;
+        }
+        if (p._pmidFromQl) {
+          delete p.pmid;
+          delete p._pmidFromQl;
+        }
+        Object.assign(p, patch[String(pos)]);
+        normalizePaper(p);
+        forgetPaper(p);
+      }
       if (Number.isInteger(pos) && pos >= 0) rebuilt[pos] = p;
       else rebuilt.push(p);
     });
@@ -239,7 +287,7 @@
         if (readId && !activeDeepReadingId) openDeepReading(readId, { push: false });
       } else if (name === 'library') {
         renderNextCandidates();
-      } else if (['quicklooks', 'pregenerated', 'board'].includes(name)) {
+      } else if (['feeds', 'quicklooks', 'pregenerated', 'board'].includes(name)) {
         renderWeeklyAuto();
       }
     } else if (state.mode === 'sources') {
@@ -257,7 +305,7 @@
     } else if (state.mode === 'curated') {
       const relevant = (state.search && state.search.trim())
         ? ['feeds', 'library', 'quicklooks', 'radar'].includes(name)
-        : ['quicklooks', 'library'].includes(name);
+        : ['quicklooks', 'library'].includes(name) || (name === 'feeds' && (!!state.day || state.sort === 'smart'));
       if (relevant) {
         renderSidebarFilters();
         renderStream();
@@ -266,12 +314,12 @@
 
     if (state.activeDrawerPaper && $('#readerDrawer.open')) {
       const livePaper = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
-      if (['quicklooks', 'pregenerated'].includes(name) || livePaper !== state.activeDrawerPaper) {
+      if (['feeds', 'quicklooks', 'pregenerated'].includes(name) || name.startsWith('quicklooks-') || livePaper !== state.activeDrawerPaper) {
         openReaderDrawer(livePaper);
       }
     }
     if ($('#huddleModalBackdrop.open')) {
-      openHuddleModal();
+      openHuddleModal({ preserveCitationOpen: true });
     }
     restoreFtFormSnapshots(snapshots);
     restoreControlStates(fieldStates);
@@ -289,6 +337,30 @@
     } else if (name === 'library') {
       mergeLibraryPart(payload);
     } else if (name === 'quicklooks') {
+      const items = payload && typeof payload.items === 'object' ? payload.items : (payload || {});
+      const shards = payload && typeof payload.shards === 'object' ? payload.shards : null;
+      if (shards) {
+        Object.keys(shards).forEach(id => {
+          const src = shards[id];
+          if (isSafeQuicklookShardSrc(src)) {
+            QUICKLOOK_SHARDS[id] = src;
+            const shardPart = `quicklooks-${id}`;
+            if (!(shardPart in PART_STATE)) PART_STATE[shardPart] = 'idle';
+          }
+        });
+        Object.keys(items).forEach(k => {
+          const entry = items[k];
+          if (entry && typeof entry === 'object' && entry.s != null) {
+            QUICKLOOK_META[k] = entry;
+          } else if (entry && typeof entry === 'object') {
+            (window.QUICKLOOKS || (window.QUICKLOOKS = {}))[k] = entry;
+          }
+        });
+      } else {
+        Object.assign(window.QUICKLOOKS || (window.QUICKLOOKS = {}), items);
+      }
+      clearAllDerivedCache();
+    } else if (name.startsWith('quicklooks-')) {
       const items = payload && typeof payload.items === 'object' ? payload.items : (payload || {});
       Object.assign(window.QUICKLOOKS || (window.QUICKLOOKS = {}), items);
       clearAllDerivedCache();
@@ -324,19 +396,20 @@
       renderStream();
     } else if (state.mode === 'sources' && name === 'health') {
       renderSourcesHealth();
-    } else if (state.mode === 'weekly' && name === 'readings') {
-      renderDailyDeepRead();
+    } else if (state.mode === 'weekly' && !doi) {
+      if (name === 'readings') renderDailyDeepRead();
+      if (['feeds', 'quicklooks', 'pregenerated', 'board'].includes(name)) renderWeeklyAuto();
     } else if (neededParts().includes(name)) {
       renderStream();
     }
     if (state.activeDrawerPaper && $('#readerDrawer.open')) {
       const livePaper = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
-      if (['quicklooks', 'pregenerated'].includes(name) || livePaper !== state.activeDrawerPaper) {
+      if (['feeds', 'quicklooks', 'pregenerated'].includes(name) || name.startsWith('quicklooks-') || livePaper !== state.activeDrawerPaper) {
         openReaderDrawer(livePaper);
       }
     }
     if ($('#huddleModalBackdrop.open')) {
-      openHuddleModal();
+      openHuddleModal({ preserveCitationOpen: true });
     }
     restoreFtFormSnapshots(snapshots);
     restoreControlStates(fieldStates);
@@ -356,10 +429,10 @@
   }
 
   function loadPart(name) {
-    if (!DEFERRED || !window.XINZHI_PARTS.parts[name]) return;
+    const info = DEFERRED ? partInfo(name) : null;
+    if (!info) return;
     if (PART_STATE[name] === 'loading' || PART_STATE[name] === 'loaded') return;
-    const info = window.XINZHI_PARTS.parts[name];
-    if (!info || !info.src) {
+    if (!info.src) {
       PART_STATE[name] = 'error';
       syncDataState();
       onPartError(name);
@@ -403,14 +476,31 @@
   function retryParts(names) {
     if (!DEFERRED) return;
     const list = (names && names.length ? names : PART_ORDER).filter(n => PART_STATE[n] === 'error');
-    const targets = list.length ? list : PART_ORDER.filter(n => PART_STATE[n] === 'error');
+    const targets = list.length ? list : Object.keys(PART_STATE).filter(n => PART_STATE[n] === 'error');
     if (!targets.length) return;
+    const shardTargets = [];
     targets.forEach(n => {
       PART_STATE[n] = 'idle';
-      if (!partQueue.includes(n)) partQueue.push(n);
+      if (n.startsWith('quicklooks-')) shardTargets.push(n);
+      else if (!partQueue.includes(n)) partQueue.push(n);
     });
     syncDataState();
     prioritizeParts();
+    for (let i = shardTargets.length - 1; i >= 0; i--) {
+      const n = shardTargets[i];
+      const idx = partQueue.indexOf(n);
+      if (idx >= 0) partQueue.splice(idx, 1);
+      partQueue.unshift(n);
+    }
+    pumpPartQueue();
+  }
+
+  function ensurePartLoading(name) {
+    if (!DEFERRED || !partInfo(name)) return;
+    if (PART_STATE[name] !== 'idle') return;
+    const idx = partQueue.indexOf(name);
+    if (idx >= 0) partQueue.splice(idx, 1);
+    partQueue.unshift(name);
     pumpPartQueue();
   }
 

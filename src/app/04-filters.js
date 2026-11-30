@@ -1,5 +1,5 @@
   // ==== src/app/04-filters.js · Dates, full-text links, lane/range bars, URL sync, filtering, sidebar facets ====
-  function hasAbstract(p) { return !!(p.summary || (p.abstractSections||[]).some(x=>x.text) || quicklookOf(p)?.abstract); }
+  function hasAbstract(p) { const ql = quicklookOf(p); return !!(p.summary || (p.abstractSections||[]).some(x=>x.text) || ql?.abstract || ql?.hasAbstract); }
   // 摘要明显不完整（只有结论）：保守判定，只在下面两种情况成立，其余一律不提示。
   // 1) 有分段：所有分段的标题都是 Conclusion(s) / 结论，没有 Background、Methods、Results 等其他段。
   // 2) 无分段（单段无标题，或只有 summary）：全文不超过 600 字，且以 Conclusion(s): / In conclusion, 开头，
@@ -594,9 +594,10 @@
     if (d.query !== q) { d.query = q; d.hit = queryMatches(paperSearchText(p), q); }
     return d.hit;
   }
-  function specialSearchStatus(scope, matched, total, noun) {
+  function specialSearchStatus(scope, matched, total, noun, summaryText = '') {
     if (!state.search) return '';
-    return `<div class="special-search-status"><span class="search-scope" role="status">检索范围：${esc(scope)} · 匹配 ${matched}/${total} ${noun}；切换栏目保留关键词</span><span>搜索：${esc(state.search)}</span><button class="btn-sm" data-clear="search" aria-label="清除检索关键词">清除关键词</button></div>`;
+    const summary = summaryText || `匹配 ${matched}/${total} ${noun}`;
+    return `<div class="special-search-status"><span class="search-scope" role="status">检索范围：${esc(scope)} · ${esc(summary)}；切换栏目保留关键词</span><span>搜索：${esc(state.search)}</span><button class="btn-sm" data-clear="search" aria-label="清除检索关键词">清除关键词</button></div>`;
   }
   function favoriteJournalKey(name) {
     const raw = String(name || '').trim();

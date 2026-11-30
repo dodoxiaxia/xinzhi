@@ -50,6 +50,62 @@ def build(output, now):
             'clinicalTier': '心血管', 'publisher': 'AHA (Circulation)', 'basis': 'RSS',
         })
 
+    yesterday = today - dt.timedelta(days=1)
+    curated_fixtures = [
+        {
+            'id': 'fixture-curated-today-0',
+            'doi': '10.9999/fixture-curated-today-0',
+            'title': 'Offline fixture latest curated cardiology article',
+            'titleZh': '离线夹具当日精选心血管样本',
+            'date': today.isoformat(),
+            'datePrecision': 'day',
+            'dateBasis': 'Crossref published-online',
+            'journal': 'Circulation',
+            'url': 'https://example.invalid/10.9999/fixture-curated-today-0',
+            'summary': 'Offline fixture abstract for the latest curated day first-screen sample. ' * 4,
+            'authors': ['FixtureCuratedTodayAuthor'],
+            'tags': [],
+            'clinicalTier': '心血管',
+            'publisher': 'AHA (Circulation)',
+            'basis': 'RSS',
+        },
+        {
+            'id': 'fixture-curated-prev-study',
+            'doi': '10.9999/fixture-curated-prev-study',
+            'title': 'Offline fixture earlier curated study structure sample',
+            'titleZh': '离线夹具前日精选研究结构样本',
+            'date': yesterday.isoformat(),
+            'datePrecision': 'day',
+            'dateBasis': 'Crossref published-online',
+            'journal': 'Circulation',
+            'url': 'https://example.invalid/10.9999/fixture-curated-prev-study',
+            'summary': 'Offline fixture abstract for earlier curated day study structure pending and reload checks. ' * 4,
+            'authors': ['FixtureCuratedStudyAuthor'],
+            'tags': [],
+            'clinicalTier': '心血管',
+            'publisher': 'AHA (Circulation)',
+            'basis': 'Crossref',
+        },
+        {
+            'id': 'fixture-curated-prev-rss',
+            'doi': '10.9999/fixture-curated-prev-rss',
+            'title': 'Offline fixture earlier curated RSS short blurb sample',
+            'titleZh': '离线夹具前日精选RSS短讯样本',
+            'date': yesterday.isoformat(),
+            'datePrecision': 'day',
+            'dateBasis': 'Crossref published-online',
+            'journal': 'Circulation',
+            'url': 'https://example.invalid/10.9999/fixture-curated-prev-rss',
+            'summary': 'Short RSS blurb for offline arrival-order race testing with delayed feeds backfill. ' * 2,
+            'authors': ['FixtureCuratedRssAuthor'],
+            'tags': [],
+            'clinicalTier': '心血管',
+            'publisher': 'AHA (Circulation)',
+            'basis': 'RSS',
+        },
+    ]
+    papers.extend(curated_fixtures)
+
     journals = [
         ('Circulation', 'Randomized controlled trial'),
         ('The BMJ', 'Cohort study'),
@@ -79,6 +135,16 @@ def build(output, now):
 
     write('candidates.json', {'updatedAt': now.isoformat(), 'items': papers})
     write('weekly-board.json', board)
+    write('picks.json', {
+        'updatedAt': now.isoformat(),
+        'rule': 'offline-browser-fixture',
+        'daily': {
+            today.isoformat(): ['fixture-curated-today-0'],
+            yesterday.isoformat(): ['fixture-curated-prev-study', 'fixture-curated-prev-rss'],
+        },
+        'weekly': [row['id'] for row in board['items']],
+        'weeklyCategories': {row['id']: row['category'] for row in board['items']},
+    })
     feeds = [feed for feed in library['feeds'] if feed['enabled']]
     write('source-health.json', {'checkedAt': now.isoformat(), 'sources': [
         {**feed, 'status': 'not_feed' if index == 0 else 'ok', 'checkedAt': now.isoformat(), 'items': 2}

@@ -44,5 +44,11 @@
     const k = qlKey(p), embedded = preGeneratedOf(p)?.quicklook;
     const valid = embedded && typeof embedded.one_line === 'string' && embedded.one_line.trim()
       && Array.isArray(embedded.findings) && embedded.findings.every(f => f && typeof f.text === 'string' && typeof f.quote === 'string');
+    return (valid ? embedded : null) || (window.QUICKLOOKS || {})[k] || LIVE_QL[k] || (typeof QUICKLOOK_META !== 'undefined' ? QUICKLOOK_META[k] : null) || null;
+  }
+  function quicklookFullOf(p) {
+    const k = qlKey(p), embedded = preGeneratedOf(p)?.quicklook;
+    const valid = embedded && typeof embedded.one_line === 'string' && embedded.one_line.trim()
+      && Array.isArray(embedded.findings) && embedded.findings.every(f => f && typeof f.text === 'string' && typeof f.quote === 'string');
     return (valid ? embedded : null) || (window.QUICKLOOKS || {})[k] || LIVE_QL[k] || null;
   }

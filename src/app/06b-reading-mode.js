@@ -233,13 +233,13 @@
   function refreshReadingContent() {
     const paper = state.activeDrawerPaper;
     const view = fulltextState(paper);
-    const hasText = !!(paper.summary?.trim() || paper.abstractSections?.some(section => section?.text?.trim()));
+    const absState = typeof readerAbstractState === 'function' ? readerAbstractState(paper) : null;
+    const hasText = absState ? absState.hasOwnAbs : !!(paper.summary?.trim() || paper.abstractSections?.some(section => section?.text?.trim()));
     const rssDescription = hasText && !paper._absFetched && !paper.weeklyPick
       && (paper.abstractSource === 'RSS' || (!paper.abstractSource && /^RSS\b/i.test(paper.basis || '')));
     const fulltextUnavailable = ['none', 'review', 'failed'].includes(view.kind);
-    const abstractPending = partsPending('quicklooks', 'pregenerated') || paper._absState === 'loading';
-    const abstractFailed = paper._absState === 'error'
-      || (DEFERRED && ['quicklooks', 'pregenerated'].some(name => PART_STATE[name] === 'error'));
+    const abstractPending = absState ? absState.abstractPending : (paper._absState === 'loading');
+    const abstractFailed = absState ? absState.abstractFailed : (paper._absState === 'error');
     const unconfirmed = !paper._absFetched && ['unverified', 'non_abstract_metadata'].includes(paper.abstractStatus);
     let note = '';
     if (rssDescription) note = 'RSS 短讯，非完整公开摘要';
