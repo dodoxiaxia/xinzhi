@@ -3048,37 +3048,42 @@
   }
   // Bit set of the sidebar groups a paper fails, so facet counts need one pass, not one per group.
   const FACET_BITS = { tier: 1, pub: 2, design: 4, tag: 8 };
-  function sidebarMisses(p) {
+  function sidebarMisses(p, skip) {
+    const mask = ~(FACET_BITS[skip] || 0);
     let miss = 0;
-    if (state.clinicalTier && (p.clinicalTier || '综合医学与其他') !== state.clinicalTier) miss |= 1;
-    if (typeof paperMatchesJournalFilter === 'function') {
-      if (!paperMatchesJournalFilter(p)) miss |= 2;
-    } else {
-      const js = selectedJournals();
-      if (js.length) {
-        if (!js.includes(p.cleanJournal) && !js.includes(p.journal)) miss |= 2;
-      } else if (state.journalTier) {
-        miss |= 2;
-      }
-    }
-    if (!selectedJournals().length && !state.journalTier && state.publisher && (p.publisher || '其他学术刊物') !== state.publisher) miss |= 2;
-    if (state.studyDesign && p.studyDesign !== state.studyDesign) miss |= 4;
-    const tags = typeof selectedTags === 'function' ? selectedTags() : (state.tag && state.tag !== 'uncategorized' ? [state.tag] : []);
-    const untagged = typeof isTopicUnclassified === 'function' ? isTopicUnclassified() : (state.tag === 'uncategorized' || !!state.topicUnclassified);
-    if (untagged || tags.length) {
-      if (typeof paperMatchesTopics === 'function') {
-        if (!paperMatchesTopics(p, untagged ? ['uncategorized'] : tags, state.tagMode)) miss |= 8;
+    if ((mask & 1) && state.clinicalTier && (p.clinicalTier || '综合医学与其他') !== state.clinicalTier) miss |= 1;
+    if (mask & 2) {
+      if (typeof paperMatchesJournalFilter === 'function') {
+        if (!paperMatchesJournalFilter(p)) miss |= 2;
       } else {
-        // Legacy standalone VM tests load the sidebar helpers without the topic module.
-        const pTags = paperTopicTags(p);
-        if (untagged ? pTags.length > 0 : !tags.some(t => pTags.includes(t))) miss |= 8;
+        const js = selectedJournals();
+        if (js.length) {
+          if (!js.includes(p.cleanJournal) && !js.includes(p.journal)) miss |= 2;
+        } else if (state.journalTier) {
+          miss |= 2;
+        }
+      }
+      if (!selectedJournals().length && !state.journalTier && state.publisher && (p.publisher || '其他学术刊物') !== state.publisher) miss |= 2;
+    }
+    if ((mask & 4) && state.studyDesign && p.studyDesign !== state.studyDesign) miss |= 4;
+    if (mask & 8) {
+      const tags = typeof selectedTags === 'function' ? selectedTags() : (state.tag && state.tag !== 'uncategorized' ? [state.tag] : []);
+      const untagged = typeof isTopicUnclassified === 'function' ? isTopicUnclassified() : (state.tag === 'uncategorized' || !!state.topicUnclassified);
+      if (untagged || tags.length) {
+        if (typeof paperMatchesTopics === 'function') {
+          if (!paperMatchesTopics(p, untagged ? ['uncategorized'] : tags, state.tagMode)) miss |= 8;
+        } else {
+          // Legacy standalone VM tests load the sidebar helpers without the topic module.
+          const pTags = paperTopicTags(p);
+          if (untagged ? pTags.length > 0 : !tags.some(t => pTags.includes(t))) miss |= 8;
+        }
       }
     }
     return miss;
   }
   function matchesSidebarFilters(p, skip) {
     if (skip === 'sidebar') return true;
-    return (sidebarMisses(p) & ~(FACET_BITS[skip] || 0)) === 0;
+    return sidebarMisses(p, skip) === 0;
   }
 
   let _maxDateCache = null;
@@ -5868,14 +5873,20 @@
     if (api && typeof api.isRetiredVisibleTierId === 'function' && api.isRetiredVisibleTierId(state.journalTier)) return false;
     return !!(api && typeof api.isVisibleTierId === 'function' && !api.isVisibleTierId(state.journalTier));
   }
+  let _selJCache = { arr: [], set: new Set() };
+  function selectedJournalKeySet(js) {
+    if (js.length !== _selJCache.arr.length || js.some((v, i) => v !== _selJCache.arr[i])) {
+      _selJCache = { arr: js.slice(), set: new Set(js.map(normJournal)) };
+    }
+    return _selJCache.set;
+  }
   function paperMatchesJournalFilter(p) {
-    if (!state.journalTier && !(selectedJournals().length)) return true;
+    const js = selectedJournals();
+    if (!state.journalTier && !js.length) return true;
     const name = paperJournalKey(p);
     if (!name) return false;
-    const js = selectedJournals();
     if (js.length) {
-      const set = new Set(js.map(normJournal));
-      return set.has(normJournal(name));
+      return selectedJournalKeySet(js).has(normJournal(name));
     }
     if (!state.journalTier) return true;
     const api = JT();
@@ -5986,21 +5997,39 @@
       state.publisher = '';
     }
   }
-  function toggleJournalInTier(tierId, name) {
-    const rows = tierJournalRows(tierId);
-    const present = rows.filter(r => r.n > 0 || currentTierSubset(tierId).some(j => normJournal(j) === normJournal(r.name)));
+  function tierPresentKeys(tierId, rows) {
+    const listRows = rows || tierJournalRows(tierId);
+    const subsetSet = new Set(currentTierSubset(tierId).map(normJournal));
+    const presentKeys = new Set();
+    listRows.forEach(r => {
+      const k = normJournal(r.name);
+      if (k && (r.n > 0 || subsetSet.has(k))) presentKeys.add(k);
+    });
+    return presentKeys;
+  }
+  function nextTierSelectionAfterToggle(tierId, name, presentKeys) {
+    const pKeys = presentKeys || tierPresentKeys(tierId);
     let list = (state.journalTier === tierId ? selectedJournals() : []).slice();
     const key = normJournal(name);
     if (list.some(j => normJournal(j) === key)) list = list.filter(j => normJournal(j) !== key);
     else list.push(name);
     // 若选中本档全部已出现的刊，视为整档
-    const presentKeys = new Set(present.map(r => normJournal(r.name)));
     const selectedKeys = new Set(list.map(normJournal));
-    const allOn = presentKeys.size && [...presentKeys].every(k => selectedKeys.has(k));
+    const allOn = !!(pKeys.size && [...pKeys].every(k => selectedKeys.has(k)));
     const keepLegacy = state.journalTier === tierId && state.journalTierLegacy;
-    state.journalTier = list.length ? tierId : '';
-    state.journalTierLegacy = list.length ? !!keepLegacy : false;
-    state.journals = (list.length && !allOn) ? list : [];
+    const nextTier = list.length ? tierId : '';
+    return {
+      journalTier: nextTier,
+      journalTierLegacy: nextTier ? !!keepLegacy : false,
+      journals: (list.length && !allOn) ? list : [],
+      allOn
+    };
+  }
+  function toggleJournalInTier(tierId, name) {
+    const next = nextTierSelectionAfterToggle(tierId, name);
+    state.journalTier = next.journalTier;
+    state.journalTierLegacy = next.journalTierLegacy;
+    state.journals = next.journals;
     state.journal = state.journals[0] || '';
     state.publisher = '';
     if (name && typeof rememberJournal === 'function') rememberJournal(name);
@@ -6309,15 +6338,41 @@
     const fold = s => (typeof foldSearch === 'function' ? foldSearch(s) : String(s == null ? '' : s).toLowerCase());
     const q = fold(rawQuery);
     const rows = tierJournalRows(id);
-    const scopedCounts = (state.mode === 'candidates' || state.mode === 'library')
-      ? journalNamesInColumn(radarSourceFacetPapers())
-      : null;
+    const isLibrary = state.mode === 'library';
+    const scopedPapers = (state.mode === 'candidates' || isLibrary) ? radarSourceFacetPapers() : null;
+    const scopedCounts = scopedPapers ? journalNamesInColumn(scopedPapers) : null;
     const subset = currentTierSubset(id);
     const picked = new Set(subset.map(normJournal));
     const whole = state.journalTier === id && !subset.length;
     const fav = new Set((state.favoriteJournals || []).map(normJournal));
     const api = JT();
     const normQ = api && typeof api.normalizeJournalName === 'function' ? api.normalizeJournalName(rawQuery) : '';
+    const presentKeys = isLibrary ? tierPresentKeys(id, rows) : null;
+    let wholeTierCountCache = null;
+    const getWholeTierCount = legacy => {
+      if (wholeTierCountCache !== null) return wholeTierCountCache;
+      let total = 0;
+      (scopedPapers || []).forEach(p => {
+        const name = paperJournalKey(p);
+        if (!name) return;
+        const ok = api && typeof api.matchesTierFilter === 'function'
+          ? api.matchesTierFilter(name, id, legacy)
+          : (legacy && api && typeof api.legacyTierOfName === 'function'
+            ? api.legacyTierOfName(name) === id
+            : paperTierId(p) === id);
+        if (ok) total += 1;
+      });
+      wholeTierCountCache = total;
+      return total;
+    };
+    const postClickLibraryCount = rowName => {
+      const next = nextTierSelectionAfterToggle(id, rowName, presentKeys);
+      if (!next.journalTier) return scopedPapers.length;
+      if (!next.journals.length) return getWholeTierCount(next.journalTierLegacy);
+      let total = 0;
+      new Set(next.journals.map(normJournal)).forEach(k => { total += (scopedCounts.get(k)?.n || 0); });
+      return total;
+    };
     const matchesQueryRow = r => {
       if (!q && !normQ) return true;
       const canon = (api && typeof api.canonName === 'function') ? api.canonName(r.name) : r.name;
@@ -6330,17 +6385,18 @@
     };
     const filtered = rows.filter(matchesQueryRow).map(r => {
       const key = normJournal(r.name);
-      const n = scopedCounts ? (scopedCounts.get(key)?.n || 0) : r.n;
-      return { r, key, n, isPicked: picked.has(key) };
+      const ownN = scopedCounts ? (scopedCounts.get(key)?.n || 0) : r.n;
+      const n = isLibrary ? postClickLibraryCount(r.name) : ownN;
+      return { r, key, ownN, n, isPicked: picked.has(key) };
     });
     if (!filtered.length) return '<p class="qf-empty">没有匹配的期刊</p>';
-    const bucket = item => (item.isPicked ? 0 : item.n > 0 ? 1 : 2);
+    const bucket = item => (item.isPicked ? 0 : item.ownN > 0 ? 1 : 2);
     filtered.sort((a, b) => bucket(a) - bucket(b));
-    return filtered.map(({ r, key, n, isPicked }) => {
+    return filtered.map(({ r, key, ownN, n, isPicked }) => {
       const on = whole || isPicked;
-      const disabled = state.mode === 'candidates' && !n && !isPicked;
+      const disabled = state.mode === 'candidates' && !ownN && !isPicked;
       const starred = fav.has(key);
-      return `<div class="qf-jrow${on ? ' is-on' : ''}${n ? '' : ' is-empty'}" data-qf-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}">
+      return `<div class="qf-jrow${on ? ' is-on' : ''}${ownN ? '' : ' is-empty'}" data-qf-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}">
         <button type="button" class="qf-jstar${starred ? ' is-starred' : ''}" data-qf-follow="${esc(r.name)}" aria-label="${starred ? '取消关注' : '关注期刊'}" aria-pressed="${starred}">${starred ? '★' : '☆'}</button>
         <button type="button" class="qf-jname" data-qf-pick-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}" aria-pressed="${on}"${disabled ? ' disabled' : ''}><span class="qf-jlabel">${esc(r.name)}</span><small>${n}</small></button>
       </div>`;

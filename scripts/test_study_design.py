@@ -291,7 +291,43 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
             },
             '研究类型待核验',
         )
-        # Neutral / funding publication types without original clues still fall back on Nature Reviews.
+        # Codex round-3 counterexamples A, B, and Interview pubType must never fall back to 叙述综述.
+        self.assert_both_routes(
+            {
+                'title': neutral_title,
+                'summary': 'We assigned 120 adults at random to receive either aspirin or placebo.',
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article'],
+            },
+            '研究类型待核验',
+        )
+        self.assert_both_routes(
+            {
+                'title': 'Treatment of hypertension: a phase II clinical trial',
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article'],
+            },
+            '研究类型待核验',
+        )
+        for trial_title, expected in (
+            ('Registry-based outcomes of aortic valve replacement', '队列研究'),
+            ('A pilot study of structured exercise in heart failure', '研究类型待核验'),
+            ('Prospective study of atrial fibrillation screening', '研究类型待核验'),
+            ('Retrospective evaluation of anticoagulation therapy', '研究类型待核验'),
+            ('Evaluation of a trial of telemonitoring', '研究类型待核验'),
+        ):
+            with self.subTest(trial_title=trial_title):
+                self.assert_both_routes(
+                    {'title': trial_title, 'journal': 'Nature Reviews Cardiology', 'pubTypes': ['Journal Article']},
+                    expected,
+                )
+        for pub_type_list in (['Interview'], ['Journal Article', 'Interview']):
+            with self.subTest(pub_types=pub_type_list):
+                self.assert_both_routes(
+                    {'title': neutral_title, 'journal': 'Nature Reviews Cardiology', 'pubTypes': pub_type_list},
+                    '研究类型待核验',
+                )
+        # Neutral / funding / explicit Review / Comment / Editorial pubTypes keep expected labels.
         self.assert_both_routes(
             {
                 'title': neutral_title,
@@ -299,6 +335,30 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
                 'pubTypes': ['Journal Article', "Research Support, Non-U.S. Gov't"],
             },
             '叙述综述',
+        )
+        self.assert_both_routes(
+            {
+                'title': neutral_title,
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article', 'Review'],
+            },
+            '叙述综述',
+        )
+        self.assert_both_routes(
+            {
+                'title': neutral_title,
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Comment'],
+            },
+            '述评观点',
+        )
+        self.assert_both_routes(
+            {
+                'title': neutral_title,
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Editorial'],
+            },
+            '述评观点',
         )
         # PCVD / Trends stay unverified without direct clues.
         for journal in ('Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine'):

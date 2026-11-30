@@ -1022,13 +1022,17 @@ assert.equal(
   assert.deepEqual(lib.getFilteredArticles().map(p => p.id), []);
   assert.equal(lib.getFilteredArticles().length, libRows[circIdx].n, 'clicking Circulation matches displayed count 0');
 
-  // 已选刊继续置顶（即使在当前范围 0 篇），其后仍是 1 篇的 JCE，其余 0 篇刊在后
-  const pinnedRows = parseLibRows(lib.journalListHtml('', 'cardioClinical'));
+  // 已选刊继续置顶（即使自身在当前范围 0 篇，保留 is-empty 与零篇后置），点击取消后恢复全范围 1 篇；其后仍是 1 篇的 JCE，其余 0 篇刊在后
+  const pinnedHtml = lib.journalListHtml('', 'cardioClinical');
+  const pinnedRows = parseLibRows(pinnedHtml);
   assert.equal(pinnedRows[0].name, 'Circulation');
   assert.equal(pinnedRows[0].pressed, true);
-  assert.equal(pinnedRows[0].n, 0);
+  assert.match(pinnedHtml, /<div class="qf-jrow is-on is-empty" data-qf-journal="Circulation"/);
+  assert.equal(pinnedRows[0].n, 1);
   assert.equal(pinnedRows[1].name, 'Journal of Cardiovascular Electrophysiology');
   assert.equal(pinnedRows[1].n, 1);
+  clickJournalRow(pinnedHtml, 'Circulation');
+  assert.equal(lib.getFilteredArticles().length, pinnedRows[0].n, 'cancelling only selected 0-count journal restores full scoped list');
 
   // 存在会被点选替换的 publisher / 其它 tier 条件时，仍按替换后的实际篇数计数
   resetLib({ publisher: 'Other Publisher', journalTier: 'ai' });
@@ -1038,6 +1042,98 @@ assert.equal(
   assert.equal(replacedRows.find(r => r.name === 'Circulation').n, 0);
   clickJournalRow(replacedHtml, 'Journal of Cardiovascular Electrophysiology');
   assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
+
+  // 多选连续点击：已选 Circulation（1 篇）时，JCE 显示 2（并集），连续点 JCE 得 2 篇；再点取消回到 1 篇 / 全部 2 篇
+  resetLib({ search: '' });
+  const multiStep1Html = lib.journalListHtml('', 'cardioClinical');
+  const multiStep1Rows = parseLibRows(multiStep1Html);
+  assert.equal(multiStep1Rows.find(r => r.name === 'Circulation').n, 1);
+  assert.equal(multiStep1Rows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology').n, 1);
+  clickJournalRow(multiStep1Html, 'Circulation');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-circ']);
+
+  const afterCircHtml = lib.journalListHtml('', 'cardioClinical');
+  const afterCircRows = parseLibRows(afterCircHtml);
+  assert.equal(afterCircRows[0].name, 'Circulation', 'selected Circulation pinned first');
+  assert.equal(afterCircRows[0].pressed, true);
+  assert.equal(afterCircRows[0].n, 2, 'cancelling sole selected Circulation restores both core papers');
+  const jceAfterCirc = afterCircRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
+  const hrAfterCirc = afterCircRows.find(r => r.name === 'Heart Rhythm');
+  assert.equal(jceAfterCirc.n, 2, 'JCE row shows union total 2 when Circulation (1) is already selected');
+  assert.equal(hrAfterCirc.n, 1, '0-count Heart Rhythm row shows union total 1 while staying sorted after JCE');
+  assert.ok(afterCircRows.indexOf(jceAfterCirc) < afterCircRows.indexOf(hrAfterCirc), 'positive own-count JCE sorts before 0-count Heart Rhythm');
+  assert.match(afterCircHtml, /<div class="qf-jrow is-empty" data-qf-journal="Heart Rhythm"/);
+
+  clickJournalRow(afterCircHtml, 'Journal of Cardiovascular Electrophysiology');
+  assert.equal(lib.getFilteredArticles().length, jceAfterCirc.n, 'clicking JCE matches displayed union count 2');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-circ', 'lib-jce']);
+
+  const afterBothHtml = lib.journalListHtml('', 'cardioClinical');
+  const afterBothRows = parseLibRows(afterBothHtml);
+  const circDeselect = afterBothRows.find(r => r.name === 'Circulation');
+  const jceDeselect = afterBothRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
+  assert.equal(circDeselect.pressed, true);
+  assert.equal(jceDeselect.pressed, true);
+  assert.equal(circDeselect.n, 1, 'cancelling Circulation leaves JCE (1)');
+  assert.equal(jceDeselect.n, 1, 'cancelling JCE leaves Circulation (1)');
+
+  clickJournalRow(afterBothHtml, 'Circulation');
+  assert.equal(lib.getFilteredArticles().length, circDeselect.n, 'cancelling Circulation matches displayed count 1');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
+
+  const afterCancelCircHtml = lib.journalListHtml('', 'cardioClinical');
+  const afterCancelCircRows = parseLibRows(afterCancelCircHtml);
+  const jceFinal = afterCancelCircRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology');
+  assert.equal(jceFinal.n, 2, 'cancelling last selected JCE restores full scoped count 2');
+  clickJournalRow(afterCancelCircHtml, 'Journal of Cardiovascular Electrophysiology');
+  assert.equal(lib.getFilteredArticles().length, jceFinal.n, 'cancelling last selected journal matches displayed count 2');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-circ', 'lib-jce']);
+
+  // 10. skip='pub' equivalence & skipping journal matching when building source facet counts
+  const cardioNames = Array.from(jt.namesInTier('cardioClinical', true));
+  const perfPapers = cardioNames.slice(0, 55).map((journal, idx) => ({
+    id: 'perf-' + idx,
+    journal,
+    cleanJournal: journal,
+    title: idx % 2 === 0 ? 'Cardio trial ' + idx : 'Other study ' + idx,
+    summary: 'Abstract',
+    lane: 'cardio',
+    date: '2026-11-18',
+    tags: idx % 3 === 0 ? ['#冠脉介入'] : ['#房颤/电生理'],
+    studyDesign: idx % 2 === 0 ? '队列研究' : 'RCT',
+    clinicalTier: '心血管',
+    publisher: 'Pub' + (idx % 3)
+  }));
+  lib.__papers = perfPapers;
+  resetLib({
+    search: 'trial',
+    studyDesign: '队列研究',
+    clinicalTier: '心血管',
+    journalTier: 'cardioClinical',
+    journals: cardioNames.slice(0, 50),
+    publisher: 'Pub1'
+  });
+  let journalFilterCalls = 0;
+  const origPaperMatchesJournalFilter = lib.paperMatchesJournalFilter;
+  lib.paperMatchesJournalFilter = p => {
+    journalFilterCalls += 1;
+    return origPaperMatchesJournalFilter(p);
+  };
+  const skippedIds = perfPapers.filter(p => lib.matchesFilters(p, false, 'pub')).map(p => p.id);
+  assert.equal(journalFilterCalls, 0, "matchesFilters(..., 'pub') skips paperMatchesJournalFilter completely");
+  lib.paperMatchesJournalFilter = origPaperMatchesJournalFilter;
+
+  const savedTier = lib.state.journalTier;
+  const savedJournals = lib.state.journals.slice();
+  const savedPub = lib.state.publisher;
+  lib.state.journalTier = '';
+  lib.state.journals = [];
+  lib.state.publisher = '';
+  const clearedIds = perfPapers.filter(p => lib.matchesFilters(p, false)).map(p => p.id);
+  assert.deepEqual(skippedIds, clearedIds, "skip='pub' produces identical results to clearing journal/tier/publisher filters");
+  lib.state.journalTier = savedTier;
+  lib.state.journals = savedJournals;
+  lib.state.publisher = savedPub;
 }
 
 console.log('journal-tiers unit checks passed');

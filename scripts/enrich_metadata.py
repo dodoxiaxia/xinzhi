@@ -230,9 +230,26 @@ _REVIEW_FALLBACK_ALLOWED_PUB_TYPES = frozenset({
     'historical article',
     'biography',
     'portrait',
-    'interview',
     'lecture',
 })
+_REVIEW_FALLBACK_TITLE_CUE_RE = re.compile(
+    r'\b(?:'
+    r'single[- ]arm|'
+    r'non[- ]?randomi[sz]ed|'
+    r'clinical trial|'
+    r'randomi[sz]ed|'
+    r'phase\s+(?:i{1,3}|iv|[1-4])(?:\s*/\s*(?:i{1,3}|iv|[1-4])|[ab])?|'
+    r'(?:a|the)\s+trial|'
+    r'cohorts?|'
+    r'case[-\s\u2010-\u2015]+control|'
+    r'cross[-\s\u2010-\u2015]+sectional|'
+    r'registry[- ]based|'
+    r'pilot\s+(?:stud(?:y|ies)|trial)|'
+    r'prospective\s+(?:stud(?:y|ies)|cohort|trial|registry|analysis)|'
+    r'retrospective'
+    r')\b',
+    re.I,
+)
 _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'\b(?:'
     r'methods|'
@@ -240,10 +257,12 @@ _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'materials and methods|'
     r'participants?|'
     r'cohorts?|'
+    r'at random|'
+    r'randomly|'
+    r'random(?:ly)?\s+(?:allocation|assignment)|'
     r'randomi[sz]ed|'
-    r'randomly (?:assigned|allocated)|'
     r'(?:were|was) randomi[sz]ed|'
-    r'assigned to (?:the )?(?:treatment|placebo|control|intervention)|'
+    r'assigned\b[^.!?]{0,80}\b(?:to|at random)|'
     r'enrolled|'
     r'recruited|'
     r'participants were|'
@@ -257,7 +276,7 @@ _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'clinical trials?|'
     r'multicenter|multi[- ]center|'
     r'single[- ]center|'
-    r'we (?:studied|enrolled|recruited|randomized|randomised|measured|conducted a)'
+    r'we\s+(?:assigned|studied|enrolled|recruited|randomi[sz]ed|measured|conducted a)'
     r')\b',
     re.I,
 )
@@ -278,7 +297,7 @@ def _review_journal_fallback(title_text, summary_text, types, journal):
         return ''
     if not all(_is_review_fallback_allowed_pub_type(t) for t in types):
         return ''
-    if re.search(r'\bsingle[- ]arm\b|\bnon[- ]?randomi[sz]ed\b', title_text):
+    if title_text and _REVIEW_FALLBACK_TITLE_CUE_RE.search(title_text):
         return ''
     if summary_text and _REVIEW_FALLBACK_SUMMARY_CUE_RE.search(summary_text):
         return ''
