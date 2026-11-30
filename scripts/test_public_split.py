@@ -25,9 +25,11 @@ class PublicSplitTests(unittest.TestCase):
 
     def test_roundtrip_every_global_and_original_item_order(self):
         data = self.payload()
+        data['CURATED'] = [{'title': 'window.FEEDS= is not a data assignment'}]
         untouched = copy.deepcopy(data)
         archive = {'rows': [['older']], 'jn': ['journal']}
-        files, app, css = build_assets(data, js('RADAR_ARCHIVE', archive), ['// app'], 'body{}')
+        source = '(()=>{function receive(payload){window.WEEKLY_BOARD=payload}})();'
+        files, app, css = build_assets(data, js('RADAR_ARCHIVE', archive), [source], 'body{}')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name, text in files.items():
@@ -36,18 +38,28 @@ class PublicSplitTests(unittest.TestCase):
             (root/'index.html').write_text('<link href="'+css+'"><script src="'+app+'"></script>')
             rebuilt = bundle_text(root)
             for name, value in data.items():
-                with self.subTest(name=name):self.assertEqual(_global(rebuilt, name), value)
+                with self.subTest(name=name):
+                    assignment = next(part for part in rebuilt.split('\n;\n') if part.startswith(f'window.{name}='))
+                    self.assertEqual(_global(assignment, name), value)
+            self.assertTrue(rebuilt.endswith(source))
+            setup = 'window.FIXTURE=true;'
+            with_setup = bundle_text(root, before_app=setup)
+            boundary = '\n;\n'
+            self.assertEqual(with_setup, rebuilt.removesuffix(source) + setup + boundary + source)
             self.assertEqual(list(_global(rebuilt, 'PREGENERATED').keys()), list(data['PREGENERATED'].keys()))
             self.assertEqual(list(_global(rebuilt, 'PREGENERATED')['doi:10.example/b'].keys()), list(data['PREGENERATED']['doi:10.example/b'].keys()))
             self.assertEqual(_global(radar_text(root), 'RADAR_ARCHIVE'), archive)
             self.assertEqual(set(bundle_files(root)), {root/name for name in files if name.endswith('.js')})
             helper = Path(__file__).with_name('public_bundle.cjs')
             node = subprocess.check_output(['node', '-e', 'process.stdout.write(require(process.argv[1]).bundleText(process.argv[2]))', str(helper), tmp], text=True)
-            for name, value in data.items():self.assertEqual(_global(node, name), value)
+            for name, value in data.items():
+                with self.subTest(name=name):
+                    assignment = next(part for part in node.split('\n;\n') if part.startswith(f'window.{name}='))
+                    self.assertEqual(_global(assignment, name), value)
             self.assertEqual(list(_global(node, 'PREGENERATED').keys()), list(data['PREGENERATED'].keys()))
             self.assertEqual(list(_global(node, 'PREGENERATED')['doi:10.example/b'].keys()), list(data['PREGENERATED']['doi:10.example/b'].keys()))
         self.assertEqual(data, untouched)
-        self.assertEqual(build_assets(data, js('RADAR_ARCHIVE', archive), ['// app'], 'body{}'), (files, app, css))
+        self.assertEqual(build_assets(data, js('RADAR_ARCHIVE', archive), [source], 'body{}'), (files, app, css))
 
     def test_first_screen_and_partition_keys(self):
         data = self.payload()
