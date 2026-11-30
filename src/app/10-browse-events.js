@@ -627,7 +627,7 @@
       if (type === 'sidebar') clearSidebarFilters();
       if (type === 'tier') state.clinicalTier = '';
       if (['pub', 'publisher'].includes(type)) { state.publisher = ''; if (!selectedJournals().length && !state.journalTier) state.journal = ''; }
-      if (['journal', 'journals', 'jtier'].includes(type)) { state.journal = ''; state.journals = []; state.journalTier = ''; }
+      if (['journal', 'journals', 'jtier'].includes(type)) { state.journal = ''; state.journals = []; state.journalTier = ''; state.journalTierLegacy = false; }
       if (type === 'range') state.range = defaultRange(state.mode);
       if (type === 'lane') state.lane = 'core';
       if (type === 'minor') state.minor = false;

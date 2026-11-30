@@ -7,7 +7,7 @@ from report_topic_tag_coverage import journal_tiers, public_data, render, summar
 
 class TopicCoverageTests(unittest.TestCase):
     def test_distribution_cooccurrences_and_sample_privacy(self):
-        base = {'journal': 'Circulation', 'doi': '10.9999/fixture'}
+        base = {'journal': 'Heart Rhythm', 'doi': '10.9999/fixture'}
         topics = ['#房颤/电生理', '#AI-ECG', '#影像']
         library = [
             {**base, 'title': 'Public tagged title', 'tags': [*topics, topics[0], 'bad', None]},

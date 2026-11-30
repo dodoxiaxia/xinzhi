@@ -160,7 +160,7 @@ def main():
                 page.goto(base + '?mode=candidates&style=a&range=all', wait_until='networkidle')
                 expect(page.locator('#articlesStream .article-card').first).to_be_visible()
                 check_badges('#articlesStream .article-card', f'{width}: detailed cards')
-                picker = page.locator('[data-qf-jtier-menu="generalMedicine"]')
+                picker = page.locator('[data-qf-jtier-menu="tier1"]')
                 picker.click()
                 pop = page.locator('#qfPop')
                 expect(pop.locator('.journal-metrics-badge, .journal-metrics-details')).to_have_count(0)

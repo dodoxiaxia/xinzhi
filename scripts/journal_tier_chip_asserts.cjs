@@ -1,5 +1,5 @@
 'use strict';
-// Assert journal-tier data is present and renderQuickFilters emits the visible 7-tier menu chips.
+// Assert journal-tier data is present and renderQuickFilters emits the visible 8-tier menu chips.
 // Required by test_weekly_window.cjs so daily.yml pre-release also runs it.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,6 +23,7 @@ const slice = appSrc.slice(start, summaryEnd);
 
 const papers = [
   { id: 'gm', journal: 'The Lancet', cleanJournal: 'The Lancet' },
+  { id: 'gm_open', journal: 'JAMA Network Open', cleanJournal: 'JAMA Network Open' },
   { id: 'clin1', journal: 'Circulation', cleanJournal: 'Circulation' },
   { id: 'clin2', journal: 'Heart Rhythm', cleanJournal: 'Heart Rhythm' },
   { id: 'rev', journal: 'Nature Reviews Cardiology', cleanJournal: 'Nature Reviews Cardiology' },
@@ -87,8 +88,8 @@ assert.ok(ctx.window.XINZHI_JOURNAL_TIERS, 'XINZHI_JOURNAL_TIERS must be defined
 const visibleTiers = ctx.window.XINZHI_JOURNAL_TIERS.tiers || [];
 assert.deepEqual(
   Array.from(visibleTiers.map(t => t.id)),
-  ['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'generalScience', 'nonJournal', 'other'],
-  'visible menu should match the 7-tier order'
+  ['tier1', 'tier2', 'cardioClinical', 'generalMedicine', 'ai', 'basicTranslational', 'nonJournal', 'other'],
+  'visible menu should match the 8-tier order'
 );
 for (const t of visibleTiers) {
   assert.ok(t.id && t.short && t.title, 'visible tier has id/short/title');
@@ -103,8 +104,12 @@ for (const t of visibleTiers) {
     'quick bar should render chip for ' + t.short + '; html=' + html);
   assert.ok(html.includes(t.short), 'quick bar missing label ' + t.short + '; html=' + html);
 }
-assert.ok(!html.includes('data-qf-jtier="review"') && !html.includes('data-qf-jtier="flagship"'),
-  'retired review and flagship chips must not render in quick bar');
+assert.ok(
+  !html.includes('data-qf-jtier="review"') &&
+  !html.includes('data-qf-jtier="flagship"') &&
+  !html.includes('data-qf-jtier="generalScience"'),
+  'retired review, flagship and generalScience chips must not render in quick bar'
+);
 
 // 当前栏目数据无该档文章时隐藏；当前栏目有记录但被时间范围筛空时 chip 仍显示
 ctx.getCurrentDataset = () => papers.filter(p => p.id !== 'nonj');
@@ -122,7 +127,7 @@ ctx.getCurrentDataset = () => papers;
 ctx.window.XINZHI_JOURNAL_TIERS = undefined;
 ctx.renderQuickFilters();
 const missing = el('row').innerHTML;
-assert.ok(!missing.includes('临床') && !missing.includes('综合') && !missing.includes('综科') && !missing.includes('非期刊'),
+assert.ok(!missing.includes('一梯队') && !missing.includes('二梯队') && !missing.includes('临床') && !missing.includes('综合') && !missing.includes('非期刊'),
   'tier chips must not render when XINZHI_JOURNAL_TIERS is missing; html=' + missing);
 
 // 近7天榜：AI 期刊芯片只按期刊名单筛选，并保留期刊清单。
@@ -565,7 +570,7 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
     { id: 'circ', journal: 'Circulation', cleanJournal: 'Circulation', lane: 'cardio', date: '2026-11-18' },
     { id: 'stroke', journal: 'Stroke', cleanJournal: 'Stroke', lane: 'cardio', date: '2026-11-18' },
     { id: 'arxiv', journal: 'arXiv', cleanJournal: 'arXiv', lane: 'aitech', date: '2026-11-18' },
-    { id: 'natMethods', journal: 'Nature Methods', cleanJournal: 'Nature Methods', lane: 'general', date: '2026-11-18' },
+    { id: 'arabSci', journal: 'Arabian Journal for Science and Engineering', cleanJournal: 'Arabian Journal for Science and Engineering', lane: 'general', date: '2026-11-18' },
     { id: 'nejmAi', journal: 'NEJM AI', cleanJournal: 'NEJM AI', lane: 'aimed', date: '2026-11-18' },
     { id: 'npjDm', journal: 'npj Digital Medicine', cleanJournal: 'npj Digital Medicine', lane: 'aimed', date: '2026-11-18' },
     { id: 'jmirCardio', journal: 'JMIR Cardio', cleanJournal: 'JMIR Cardio', lane: 'cardio', date: '2026-11-18' }
@@ -583,8 +588,8 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
   assert.equal(otherMenuBefore[0].pressed, true);
   assert.deepEqual(
     otherMenuBefore.map(r => r.name),
-    ['Stroke', 'arXiv', 'JMIR Cardio', 'Nature Methods'],
-    'legacy other menu lists Stroke, arXiv, JMIR Cardio, Nature Methods before 查看整档'
+    ['Stroke', 'Arabian Journal for Science and Engineering', 'arXiv', 'JMIR Cardio'],
+    'legacy other menu lists Stroke, Arabian Journal for Science and Engineering, arXiv, JMIR Cardio before 查看整档'
   );
 
   clickControl(makeNode('qfPop').innerHTML, 'data-qf-jtier-all', 'other');
@@ -596,13 +601,13 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
   assert.equal(histObj.state && histObj.state.journalTierLegacy, true, 'history.state retains journalTierLegacy=true');
   assert.deepEqual(
     fullLegacyDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id),
-    ['stroke', 'arxiv', 'natMethods', 'jmirCardio'],
-    'legacy other 查看整档 keeps Stroke, arXiv, Nature Methods, JMIR Cardio'
+    ['stroke', 'arxiv', 'arabSci', 'jmirCardio'],
+    'legacy other 查看整档 keeps Stroke, arXiv, Arabian Journal for Science and Engineering, JMIR Cardio'
   );
   const otherMenuAfter = parseMenuRows(makeNode('qfPop').innerHTML);
   assert.deepEqual(
     otherMenuAfter.map(r => r.name),
-    ['arXiv', 'JMIR Cardio', 'Nature Methods', 'Stroke'],
+    ['Arabian Journal for Science and Engineering', 'arXiv', 'JMIR Cardio', 'Stroke'],
     're-rendered legacy other menu keeps legacy members'
   );
   assert.ok(otherMenuAfter.every(r => r.pressed === true), 'all legacy other menu rows show selected after 查看整档');
@@ -631,14 +636,52 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
   assert.ok(!aiMenuAfter.some(r => r.name === 'JMIR Cardio'), 're-rendered legacy ai menu still excludes JMIR Cardio');
   assert.ok(aiMenuAfter.some(r => r.name === 'NEJM AI' && r.pressed) && aiMenuAfter.some(r => r.name === 'npj Digital Medicine' && r.pressed));
 
-  // (c) 可见 ?jtier=other&jvis=1&journal=Nature+Methods 仍走可见口径
-  loadLegacyUrl('?mode=library&jtier=other&jvis=1&journal=Nature+Methods', fullLegacyDataset);
+  // (c) 可见 ?jtier=other&jvis=1&journal=Arabian+Journal+for+Science+and+Engineering 仍走可见口径
+  loadLegacyUrl('?mode=library&jtier=other&jvis=1&journal=' + encodeURIComponent('Arabian Journal for Science and Engineering'), fullLegacyDataset);
   clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'other');
   clickControl(makeNode('qfPop').innerHTML, 'data-qf-jtier-all', 'other');
   assert.equal(clickCtx.state.journalTierLegacy, false);
   assert.equal(new URL(winObj.location.href).searchParams.get('jvis'), '1');
   assert.equal(histObj.state && histObj.state.journalTierLegacy, false);
-  assert.deepEqual(fullLegacyDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['natMethods']);
+  assert.deepEqual(fullLegacyDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['arabSci']);
+
+  // (c2) 旧链接中已迁档的选刊（Nature Methods: other -> basicTranslational）在菜单置顶可取消，且再选 Unknown 时不折叠丢失
+  const migratedOtherDataset = [
+    { id: 'natmeth', journal: 'Nature Methods', cleanJournal: 'Nature Methods', lane: 'general', date: '2026-11-18' },
+    { id: 'unk', journal: 'Unknown', cleanJournal: 'Unknown', lane: 'general', date: '2026-11-18' }
+  ];
+  loadLegacyUrl('?mode=library&jtier=other&jvis=1&journal=' + encodeURIComponent('Nature Methods'), migratedOtherDataset);
+  assert.equal(clickCtx.state.journalTier, 'other');
+  assert.equal(clickCtx.state.journalTierLegacy, false);
+  assert.deepEqual(migratedOtherDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['natmeth']);
+  assert.equal(clickCtx.qfChipVis().tiers.other, true, 'qfChipVis keeps other visible for migrated selected journal');
+
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'other');
+  const migratedMenuBefore = parseMenuRows(makeNode('qfPop').innerHTML);
+  assert.equal(migratedMenuBefore[0].name, 'Nature Methods', 'migrated selected journal Nature Methods stays in menu and pinned first');
+  assert.equal(migratedMenuBefore[0].pressed, true, 'migrated selected journal shows pressed=true');
+  assert.ok(migratedMenuBefore.some(r => r.name === 'Unknown' && r.pressed === false));
+
+  // Clicking Nature Methods cancels it cleanly
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'Nature Methods');
+  assert.deepEqual(Array.from(clickCtx.selectedJournals()), []);
+  assert.equal(clickCtx.state.journalTier, '');
+
+  // Reload migrated URL, open other menu, check Unknown -> must NOT collapse to whole-tier and drop Nature Methods
+  loadLegacyUrl('?mode=library&jtier=other&jvis=1&journal=' + encodeURIComponent('Nature Methods'), migratedOtherDataset);
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'other');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'Unknown');
+  assert.equal(clickCtx.state.journalTier, 'other');
+  assert.equal(clickCtx.state.journalTierLegacy, false);
+  assert.deepEqual(Array.from(clickCtx.selectedJournals()), ['Nature Methods', 'Unknown'],
+    'selecting sole in-tier member Unknown does not fold away migrated Nature Methods');
+  const migratedUrlAfter = new URL(winObj.location.href);
+  assert.equal(migratedUrlAfter.searchParams.get('jtier'), 'other');
+  assert.equal(migratedUrlAfter.searchParams.get('jvis'), '1');
+  const urlSelectedAfter = clickCtx.readStateFromUrl(migratedUrlAfter.search).journals;
+  assert.deepEqual(Array.from(urlSelectedAfter), ['Nature Methods', 'Unknown'],
+    'URL journals parameter retains Nature Methods and Unknown after picking Unknown');
+  assert.deepEqual(migratedOtherDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['natmeth', 'unk']);
 
   // (d) 栏目只有历史 other 成员（Stroke、arXiv）时，旧 ?jtier=other 链接入口仍可见并可打开菜单
   const legacyOtherOnlyDataset = [
@@ -667,6 +710,49 @@ assert.deepEqual(Array.from(favCtx.state.favoriteJournals), [], 'clicking #favor
   // 对照：同一栏目下若访问可见 ?jtier=other&jvis=1，则 other 入口按可见口径隐藏
   loadLegacyUrl('?mode=library&jtier=other&jvis=1', legacyOtherOnlyDataset);
   assert.equal(clickCtx.qfChipVis().tiers.other, false, 'visible ?jtier=other&jvis=1 hides other when column has only Stroke/arXiv');
+
+  // (e) 同档零篇刊显式勾选不误触发整档折叠（live2 每日精选反例）：
+  // 栏目 tier1 present 仅 NEJM、JAMA（The Lancet 为 0 篇）：
+  // ① 选 NEJM + JAMA → 恰好覆盖全部 n>0 本档刊，折叠为整档 ?jtier=tier1
+  // ② 依次多选 The Lancet（0 篇）、NEJM、JAMA → 保留三刊，不折叠成整档
+  const live2CuratedDataset = [
+    { id: 'nejm', journal: 'New England Journal of Medicine', cleanJournal: 'New England Journal of Medicine', lane: 'general', date: '2026-11-18' },
+    { id: 'jama', journal: 'JAMA', cleanJournal: 'JAMA', lane: 'general', date: '2026-11-18' }
+  ];
+
+  // ① present = {NEJM, JAMA}, pick NEJM + JAMA -> folds to whole tier1
+  loadLegacyUrl('?mode=curated', live2CuratedDataset);
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'tier1');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'New England Journal of Medicine');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'JAMA');
+  assert.equal(clickCtx.state.journalTier, 'tier1');
+  assert.deepEqual(Array.from(clickCtx.selectedJournals()), [], 'selecting all n>0 tier1 journals (NEJM + JAMA) folds to whole tier');
+  const foldedTier1Url = new URL(winObj.location.href);
+  assert.equal(foldedTier1Url.searchParams.get('jtier'), 'tier1');
+  assert.equal(foldedTier1Url.searchParams.has('journal'), false);
+  assert.equal(foldedTier1Url.searchParams.has('journals'), false);
+  assert.deepEqual(live2CuratedDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['nejm', 'jama']);
+
+  // ② pick zero-paper The Lancet, then NEJM, then JAMA -> must retain all 3 journals without folding
+  loadLegacyUrl('?mode=curated', live2CuratedDataset);
+  clickControl(makeNode('qfChipRow').innerHTML, 'data-qf-jtier-menu', 'tier1');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'The Lancet');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'New England Journal of Medicine');
+  clickControl(makeNode('qfJournalList').innerHTML || makeNode('qfPop').innerHTML, 'data-qf-pick-journal', 'JAMA');
+  assert.equal(clickCtx.state.journalTier, 'tier1');
+  assert.deepEqual(
+    Array.from(clickCtx.selectedJournals()),
+    ['The Lancet', 'New England Journal of Medicine', 'JAMA'],
+    'explicitly picking 0-paper Lancet + NEJM + JAMA must not fold into whole tier1'
+  );
+  const multiTier1Url = new URL(winObj.location.href);
+  assert.equal(multiTier1Url.searchParams.get('jtier'), 'tier1');
+  assert.deepEqual(
+    Array.from(clickCtx.readStateFromUrl(multiTier1Url.search).journals),
+    ['The Lancet', 'New England Journal of Medicine', 'JAMA'],
+    'URL retains all three picked journals including 0-paper The Lancet'
+  );
+  assert.deepEqual(live2CuratedDataset.filter(clickCtx.paperMatchesJournalFilter).map(p => p.id), ['nejm', 'jama']);
 }
 
 console.log('journal tier chip contracts passed');

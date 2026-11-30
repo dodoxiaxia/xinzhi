@@ -248,19 +248,19 @@ async function main() {
     assert((await page.locator('#qfSummary').innerText()).includes('#房颤/电生理'), 'Summary shows selected topic chips');
 
     // The tier's adjacent caret still opens the journal picker without applying the tier.
-    const generalTier = page.locator('[data-qf-jtier="generalMedicine"]');
-    await page.locator('[data-qf-jtier-menu="generalMedicine"]').click();
+    const tier1Chip = page.locator('[data-qf-jtier="tier1"]');
+    await page.locator('[data-qf-jtier-menu="tier1"]').click();
     await page.locator('#qfJournalSearch').waitFor();
-    assert.equal(await generalTier.getAttribute('aria-pressed'), 'false');
+    assert.equal(await tier1Chip.getAttribute('aria-pressed'), 'false');
     assert.equal(await page.locator('#articlesStream article[data-paper-id]').count(), 2);
     await page.locator('#qfPop [data-qf-close]').click();
-    // Cross-axis AND with jtier=generalMedicine -> keeps only NEJM AF paper
-    await generalTier.click();
+    // Cross-axis AND with jtier=tier1 -> keeps only NEJM AF paper
+    await tier1Chip.click();
     assert.equal(await page.locator('#articlesStream article[data-paper-id]').count(), 1, 'Topic OR intersects with jtier via AND');
     assert.equal(await page.locator('#articlesStream article[data-paper-id]').first().getAttribute('data-paper-id'), 'cur-af-1');
 
     // Clear jtier, test 未分类 mutex with specific tags
-    await page.locator('[data-qf-jtier="generalMedicine"]').click();
+    await page.locator('[data-qf-jtier="tier1"]').click();
     await page.locator('[data-qf="topic"]').click();
     await page.locator('[data-qf-topic-unclassified]').click();
     assert.equal(await page.locator('#articlesStream article[data-paper-id]').count(), 1, 'Uncategorized matches only untagged paper');
@@ -294,7 +294,7 @@ async function main() {
     await page.locator('[data-qf-topic-all]').click();
 
     // URL serialization, legacy ?tag=, reload, unknown tag, and browser back/forward popstate
-    await page.goto(origin + '/?mode=candidates&tags=' + encodeURIComponent('#房颤/电生理,#AI-ECG') + '&jtier=generalMedicine');
+    await page.goto(origin + '/?mode=candidates&tags=' + encodeURIComponent('#房颤/电生理,#AI-ECG') + '&jtier=tier1');
     await page.locator('#articlesStream article[data-paper-id]').first().waitFor();
     assert.equal(await page.locator('#articlesStream article[data-paper-id]').count(), 2, 'Multi-tag + jtier URL filters candidates on load');
     await page.reload();
@@ -333,7 +333,7 @@ async function main() {
           return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 20)));
         }), 'radar results must not be covered at ' + width);
       };
-      for (const trigger of ['#qfScopeBtn', '[data-qf="topic"]', '[data-qf="more"]', '[data-qf-jtier-menu="generalMedicine"]']) {
+      for (const trigger of ['#qfScopeBtn', '[data-qf="topic"]', '[data-qf="more"]', '[data-qf-jtier-menu="tier1"]']) {
         await page.locator(trigger).click();
         await pop.waitFor();
         assert.equal(await page.locator('#qfBackdrop').isVisible(), false, 'radar must not dim the list');

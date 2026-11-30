@@ -50,14 +50,37 @@
 
   const JOURNAL_TIERS = [
     {
+      id: 'tier1',
+      short: '一梯队',
+      title: '第一梯队',
+      names: [
+        'New England Journal of Medicine',
+        'The Lancet',
+        'JAMA',
+        'The BMJ',
+        'Science',
+        'Nature'
+      ],
+      suggested: []
+    },
+    {
+      id: 'tier2',
+      short: '二梯队',
+      title: '第二梯队',
+      names: [
+        'European Heart Journal',
+        'JACC',
+        'Circulation',
+        'JAMA Cardiology',
+        'Nature Medicine'
+      ],
+      suggested: []
+    },
+    {
       id: 'cardioClinical',
       short: '临床',
       title: '心血管临床',
       names: [
-        'Circulation',
-        'JACC',
-        'JAMA Cardiology',
-        'European Heart Journal',
         'Circulation: Cardiovascular Interventions',
         'Circulation: Heart Failure',
         'Circulation: Genomic and Precision Medicine',
@@ -130,7 +153,9 @@
         'International Journal of Stroke',
         'European Journal of Cardio-Thoracic Surgery',
         'Journal of Stroke',
-        'European Stroke Journal'
+        'European Stroke Journal',
+        // other-audit 归入心血管临床
+        'Journal of NeuroInterventional Surgery'
       ],
       suggested: []
     },
@@ -139,11 +164,6 @@
       short: '综合',
       title: '综合医学',
       names: [
-        'The Lancet',
-        'New England Journal of Medicine',
-        'JAMA',
-        'The BMJ',
-        'Nature Medicine',
         'JAMA Network Open',
         'JAMA Internal Medicine',
         'Annals of Internal Medicine',
@@ -160,7 +180,56 @@
         'BMC Medicine',
         'Medical Journal of Australia',
         // config/journal-metrics.json 中 0 篇但明确属于综合医学的期刊
-        'BMJ Open'
+        'BMJ Open',
+        // other-audit 归入综合医学
+        'The Lancet Diabetes & Endocrinology',
+        'The Lancet Global Health',
+        'The Lancet Neurology',
+        'The Lancet Public Health',
+        'The Lancet Primary Care',
+        'JAMA Health Forum',
+        'NEJM Catalyst',
+        '中华外科杂志',
+        '中华结核和呼吸杂志',
+        'Diagnostics',
+        'JAMA Ophthalmology',
+        'JAMA Surgery',
+        'Journal of Clinical Medicine',
+        '中华医学教育杂志',
+        '中华普外科手术学杂志（电子版）',
+        'Archivos de Bronconeumología',
+        'European Journal of Clinical Nutrition',
+        'Frontiers in Medicine',
+        'JAMA Neurology',
+        'JAMA Oncology',
+        'JAMA Otolaryngology-Head & Neck Surgery',
+        'JAMA Psychiatry',
+        'Journal of Thoracic Disease',
+        'Leukemia',
+        'Medicina',
+        'Medicine',
+        'npj Gut and Liver',
+        'npj Health Systems',
+        'Postgraduate Medical Journal',
+        'The Lancet Healthy Longevity',
+        'The Lancet Rheumatology',
+        '中华传染病杂志',
+        '中华健康管理学杂志',
+        '中华儿科杂志',
+        '中华口腔医学杂志',
+        '中华围产医学杂志',
+        '中华放射肿瘤学杂志',
+        '中华消化外科杂志',
+        '中华病理学杂志',
+        '中华眼科杂志',
+        '中华精神科杂志',
+        '中华胸部外科电子杂志',
+        '中华腔镜泌尿外科杂志（电子版）',
+        '中华药械研究与临床',
+        '中华行为医学与脑科学杂志',
+        '中国卫生政策研究',
+        '中国小儿急救医学',
+        '国际麻醉学与复苏杂志'
       ],
       suggested: []
     },
@@ -197,7 +266,17 @@
         'JMIR Cardio',
         // config/extra_feeds.json 中 0 篇但明确属于数字健康/AI医疗的订阅刊
         'Cardiovascular Digital Health Journal',
-        'Digital Health'
+        'Digital Health',
+        // other-audit 归入 AI
+        'Intelligent Systems with Applications',
+        'Nature Computational Science',
+        'Computers in Biology and Medicine',
+        'Information Fusion',
+        'International Journal of Telemedicine and Applications',
+        'Neural Computing and Applications',
+        'Science Robotics',
+        '中国科学：信息科学',
+        '计算机辅助设计与图形学学报'
       ],
       suggested: []
     },
@@ -211,21 +290,37 @@
         'Cardiovascular Research',
         'Nature Cardiovascular Research',
         'Arteriosclerosis, Thrombosis, and Vascular Biology',
-        'American Journal of Physiology - Heart and Circulatory Physiology'
-      ],
-      suggested: []
-    },
-    {
-      id: 'generalScience',
-      short: '综科',
-      title: '综合科学',
-      names: [
-        'Nature',
-        'Science',
+        'American Journal of Physiology - Heart and Circulatory Physiology',
+        // 原综合科学档并入
         'Nature Communications',
         'Scientific Reports',
         'Science Advances',
-        'PNAS'
+        'PNAS',
+        // other-audit 归入基础与转化
+        'Nature Biomedical Engineering',
+        'Nature Reviews Psychology',
+        'Nature Cancer',
+        'Nature Reviews Bioengineering',
+        'Cell Reports Medicine',
+        'Nature Methods',
+        'Nature Reviews Cancer',
+        'Nature Reviews Gastroenterology & Hepatology',
+        'Nature Biotechnology',
+        'Nature Human Behaviour',
+        'Nature Reviews Neurology',
+        'eLife',
+        'Frontiers in Physiology',
+        'Life',
+        'National Science Review',
+        'Nature Electronics',
+        'Nature Materials',
+        'Nature Mental Health',
+        'Nature Metabolism',
+        'Nature Microbiology',
+        'Nature Protocols',
+        'Nature Reviews Clinical Oncology',
+        'Nature Reviews Urology',
+        'PNAS Nexus'
       ],
       suggested: []
     },
@@ -252,7 +347,13 @@
         'nejm系列',
         'AI评论',
         '博客与评论',
-        'Springer图书'
+        'Springer图书',
+        // other-audit 归入非期刊
+        'AI Agent Trends',
+        'AI Co-Clinician',
+        'Clinician of the Future',
+        'State of Generative AI',
+        '医学信息学研究稿'
       ],
       suggested: []
     },
@@ -260,12 +361,16 @@
       id: 'other',
       short: '其他',
       title: '其他期刊',
-      names: [],
+      names: [
+        'Arabian Journal for Science and Engineering',
+        'Technological Forecasting and Social Change',
+        'Unknown'
+      ],
       suggested: []
     }
   ];
 
-  // 退役可见档：仅用于兼容已发出的旧链接（如 ?jtier=review、?jtier=flagship&jvis=1），不在顶栏渲染。
+  // 退役可见档：仅用于兼容已发出的旧链接（如 ?jtier=review、?jtier=flagship&jvis=1、?jtier=generalScience），不在顶栏渲染。
   const RETIRED_VISIBLE_TIERS = [
     {
       id: 'review',
@@ -282,6 +387,19 @@
       names: [
         'Science',
         'Nature'
+      ]
+    },
+    {
+      id: 'generalScience',
+      short: '综科',
+      title: '综合科学（旧链接）',
+      names: [
+        'Nature',
+        'Science',
+        'Nature Communications',
+        'Scientific Reports',
+        'Science Advances',
+        'PNAS'
       ]
     }
   ];
@@ -665,6 +783,8 @@
     ['JAMA Intern Med', 'JAMA Internal Medicine'],
     ['Ann Intern Med', 'Annals of Internal Medicine'],
     ['NEJM Evid', 'NEJM Evidence'],
+    ['Lancet Primary Care', 'The Lancet Primary Care'],
+    ['Lancet Rheumatology', 'The Lancet Rheumatology'],
 
     // AI 期刊
     ['Lancet Digital Health', 'The Lancet Digital Health'],
@@ -697,9 +817,94 @@
     ['Science Magazine', 'Science'],
     ['Science Advances: ToC', 'Science Advances'],
     ['Sci Adv', 'Science Advances'],
-    ['PNAS-current', 'PNAS']
+    ['PNAS-current', 'PNAS'],
+
+    // 同步 enrich_metadata.py 无歧义缩写与中英双语别名
+    ['NEJM Catal Innov Care Deliv', 'NEJM Catalyst'],
+    ['NEJM Catalyst Innovations in Care Delivery', 'NEJM Catalyst'],
+    ['Lancet Diabetes & Endocrinology', 'The Lancet Diabetes & Endocrinology'],
+    ['Lancet Diabetes Endocrinol', 'The Lancet Diabetes & Endocrinology'],
+    ['Lancet Global Health', 'The Lancet Global Health'],
+    ['Lancet Glob Health', 'The Lancet Global Health'],
+    ['Lancet Neurology', 'The Lancet Neurology'],
+    ['Lancet Neurol', 'The Lancet Neurology'],
+    ['Lancet Public Health', 'The Lancet Public Health'],
+    ['Lancet Healthy Longevity', 'The Lancet Healthy Longevity'],
+    ['Nat Biomed Eng', 'Nature Biomedical Engineering'],
+    ['Nat Biotechnol', 'Nature Biotechnology'],
+    ['Nat Cancer', 'Nature Cancer'],
+    ['Nat Comput Sci', 'Nature Computational Science'],
+    ['Nat Electron', 'Nature Electronics'],
+    ['Nat Hum Behav', 'Nature Human Behaviour'],
+    ['Nat Mater', 'Nature Materials'],
+    ['Nat Ment Health', 'Nature Mental Health'],
+    ['Nat Metab', 'Nature Metabolism'],
+    ['Nat Methods', 'Nature Methods'],
+    ['Nat Microbiol', 'Nature Microbiology'],
+    ['Nat Protoc', 'Nature Protocols'],
+    ['Nat Rev Bioeng', 'Nature Reviews Bioengineering'],
+    ['Nat Rev Cancer', 'Nature Reviews Cancer'],
+    ['Nat Rev Clin Oncol', 'Nature Reviews Clinical Oncology'],
+    ['Nat Rev Gastroenterol Hepatol', 'Nature Reviews Gastroenterology & Hepatology'],
+    ['Nat Rev Neurol', 'Nature Reviews Neurology'],
+    ['Nat Rev Psychol', 'Nature Reviews Psychology'],
+    ['Nat Rev Urol', 'Nature Reviews Urology'],
+    ['Sci Robot', 'Science Robotics'],
+    ['JAMA Surg', 'JAMA Surgery'],
+    ['JAMA Ophthalmol', 'JAMA Ophthalmology'],
+    ['JAMA Neurol', 'JAMA Neurology'],
+    ['JAMA Oncol', 'JAMA Oncology'],
+    ['JAMA Otolaryngol Head Neck Surg', 'JAMA Otolaryngology-Head & Neck Surgery'],
+    ['Cell Rep Med', 'Cell Reports Medicine'],
+    ['J Neurointerv Surg', 'Journal of NeuroInterventional Surgery'],
+    ['Natl Sci Rev', 'National Science Review'],
+    ['Comput Biol Med', 'Computers in Biology and Medicine'],
+    ['Eur J Clin Nutr', 'European Journal of Clinical Nutrition'],
+    ['J Clin Med', 'Journal of Clinical Medicine'],
+    ['J Thorac Dis', 'Journal of Thoracic Disease'],
+    ['Postgrad Med J', 'Postgraduate Medical Journal'],
+    ['Arch Bronconeumol', 'Archivos de Bronconeumología'],
+    ['Archivos de Bronconeumologia', 'Archivos de Bronconeumología'],
+    ['Medicine (Baltimore)', 'Medicine'],
+    ['Medicina (Kaunas)', 'Medicina'],
+    ['Diagnostics (Basel)', 'Diagnostics'],
+    ['Life (Basel)', 'Life'],
+    ['Zhonghua Wai Ke Za Zhi (中华外科杂志)', '中华外科杂志'],
+    ['Zhonghua Wai Ke Za Zhi', '中华外科杂志'],
+    ['Zhonghua Jie He He Hu Xi Za Zhi (中华结核和呼吸杂志)', '中华结核和呼吸杂志'],
+    ['Zhonghua Jie He He Hu Xi Za Zhi', '中华结核和呼吸杂志'],
+    ['Zhonghua Er Ke Za Zhi (中华儿科杂志)', '中华儿科杂志'],
+    ['Zhonghua Er Ke Za Zhi', '中华儿科杂志'],
+    ['Zhonghua Kou Qiang Yi Xue Za Zhi (中华口腔医学杂志)', '中华口腔医学杂志'],
+    ['Zhonghua Kou Qiang Yi Xue Za Zhi', '中华口腔医学杂志'],
+    ['Zhonghua Wei Chan Yi Xue Za Zhi (中华围产医学杂志)', '中华围产医学杂志'],
+    ['Zhonghua Wei Chan Yi Xue Za Zhi', '中华围产医学杂志'],
+    ['Zhonghua Chuan Ran Bing Za Zhi (中华传染病杂志)', '中华传染病杂志'],
+    ['Zhonghua Chuan Ran Bing Za Zhi', '中华传染病杂志'],
+    ['Zhonghua Bing Li Xue Za Zhi (中华病理学杂志)', '中华病理学杂志'],
+    ['Zhonghua Bing Li Xue Za Zhi', '中华病理学杂志'],
+    ['Zhonghua Yan Ke Za Zhi (中华眼科杂志)', '中华眼科杂志'],
+    ['Zhonghua Yan Ke Za Zhi', '中华眼科杂志'],
+    ['Zhonghua Jing Shen Ke Za Zhi (中华精神科杂志)', '中华精神科杂志'],
+    ['Zhonghua Jing Shen Ke Za Zhi', '中华精神科杂志'],
+    ['Zhonghua Fang She Zhong Liu Xue Za Zhi (中华放射肿瘤学杂志)', '中华放射肿瘤学杂志'],
+    ['Zhonghua Fang She Zhong Liu Xue Za Zhi', '中华放射肿瘤学杂志'],
+    ['Zhonghua Xiao Hua Wai Ke Za Zhi (中华消化外科杂志)', '中华消化外科杂志'],
+    ['Zhonghua Xiao Hua Wai Ke Za Zhi', '中华消化外科杂志'],
+    ['Zhonghua Yi Xue Jiao Yu Za Zhi (中华医学教育杂志)', '中华医学教育杂志'],
+    ['Zhonghua Yi Xue Jiao Yu Za Zhi', '中华医学教育杂志'],
+    ['Zhonghua Jian Kang Guan Li Xue Za Zhi (中华健康管理学杂志)', '中华健康管理学杂志'],
+    ['Zhonghua Jian Kang Guan Li Xue Za Zhi', '中华健康管理学杂志'],
+    ['Zhonghua Xing Wei Yi Xue Yu Nao Ke Xue Za Zhi (中华行为医学与脑科学杂志)', '中华行为医学与脑科学杂志'],
+    ['Zhonghua Xing Wei Yi Xue Yu Nao Ke Xue Za Zhi', '中华行为医学与脑科学杂志'],
+    ['Scientia Sinica Informationis', '中国科学：信息科学'],
+    ['中国科学(信息科学)', '中国科学：信息科学']
   ];
   const JOURNAL_ALIASES = Object.create(null);
+
+  // <generated:journal-order>
+  const JOURNAL_ORDER_META = {"Circulation":["Circulation",41.4],"JACC":["JACC",22.3],"JAMA Cardiology":["JAMA",15.2],"European Heart Journal":["European Heart Journal",43.5],"Circulation: Cardiovascular Interventions":["Circulation",7.2],"Circulation: Heart Failure":["Circulation",8.3],"Circulation: Genomic and Precision Medicine":["Circulation",6.1],"Circulation: Cardiovascular Imaging":["Circulation",9.1],"Circulation: Cardiovascular Quality and Outcomes":["Circulation",6.9],"JACC: Case Reports":["JACC",null],"JACC: Cardiovascular Interventions":["JACC",12.7],"JACC: Advances":["JACC",5.5],"JACC: Heart Failure":["JACC",11.9],"JACC: Cardiovascular Imaging":["JACC",19],"JACC: Clinical Electrophysiology":["JACC",7.2],"JACC Asia":["JACC",6.1],"European Heart Journal - Cardiovascular Imaging":["European Heart Journal",6.1],"European Heart Journal - Cardiovascular Pharmacotherapy":["European Heart Journal",8.2],"European Heart Journal Supplements":["European Heart Journal",2.7],"Heart Rhythm":["Heart Rhythm",7.0],"Heart Rhythm O2":["Heart Rhythm",2.8],"Journal of the American Heart Association":["Journal of the American Heart Association",6.0],"Heart":["BMJ",4.5],"Europace":["Europace",10.2],"Nature Reviews Cardiology":["Nature",50.2],"Stroke":["Stroke",11.1],"Cardiovascular Diabetology":["Cardiovascular Diabetology",15.6],"Journal of Cardiovascular Electrophysiology":["Journal of Cardiovascular Electrophysiology",2.4],"European Journal of Heart Failure":["European Journal of Heart Failure",10.7],"Hypertension":["Hypertension",9.8],"Circulation: Arrhythmia and Electrophysiology":["Circulation",9.3],"Catheterization and Cardiovascular Interventions":["Catheterization and Cardiovascular Interventions",1.9],"American Journal of Cardiology":["American Journal of Cardiology",2.5],"Heart, Lung and Circulation":["Heart, Lung and Circulation",2.5],"International Journal of Cardiology":["International Journal of Cardiology",3.3],"Frontiers in Cardiovascular Medicine":["Frontiers in Cardiovascular Medicine",3.0],"EuroIntervention":["EuroIntervention",9.2],"European Journal of Preventive Cardiology":["European Journal of Preventive Cardiology",10.0],"American Heart Journal":["American Heart Journal",3.4],"Cardiovascular Revascularization Medicine":["Cardiovascular Revascularization Medicine",2.3],"Progress in Cardiovascular Diseases":["Progress in Cardiovascular Diseases",10.6],"Atherosclerosis":["Atherosclerosis",7.1],"Journal of the American Society of Echocardiography":["Journal of the American Society of Echocardiography",8.3],"Open Heart":["BMJ",3.1],"Clinical Research in Cardiology":["Clinical Research in Cardiology",3.4],"Journal of Stroke and Cerebrovascular Diseases":["Journal of Stroke and Cerebrovascular Diseases",2.1],"Circulation Journal":["Circulation Journal",5.8],"Journal of Hypertension":["Journal of Hypertension",5.7],"Stroke: Vascular and Interventional Neurology":["Stroke",3.1],"中华心血管病杂志":["中华系列",null],"European Heart Journal: Acute Cardiovascular Care":["European Heart Journal",7.8],"Global Heart":["Global Heart",5.7],"Journal of Cardiac Failure":["Journal of Cardiac Failure",10.0],"Journal of Thoracic and Cardiovascular Surgery":["Journal of Thoracic and Cardiovascular Surgery",4.7],"ESC Heart Failure":["ESC Heart Failure",3.8],"Hypertension Research":["Hypertension Research",5.0],"Journal of Cardiovascular Computed Tomography":["Journal of Cardiovascular Computed Tomography",5.4],"Clinical Cardiology":["Clinical Cardiology",2.8],"Trends in Cardiovascular Medicine":["Trends in Cardiovascular Medicine",8.6],"American Journal of Hypertension":["American Journal of Hypertension",2.9],"Canadian Journal of Cardiology":["Canadian Journal of Cardiology",5.7],"Journal of Arrhythmia":["Journal of Arrhythmia",1.9],"BMC Cardiovascular Disorders":["BMC Cardiovascular Disorders",3.1],"European Heart Journal - Quality of Care and Clinical Outcomes":["European Heart Journal",5.6],"Journal of Cardiovascular Magnetic Resonance":["Journal of Cardiovascular Magnetic Resonance",5.0],"Pacing and Clinical Electrophysiology":["Pacing and Clinical Electrophysiology",1.3],"Radiology: Cardiothoracic Imaging":["Radiology",4.5],"Stroke and Vascular Neurology":["BMJ",4.8],"npj Cardiovascular Health":["npj",null],"实用心脑肺血管病杂志":["实用心脑肺血管病杂志",null],"IJC Heart & Vasculature":["International Journal of Cardiology",2.9],"Journal of Human Hypertension":["Journal of Human Hypertension",3.3],"International Journal of Stroke":["International Journal of Stroke",6.9],"European Journal of Cardio-Thoracic Surgery":["European Journal of Cardio-Thoracic Surgery",3.5],"Journal of Stroke":["Journal of Stroke",11.0],"European Stroke Journal":["European Stroke Journal",5.2],"The Lancet":["The Lancet",109.0],"New England Journal of Medicine":["NEJM",85.0],"JAMA":["JAMA",65.4],"The BMJ":["BMJ",55.1],"Nature Medicine":["Nature",52.3],"JAMA Network Open":["JAMA",11.7],"JAMA Internal Medicine":["JAMA",26.3],"Annals of Internal Medicine":["Annals of Internal Medicine",17.3],"eClinicalMedicine":["The Lancet",12.8],"Communications Medicine":["Communications",7.4],"Nature Health":["Nature",null],"NEJM Evidence":["NEJM",11.6],"PLOS Medicine":["PLOS",9.9],"中国全科医学":["中国全科医学",null],"BMJ Evidence-Based Medicine":["BMJ",12.7],"中华内科杂志":["中华系列",null],"中华医学杂志":["中华系列",null],"BMJ Medicine":["BMJ",9.4],"BMC Medicine":["BMC Medicine",8.7],"Medical Journal of Australia":["Medical Journal of Australia",7.0],"BMJ Open":["BMJ",2.5],"NEJM AI":["NEJM",null],"The Lancet Digital Health":["The Lancet",25.7],"npj Digital Medicine":["npj",18.0],"Nature Machine Intelligence":["Nature",29.8],"JMIR":["JMIR",8.2],"JMIR AI":["JMIR",6.1],"JMIR Biomedical Engineering":["JMIR",null],"JMIR Medical Informatics":["JMIR",5],"Journal of the American Medical Informatics Association":["JAMIA",7.1],"European Heart Journal - Digital Health":["European Heart Journal",5.3],"BMJ Digital Health & AI":["BMJ",null],"npj Artificial Intelligence":["npj",null],"International Journal of Medical Informatics":["International Journal of Medical Informatics",5.0],"BMC Medical Informatics and Decision Making":["BMC Medical Informatics and Decision Making",5.5],"Frontiers in Digital Health":["Frontiers in Digital Health",5.2],"Intelligent Medicine":["Intelligent Medicine",7.8],"Informatics in Medicine Unlocked":["Informatics in Medicine Unlocked",null],"Journal of Biomedical Informatics":["Journal of Biomedical Informatics",5.9],"Journal of Imaging Informatics in Medicine":["Journal of Imaging Informatics in Medicine",3.1],"Artificial Intelligence":["Artificial Intelligence",4.7],"PLOS Digital Health":["PLOS",7.7],"JAMIA Open":["JAMIA",4.7],"Radiology: Artificial Intelligence":["Radiology",20.1],"Artificial Intelligence in Medicine":["Artificial Intelligence in Medicine",7.8],"BMJ Health & Care Informatics":["BMJ",6.2],"JMIR Cardio":["JMIR",2.4],"Cardiovascular Digital Health Journal":["Cardiovascular Digital Health Journal",3.6],"Digital Health":["Digital Health",3.9],"Circulation Research":["Circulation",18],"JACC: Basic to Translational Science":["JACC",8.4],"Cardiovascular Research":["Cardiovascular Research",12.5],"Nature Cardiovascular Research":["Nature",12.6],"Arteriosclerosis, Thrombosis, and Vascular Biology":["Arteriosclerosis, Thrombosis, and Vascular Biology",8.8],"American Journal of Physiology - Heart and Circulatory Physiology":["American Journal of Physiology - Heart and Circulatory Physiology",3.9],"Nature":["Nature",56.1],"Science":["Science",47.3],"Nature Communications":["Nature",18.1],"Scientific Reports":["Scientific Reports",4.9],"Science Advances":["Science",13.9],"PNAS":["PNAS",9.5],"Nature Biomedical Engineering":["Nature",26.3],"npj Health Systems":["npj",null],"Nature Reviews Psychology":["Nature",22],"Nature Cancer":["Nature",28],"Intelligent Systems with Applications":["Intelligent Systems with Applications",5.5],"The Lancet Diabetes & Endocrinology":["The Lancet",36.3],"The Lancet Global Health":["The Lancet",22.5],"The Lancet Neurology":["The Lancet",54.6],"The Lancet Public Health":["The Lancet",26.5],"Nature Computational Science":["Nature",20.3],"Nature Reviews Bioengineering":["Nature",42.7],"The Lancet Primary Care":["The Lancet",null],"Cell Reports Medicine":["Cell Reports Medicine",14.0],"JAMA Health Forum":["JAMA",12.5],"Journal of NeuroInterventional Surgery":["BMJ",4.5],"Nature Methods":["Nature",28.2],"Nature Reviews Cancer":["Nature",60.7],"Nature Reviews Gastroenterology & Hepatology":["Nature",57.5],"NEJM Catalyst":["NEJM",4.4],"中华外科杂志":["中华系列",null],"中华结核和呼吸杂志":["中华系列",null],"Diagnostics":["Diagnostics",3.8],"JAMA Ophthalmology":["JAMA",10.5],"JAMA Surgery":["JAMA",15.6],"Journal of Clinical Medicine":["Journal of Clinical Medicine",3.3],"Nature Biotechnology":["Nature",44.5],"Nature Human Behaviour":["Nature",18.8],"Nature Reviews Neurology":["Nature",36.9],"中华医学教育杂志":["中华系列",null],"中华普外科手术学杂志（电子版）":["中华系列",null],"Archivos de Bronconeumología":["Archivos de Bronconeumología",8.7],"Computers in Biology and Medicine":["Computers in Biology and Medicine",null],"eLife":["eLife",null],"European Journal of Clinical Nutrition":["European Journal of Clinical Nutrition",3.2],"Frontiers in Medicine":["Frontiers in Medicine",3.6],"Frontiers in Physiology":["Frontiers in Physiology",4.3],"Information Fusion":["Information Fusion",17.4],"International Journal of Telemedicine and Applications":["International Journal of Telemedicine and Applications",2.2],"JAMA Neurology":["JAMA",23.6],"JAMA Oncology":["JAMA",23.9],"JAMA Otolaryngology-Head & Neck Surgery":["JAMA",7],"JAMA Psychiatry":["JAMA",18],"Journal of Thoracic Disease":["Journal of Thoracic Disease",2.3],"Leukemia":["Leukemia",8.8],"Life":["Life",3.9],"Medicina":["Medicina",2.9],"Medicine":["Medicine",2],"National Science Review":["National Science Review",18.1],"Nature Electronics":["Nature",42.3],"Nature Materials":["Nature",38],"Nature Mental Health":["Nature",9.3],"Nature Metabolism":["Nature",27.5],"Nature Microbiology":["Nature",18.7],"Nature Protocols":["Nature",18.4],"Nature Reviews Clinical Oncology":["Nature",94.6],"Nature Reviews Urology":["Nature",13.6],"Neural Computing and Applications":["Neural Computing and Applications",null],"npj Gut and Liver":["npj",null],"PNAS Nexus":["PNAS",4.8],"Postgraduate Medical Journal":["Postgraduate Medical Journal",3.7],"Science Robotics":["Science",25.5],"The Lancet Healthy Longevity":["The Lancet",20.5],"The Lancet Rheumatology":["The Lancet",29.5],"中华传染病杂志":["中华系列",null],"中华健康管理学杂志":["中华系列",null],"中华儿科杂志":["中华系列",null],"中华口腔医学杂志":["中华系列",null],"中华围产医学杂志":["中华系列",null],"中华放射肿瘤学杂志":["中华系列",null],"中华消化外科杂志":["中华系列",null],"中华病理学杂志":["中华系列",null],"中华眼科杂志":["中华系列",null],"中华精神科杂志":["中华系列",null],"中华胸部外科电子杂志":["中华系列",null],"中华腔镜泌尿外科杂志（电子版）":["中华系列",null],"中华药械研究与临床":["中华系列",null],"中华行为医学与脑科学杂志":["中华系列",null],"中国卫生政策研究":["中国卫生政策研究",null],"中国小儿急救医学":["中国小儿急救医学",null],"中国科学：信息科学":["中国科学：信息科学",null],"国际麻醉学与复苏杂志":["国际麻醉学与复苏杂志",null],"计算机辅助设计与图形学学报":["计算机辅助设计与图形学学报",null]};
+  // </generated:journal-order>
 
   const nameToTier = Object.create(null);
   const nameToCanon = Object.create(null);
@@ -779,6 +984,65 @@
     register(alias, nameToTier[canonKey], false, canonKeys[canonKey]);
     if (!Object.prototype.hasOwnProperty.call(JOURNAL_ALIASES, alias)) {
       JOURNAL_ALIASES[alias] = canon;
+    }
+  });
+
+  // 按 config/journal-if-2025.json（family 与 2025 JCR IF）在注册时确定各有序档内部顺序；
+  // 家族 IF 取该家族在 JOURNAL_ORDER_META 中全部成员（跨所有档，含 tier1/tier2）的最大非 null IF。
+  const ORDERED_TIER_IDS = new Set(['cardioClinical', 'generalMedicine', 'ai', 'basicTranslational']);
+  const orderMetaByKey = Object.create(null);
+  const globalFamilyMaxIf = Object.create(null);
+  Object.keys(JOURNAL_ORDER_META).forEach(name => {
+    const meta = JOURNAL_ORDER_META[name];
+    const key = normalizeJournalName(name);
+    if (key) orderMetaByKey[key] = meta;
+    if (!meta) return;
+    const family = (typeof meta[0] === 'string' && meta[0]) ? meta[0] : name;
+    const rawIf = meta[1];
+    if (typeof rawIf === 'number' && Number.isFinite(rawIf)) {
+      if (!Object.prototype.hasOwnProperty.call(globalFamilyMaxIf, family) || rawIf > globalFamilyMaxIf[family]) {
+        globalFamilyMaxIf[family] = rawIf;
+      }
+    }
+  });
+
+  function codeUnitCompare(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
+  function sortTierNamesByFamilyAndIf(names) {
+    const entries = dedupeNames(names).map(name => {
+      const key = normalizeJournalName(name);
+      const canon = canonKeys[key] || name;
+      const meta = orderMetaByKey[key];
+      const family = (meta && typeof meta[0] === 'string' && meta[0]) ? meta[0] : canon;
+      const rawIf = meta ? meta[1] : null;
+      const jif = (typeof rawIf === 'number' && Number.isFinite(rawIf)) ? rawIf : null;
+      return { name: canon, family, jif };
+    });
+    entries.sort((a, b) => {
+      const famIfA = Object.prototype.hasOwnProperty.call(globalFamilyMaxIf, a.family) ? globalFamilyMaxIf[a.family] : null;
+      const famIfB = Object.prototype.hasOwnProperty.call(globalFamilyMaxIf, b.family) ? globalFamilyMaxIf[b.family] : null;
+      if (famIfA !== famIfB) {
+        if (famIfA === null) return 1;
+        if (famIfB === null) return -1;
+        return famIfB - famIfA;
+      }
+      const famCmp = codeUnitCompare(a.family, b.family);
+      if (famCmp !== 0) return famCmp;
+      if (a.jif !== b.jif) {
+        if (a.jif === null) return 1;
+        if (b.jif === null) return -1;
+        return b.jif - a.jif;
+      }
+      return codeUnitCompare(a.name, b.name);
+    });
+    return entries.map(e => e.name);
+  }
+
+  JOURNAL_TIERS.forEach(tier => {
+    if (ORDERED_TIER_IDS.has(tier.id)) {
+      tier.names = sortTierNamesByFamilyAndIf(tier.names);
     }
   });
 
@@ -923,6 +1187,7 @@
     RETIRED_VISIBLE_TIERS,
     KNOWN_STANDALONE_JOURNALS: KNOWN_STANDALONE_JOURNALS.slice(),
     aliases: JOURNAL_ALIASES,
+    orderMeta: JOURNAL_ORDER_META,
     tierOfName,
     legacyTierOfName,
     canonName,

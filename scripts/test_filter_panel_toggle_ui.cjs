@@ -117,14 +117,14 @@ async function run() {
     eq(params().get('tag'), '#房颤', 'Topic is written to the URL');
     await close();
 
-    await picker('cardioClinical');
+    await picker('tier2');
     await circ.click();
     eq(params().get('journal'), 'Circulation', 'Journal is written to the URL');
     eq(params().has('pub'), false, 'Journal has no implicit publisher');
     eq(await ids(), ['p-circ-af'], 'Journal and topic intersect');
     await close();
 
-    await picker('generalMedicine');
+    await picker('tier1');
     await nejm.click();
     eq(await ids(), ['p-nejm-af'], 'Selecting a journal from another tier replaces the previous tier');
     await nejm.click();
@@ -134,7 +134,7 @@ async function run() {
     eq(await ids(), ['p-circ-af', 'p-nejm-af', 'p-stroke-af'], 'Only the topic remains');
     await close();
 
-    await picker('cardioClinical');
+    await picker('tier2');
     await circ.click();
     await close();
     await open('topic');
