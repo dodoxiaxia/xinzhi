@@ -181,9 +181,17 @@
   function tierJournalRows(tierId) {
     const api = JT();
     const counts = journalNamesInColumn();
-    const isVisible = !api || typeof api.isVisibleTierId !== 'function' || api.isVisibleTierId(tierId);
-    const isRetired = !isVisible && api && typeof api.isRetiredVisibleTierId === 'function'
-      && api.isRetiredVisibleTierId(tierId) && !(state.journalTier === tierId && state.journalTierLegacy);
+    const inLegacyView = !!(api && state.journalTier === tierId && state.journalTierLegacy
+      && (typeof api.isLegacyTierId !== 'function' || api.isLegacyTierId(tierId)));
+    const isVisible = !inLegacyView && (!api || typeof api.isVisibleTierId !== 'function' || api.isVisibleTierId(tierId));
+    const isRetired = !inLegacyView && !isVisible && !!(api && typeof api.isRetiredVisibleTierId === 'function'
+      && api.isRetiredVisibleTierId(tierId));
+    const matchesCurrentTier = name => {
+      if (!api) return tierId === 'other';
+      if (isVisible) return typeof api.tierOfName === 'function' ? api.tierOfName(name) === tierId : true;
+      if (typeof api.matchesTierFilter === 'function') return api.matchesTierFilter(name, tierId, !isRetired);
+      return false;
+    };
     const names = api
       ? (isVisible ? api.namesInTier(tierId, true)
         : isRetired && typeof api.retiredTierDef === 'function' ? ((api.retiredTierDef(tierId) || {}).names || []).slice()
@@ -198,13 +206,13 @@
       if (!k || seen.has(k)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: false });
+      rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: false });
     });
     if (tierId === 'other') {
       const extra = [];
       counts.forEach((row, k) => {
         if (seen.has(k)) return;
-        if (!api || api.tierOfName(row.name) === 'other') {
+        if (matchesCurrentTier(row.name)) {
           seen.add(k);
           extra.push({ name: row.name, n: row.n, suggested: false });
         }
@@ -215,14 +223,10 @@
     subset.forEach(j => {
       const k = normJournal(j);
       if (!k || seen.has(k)) return;
-      if (api && typeof api.tierOfName === 'function') {
-        const matchesTier = isVisible ? api.tierOfName(j) === tierId
-          : typeof api.matchesTierFilter === 'function' && api.matchesTierFilter(j, tierId, !isRetired);
-        if (!matchesTier) return;
-      }
+      if (api && typeof api.tierOfName === 'function' && !matchesCurrentTier(j)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
+      rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
     });
     // 已选刊置顶，当前范围有文章的在前，0 篇后置
     const bucket = r => (picked.has(normJournal(r.name)) ? 0 : r.n > 0 ? 1 : 2);
@@ -269,8 +273,9 @@
     const presentKeys = new Set(present.map(r => normJournal(r.name)));
     const selectedKeys = new Set(list.map(normJournal));
     const allOn = presentKeys.size && [...presentKeys].every(k => selectedKeys.has(k));
+    const keepLegacy = state.journalTier === tierId && state.journalTierLegacy;
     state.journalTier = list.length ? tierId : '';
-    state.journalTierLegacy = false;
+    state.journalTierLegacy = list.length ? !!keepLegacy : false;
     state.journals = (list.length && !allOn) ? list : [];
     state.journal = state.journals[0] || '';
     state.publisher = '';

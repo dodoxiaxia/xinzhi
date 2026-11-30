@@ -27,6 +27,17 @@
     });
     const ft = $('#pgFt'); if (ft) ft.hidden = state.mode !== 'library';
   }
+  function favJournalKey(name) {
+    if (typeof favoriteJournalKey === 'function') return favoriteJournalKey(name);
+    const raw = String(name || '').trim();
+    if (!raw) return '';
+    const api = typeof window !== 'undefined' ? window.XINZHI_JOURNAL_TIERS : null;
+    if (api && typeof api.normalizeJournalName === 'function') {
+      const canon = typeof api.canonName === 'function' ? api.canonName(raw) : raw;
+      return api.normalizeJournalName(canon);
+    }
+    return raw.normalize('NFKC').replace(/[:.\-–—]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
   function renderMoreFilters() {
     const toggle = $('#filterToggleBtn');
     const n = moreFilterCount(), lane = usesLane();
@@ -38,7 +49,10 @@
     }
     if (!lane) return;
     renderPanelGroups();
-    const followed = state.favoriteJournals.includes(state.journal);
+    const favKey = favJournalKey(state.journal);
+    const followed = !!(favKey && (typeof isFavoriteJournal === 'function'
+      ? isFavoriteJournal(state.journal)
+      : (state.favoriteJournals || []).some(j => favJournalKey(j) === favKey)));
     const star = $('#favoriteJournalBtn');
     if (star) { star.disabled = !state.journal; star.textContent = followed ? '★ 已关注' : '☆ 关注期刊'; star.setAttribute('aria-pressed', String(followed)); }
   }
@@ -66,7 +80,22 @@
   }
   $('#panelResetBtn')?.addEventListener('click', resetPanelFilters);
   $('#modeNote')?.addEventListener('click',e=>{const t=e.target.closest('.mode-note-toggle');if(!t)return;const open=e.currentTarget.classList.toggle('note-open');t.setAttribute('aria-expanded',String(open));});
-  $('#favoriteJournalBtn')?.addEventListener('click',()=>{if(!state.journal)return; const f=state.favoriteJournals;state.favoriteJournals=f.includes(state.journal)?f.filter(j=>j!==state.journal):[...f,state.journal];safeSet('xz_favorite_journals',JSON.stringify(state.favoriteJournals));renderSidebarFilters();renderStream();});
+  $('#favoriteJournalBtn')?.addEventListener('click', () => {
+    if (!state.journal) return;
+    const f = Array.isArray(state.favoriteJournals) ? state.favoriteJournals : [];
+    const key = favJournalKey(state.journal);
+    const followed = key ? f.some(j => favJournalKey(j) === key) : f.includes(state.journal);
+    if (followed) {
+      state.favoriteJournals = key ? f.filter(j => favJournalKey(j) !== key) : f.filter(j => j !== state.journal);
+    } else {
+      const api = typeof window !== 'undefined' ? window.XINZHI_JOURNAL_TIERS : null;
+      const canon = (api && typeof api.canonName === 'function' && api.canonName(state.journal)) || state.journal;
+      state.favoriteJournals = [...f, canon];
+    }
+    safeSet('xz_favorite_journals', JSON.stringify(state.favoriteJournals));
+    renderSidebarFilters();
+    renderStream();
+  });
   $('#favoritesOnlyBtn')?.addEventListener('click',()=>{state.favoritesOnly=!state.favoritesOnly;state.page=1;renderSidebarFilters();renderStream();});
 
   // Reset Filters

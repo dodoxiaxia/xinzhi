@@ -141,24 +141,34 @@ class OctoberStudyMetadataRegression(unittest.TestCase):
 
 
 class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
+    def assert_both_routes(self, paper, expected_design, expected_clean_journal=None):
+        enriched = enrich_paper(dict(paper))
+        annotated = annotate_publication(dict(paper))
+        self.assertEqual(enriched['studyDesign'], expected_design)
+        self.assertEqual(annotated['studyDesign'], expected_design)
+        self.assertEqual(enriched['studyDesign'], annotated['studyDesign'])
+        if expected_clean_journal is not None:
+            self.assertEqual(enriched['cleanJournal'], expected_clean_journal)
+        return enriched, annotated
+
     def test_full_review_journals_fallback_only_when_no_direct_evidence(self):
         title = 'Putting lipids in the diabetes spotlight.'
         for journal in ('Nature Reviews Cardiology', 'Nature Reviews Neurology', 'Nature reviews. Bioengineering'):
             with self.subTest(journal=journal):
                 self.assertEqual(classify_study_design(title, '', ['Journal Article'], journal=journal), '叙述综述')
+                self.assert_both_routes({'title': title, 'journal': journal, 'pubTypes': ['Journal Article']}, '叙述综述')
         # Non-review journals remain unverified for the exact same neutral title.
         for journal in ('Circulation', 'Nature', 'Nature Medicine', 'Nature Cardiovascular Research', None):
             with self.subTest(journal=journal):
                 self.assertEqual(classify_study_design(title, '', ['Journal Article'], journal=journal), '研究类型待核验')
+                if journal:
+                    self.assert_both_routes({'title': title, 'journal': journal, 'pubTypes': ['Journal Article']}, '研究类型待核验')
 
-    def test_mixed_review_journals_fallback_and_original_cue_guards(self):
-        review_title = 'After CARDIO-TTRansform: Rethinking disease-modifying therapy in transthyretin amyloid cardiomyopathy'
-        for journal in ('Progress in Cardiovascular Diseases', 'Progress in Cardio Dis', 'Trends in Cardiovascular Medicine'):
-            with self.subTest(journal=journal):
-                self.assertEqual(classify_study_design(review_title, '', ['Journal Article'], journal=journal), '叙述综述')
-
-        # Original research cues must keep PCVD/Trends conservative.
-        stay_unknown_titles = (
+    def test_pcvd_and_trends_are_excluded_from_review_fallback(self):
+        review_style_titles = (
+            'After CARDIO-TTRansform: Rethinking disease-modifying therapy in transthyretin amyloid cardiomyopathy',
+            'Evolving paradigms in mechanical circulatory support',
+            'Trialogue on cardiac imaging',
             'An analysis of readmissions in heart failure',
             'The atherosclerotic cardiovascular-kidney-liver-metabolic burden in the Asia-Pacific, 1990-2050: A global burden of disease 2023 analysis',
             'Prevalence of atrial fibrillation in older adults',
@@ -169,24 +179,106 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
             'A registry-based randomized trial of care',
             'Cohorts in cardiovascular medicine',
         )
-        for title in stay_unknown_titles:
-            for journal in ('Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine'):
+        for title in review_style_titles:
+            for journal in ('Progress in Cardiovascular Diseases', 'Progress in Cardio Dis', 'Trends in Cardiovascular Medicine'):
                 with self.subTest(journal=journal, title=title):
                     self.assertEqual(classify_study_design(title, '', ['Journal Article'], journal=journal), '研究类型待核验')
+                    self.assert_both_routes({'title': title, 'journal': journal, 'pubTypes': ['Journal Article']}, '研究类型待核验')
 
-        # Direct cohort/observational signal on PCVD resolves as 队列研究, never downgraded to 叙述综述.
-        self.assertEqual(
-            classify_study_design(
-                'Integrating polygenic and classical risk factors in a polish primary-care cohort',
-                '', ['Journal Article'], journal='Progress in Cardiovascular Diseases',
-            ),
-            '队列研究',
+        # Explicit Review in title or pubTypes still classifies as 叙述综述 on PCVD/Trends.
+        self.assert_both_routes(
+            {'title': 'Heart failure management: a review', 'journal': 'Progress in Cardio Dis', 'pubTypes': ['Journal Article']},
+            '叙述综述',
+            expected_clean_journal='Progress in Cardiovascular Diseases',
         )
-        # Word boundaries prevent substring false rejections.
-        self.assertEqual(
-            classify_study_design('Trialogue on cardiac imaging', '', ['Journal Article'], journal='Progress in Cardiovascular Diseases'),
+        self.assert_both_routes(
+            {'title': 'Evolving paradigms in mechanical circulatory support', 'journal': 'Trends in Cardiovascular Medicine', 'pubTypes': ['Journal Article', 'Review']},
             '叙述综述',
         )
+        # Direct cohort/observational signal on PCVD resolves as 队列研究.
+        self.assert_both_routes(
+            {
+                'title': 'Integrating polygenic and classical risk factors in a polish primary-care cohort',
+                'journal': 'Progress in Cardiovascular Diseases',
+                'pubTypes': ['Journal Article'],
+            },
+            '队列研究',
+        )
+
+    def test_pcvd_007_and_clinical_trial_pubtypes_never_become_review(self):
+        title_007 = 'Psychological distress and vascular reactivity to mental stress as determinants of outcomes in coronary artery disease'
+        abstract_007 = (
+            'Background Psychological stress and abnormal cardiovascular reactivity to mental stress are both associated with '
+            'adverse outcomes in coronary artery disease (CAD), but their independent and combined prognostic significance remains unclear. '
+            'Methods We studied 648 participants with stable CAD from two prospective cohorts. '
+            'Conclusions In stable CAD, psychological distress and maladaptive cardiovascular reactivity were independent determinants of incident MACE.'
+        )
+        # DOI 10.1016/j.pcad.2026.11.007: title-only and title + methods abstract both stay conservative (never 叙述综述).
+        for journal in ('Progress in Cardio Dis', 'Progress in Cardiovascular Diseases'):
+            with self.subTest(case='title-only', journal=journal):
+                self.assert_both_routes(
+                    {'doi': '10.1016/j.pcad.2026.11.007', 'title': title_007, 'journal': journal, 'pubTypes': ['Journal Article']},
+                    '研究类型待核验',
+                    expected_clean_journal='Progress in Cardiovascular Diseases',
+                )
+            with self.subTest(case='with-abstract', journal=journal):
+                self.assert_both_routes(
+                    {'doi': '10.1016/j.pcad.2026.11.007', 'title': title_007, 'summary': abstract_007, 'journal': journal, 'pubTypes': ['Journal Article']},
+                    '研究类型待核验',
+                    expected_clean_journal='Progress in Cardiovascular Diseases',
+                )
+
+        # Even on Nature Reviews *, original research clues in summary block fallback.
+        for summary in (
+            abstract_007,
+            'Methods We enrolled 120 participants in a prospective study.',
+            'This retrospective cohort evaluated hospitalized patients.',
+            'Participants were randomized to intervention or control.',
+        ):
+            with self.subTest(summary=summary):
+                self.assert_both_routes(
+                    {'title': 'Putting lipids in the diabetes spotlight.', 'summary': summary, 'journal': 'Nature Reviews Cardiology', 'pubTypes': ['Journal Article']},
+                    '研究类型待核验',
+                )
+        # Direct cohort design in structured DESIGN section still resolves as 队列研究.
+        self.assert_both_routes(
+            {
+                'title': 'Putting lipids in the diabetes spotlight.',
+                'summary': 'DESIGN: Retrospective cohort of hospitalized patients.',
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article'],
+            },
+            '队列研究',
+        )
+
+        # Clinical Trial / Clinical Trial, Phase II with neutral title must never fall back to 叙述综述.
+        neutral_title = 'Cardiovascular biomarker modulation in stable patients'
+        for pub_type in ('Clinical Trial', 'Clinical Trial, Phase II', 'Observational Study', 'Validation Study'):
+            for journal in ('Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine', 'Nature Reviews Cardiology'):
+                expected = '队列研究' if pub_type == 'Observational Study' else '研究类型待核验'
+                with self.subTest(pub_type=pub_type, journal=journal):
+                    self.assert_both_routes(
+                        {'title': neutral_title, 'journal': journal, 'pubTypes': ['Journal Article', pub_type]},
+                        expected,
+                    )
+
+    def test_conflicting_journal_and_clean_journal_consistent_across_routes(self):
+        # cleanJournal takes precedence over raw journal in both enrich_paper and annotate_publication.
+        conflict_to_circulation = {
+            'title': 'Putting lipids in the diabetes spotlight.',
+            'journal': 'Nature Reviews Cardiology',
+            'cleanJournal': 'Circulation',
+            'pubTypes': ['Journal Article'],
+        }
+        self.assert_both_routes(conflict_to_circulation, '研究类型待核验', expected_clean_journal='Circulation')
+
+        conflict_to_nrc = {
+            'title': 'Putting lipids in the diabetes spotlight.',
+            'journal': 'Circulation',
+            'cleanJournal': 'Nature Reviews Cardiology',
+            'pubTypes': ['Journal Article'],
+        }
+        self.assert_both_routes(conflict_to_nrc, '叙述综述', expected_clean_journal='Nature Reviews Cardiology')
 
     def test_direct_design_evidence_never_overridden_by_review_journal(self):
         self.assertEqual(
@@ -221,26 +313,33 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(clean_journal_name(raw), canonical)
 
-        enriched = enrich_paper({
-            'title': 'Evolving paradigms in mechanical circulatory support',
-            'journal': 'Progress in Cardio Dis',
-            'pubTypes': ['Journal Article'],
-        })
-        self.assertEqual(enriched['cleanJournal'], 'Progress in Cardiovascular Diseases')
-        self.assertEqual(enriched['studyDesign'], '叙述综述')
-
-        annotated = annotate_publication({
-            'title': 'Putting lipids in the diabetes spotlight.',
-            'journal': 'Nature Reviews Cardiology',
-            'pubTypes': ['Journal Article'],
-        })
-        self.assertEqual(annotated['studyDesign'], '叙述综述')
-        annotated_mixed_cue = annotate_publication({
-            'title': 'An analysis of readmissions in heart failure',
-            'journal': 'Progress in Cardio Dis',
-            'pubTypes': ['Journal Article'],
-        })
-        self.assertEqual(annotated_mixed_cue['studyDesign'], '研究类型待核验')
+        self.assert_both_routes(
+            {
+                'title': 'Evolving paradigms in mechanical circulatory support',
+                'journal': 'Progress in Cardio Dis',
+                'pubTypes': ['Journal Article'],
+            },
+            '研究类型待核验',
+            expected_clean_journal='Progress in Cardiovascular Diseases',
+        )
+        self.assert_both_routes(
+            {
+                'title': 'Putting lipids in the diabetes spotlight.',
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article'],
+            },
+            '叙述综述',
+            expected_clean_journal='Nature Reviews Cardiology',
+        )
+        self.assert_both_routes(
+            {
+                'title': 'An analysis of readmissions in heart failure',
+                'journal': 'Progress in Cardio Dis',
+                'pubTypes': ['Journal Article'],
+            },
+            '研究类型待核验',
+            expected_clean_journal='Progress in Cardiovascular Diseases',
+        )
 
 
 if __name__ == '__main__':

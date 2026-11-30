@@ -243,6 +243,9 @@ async function run() {
   for (const tier of ['flagship','cardioMain','cardioSub']) {
     const names = values => [...new Set(Array.from(values, tierApi.normalizeJournalName))].sort();
     assert.deepEqual(names(embedded[tier]), names(tierApi.namesInLegacyTier(tier)), 'legacy tier drift: ' + tier);
+    const legacyDef = tierApi.legacyTierDef(tier);
+    const rawExpected = [].concat(legacyDef.names || [], legacyDef.suggested || []);
+    assert.deepEqual(Array.from(embedded[tier]), rawExpected, 'legacy raw tier drift (exact string and order): ' + tier);
   }
   async function backlog(on = true, vars = {}) {
     const clock = {now:Date.parse('2026-11-14T04:00:00Z')};

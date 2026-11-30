@@ -214,36 +214,85 @@ def classify_clinical_tier(journal, title='', doi=''):
 # 4. Study Design
 CASE_REPORT_JOURNALS = re.compile(r'^(?:JACC: Case Reports|European Heart Journal\s*-\s*Case Reports|BMJ Case Reports|HeartRhythm Case Reports)$', re.I)
 _FULL_REVIEW_JOURNAL_KEYS = {'nature reviews cardiology'}
-_MIXED_REVIEW_JOURNAL_KEYS = {'progress in cardiovascular diseases', 'trends in cardiovascular medicine'}
-_REVIEW_JOURNAL_ORIGINAL_CUE_RE = re.compile(
+_ORIGINAL_PUB_TYPE_RE = re.compile(
     r'\b(?:'
-    r'analys(?:is|es)\s+of|'
+    r'clinical trials?(?:,\s*phase\s+[ivx0-9]+)?|'
+    r'controlled clinical trial|'
+    r'pragmatic clinical trial|'
+    r'adaptive clinical trial|'
+    r'equivalence trial|'
+    r'randomi[sz]ed(?: controlled)?(?: clinical)? (?:trial|study)|'
+    r'randomi[sz]ed|'
+    r'observational stud(?:y|ies)|'
+    r'cohort(?:\s+stud(?:y|ies))?|'
+    r'case[-\s]control(?:\s+stud(?:y|ies))?|'
+    r'cross[-\s]sectional(?:\s+stud(?:y|ies))?|'
+    r'validation(?:\s+stud(?:y|ies))?|'
+    r'multicenter stud(?:y|ies)|'
+    r'comparative stud(?:y|ies)|'
+    r'evaluation stud(?:y|ies)|'
+    r'clinical stud(?:y|ies)|'
+    r'prospective stud(?:y|ies)|'
+    r'retrospective stud(?:y|ies)|'
+    r'longitudinal stud(?:y|ies)'
+    r')\b',
+    re.I,
+)
+_REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
+    r'\b(?:'
+    r'methods|'
+    r'study design|'
+    r'materials and methods|'
+    r'participants?|'
     r'cohorts?|'
-    r'trials?|'
-    r'registr(?:y|ies)|'
-    r'prevalence|'
-    r'burden|'
-    r'surveys?|'
-    r'associations?|'
-    r'outcomes?\s+of|'
+    r'randomi[sz]ed|'
     r'prospective|'
     r'retrospective|'
+    r'case[-\s]control|'
+    r'cross[-\s]sectional|'
+    r'observational stud(?:y|ies)|'
+    r'clinical trials?|'
     r'multicenter|multi[- ]center|'
-    r'single[- ]center'
+    r'single[- ]center|'
+    r'patients were (?:enrolled|included|recruited|assigned|allocated|studied)|'
+    r'we (?:studied|enrolled|recruited|randomized|randomised|conducted a)'
     r')\b',
     re.I,
 )
 
 
-def _review_journal_fallback(title_text, journal):
+def _review_journal_fallback(title_text, summary_text, types, journal):
     if not journal:
         return ''
     j_key = _journal_key(clean_journal_name(journal))
-    if j_key in _FULL_REVIEW_JOURNAL_KEYS or j_key.startswith('nature reviews '):
-        return '叙述综述'
-    if j_key in _MIXED_REVIEW_JOURNAL_KEYS and not _REVIEW_JOURNAL_ORIGINAL_CUE_RE.search(title_text):
-        return '叙述综述'
-    return ''
+    if not (j_key in _FULL_REVIEW_JOURNAL_KEYS or j_key.startswith('nature reviews ')):
+        return ''
+    if any(_ORIGINAL_PUB_TYPE_RE.search(t) for t in types):
+        return ''
+    if re.search(r'\bsingle[- ]arm\b|\bnon[- ]?randomi[sz]ed\b', title_text):
+        return ''
+    if summary_text and _REVIEW_FALLBACK_SUMMARY_CUE_RE.search(summary_text):
+        return ''
+    return '叙述综述'
+
+
+def resolve_paper_journal(paper):
+    if not isinstance(paper, dict):
+        return clean_journal_name(paper)
+    raw = (paper.get('cleanJournal') or '').strip() or (paper.get('journal') or '').strip()
+    return clean_journal_name(raw)
+
+
+def resolve_paper_study_design(paper, publication_types=None):
+    title = paper.get('title') or ''
+    summary = paper.get('summary') or ''
+    pub_types = paper.get('pubTypes', ()) if publication_types is None else publication_types
+    journal_name = resolve_paper_journal(paper)
+    design = classify_study_design(title, summary, pub_types, journal=journal_name)
+    # A case-report journal is direct evidence of the article type when nothing else is known.
+    if design == '研究类型待核验' and CASE_REPORT_JOURNALS.match(journal_name):
+        design = '病例报告'
+    return design
 
 
 def classify_study_design(title, summary='', publication_types=(), journal=None):
@@ -339,7 +388,7 @@ def classify_study_design(title, summary='', publication_types=(), journal=None)
         return 'RCT'
     if re.search(validation, direct):
         return '方法/模型验证'
-    return _review_journal_fallback(title_text, journal) or '研究类型待核验'
+    return _review_journal_fallback(title_text, abstract, types, journal) or '研究类型待核验'
 
 # 5. Modality & Clinical Tags
 # AI-generated is not a standalone #大模型/NLP trigger. It counts only when the
@@ -979,13 +1028,10 @@ def enrich_paper(p, drafts_by_doi={}, drafts_by_url={}):
     summary = p.get('summary') or ''
     journal = p.get('journal') or ''
 
-    pub = classify_publisher(journal, url)
-    clean_j = clean_journal_name(journal)
-    tier = classify_clinical_tier(journal, title, doi)
-    design = classify_study_design(title, summary, p.get('pubTypes', ()), journal=clean_j)
-    # A case-report journal is direct evidence of the article type when nothing else is known.
-    if design == '研究类型待核验' and CASE_REPORT_JOURNALS.match(journal):
-        design = '病例报告'
+    clean_j = resolve_paper_journal(p)
+    pub = classify_publisher(clean_j or journal, url)
+    tier = classify_clinical_tier(clean_j or journal, title, doi)
+    design = resolve_paper_study_design(p)
     tags = resolve_topic_tags(p, title=title, summary=summary)
     quant_metrics = extract_quantitative_metrics(title, summary)
 

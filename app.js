@@ -1557,14 +1557,54 @@
   const VALID_MODES = ['curated', 'weekly', 'candidates', 'library', 'sources'];
   function parseJournalList(many, one) {
     const out = [];
-    // URLSearchParams already decoded the outer query. Older links also encoded
-    // each list member; retain that compatibility, including literal/malformed %.
-    String(many || '').split(',').forEach(s => {
-      let v = s;
-      try { v = decodeURIComponent(s); } catch (e) { /* keep the literal member */ }
+    const raw = String(many || '');
+    const api = typeof window !== 'undefined' && window.XINZHI_JOURNAL_TIERS
+      ? window.XINZHI_JOURNAL_TIERS
+      : (typeof globalThis !== 'undefined' ? globalThis.XINZHI_JOURNAL_TIERS : null);
+    const commaNames = api && typeof api.namesContainingComma === 'function'
+      ? api.namesContainingComma()
+      : [];
+    const pushMember = token => {
+      let v = token;
+      try { v = decodeURIComponent(token); } catch (e) { /* keep the literal member */ }
       v = v.trim();
       if (v && !out.includes(v)) out.push(v);
-    });
+    };
+    // URLSearchParams already decoded the outer query. Older links used bare commas
+    // (names.join(',')) or per-member encoding; protect known comma-containing names
+    // longest-first before splitting on ',' while keeping malformed-% tolerance.
+    let pos = 0;
+    while (pos < raw.length) {
+      let start = pos;
+      while (start < raw.length && /\s/.test(raw[start])) start++;
+      let matched = null;
+      let matchAfter = -1;
+      for (let i = 0; i < commaNames.length; i++) {
+        const known = commaNames[i];
+        const end = start + known.length;
+        if (end <= raw.length && raw.slice(start, end).toLowerCase() === known.toLowerCase()) {
+          let after = end;
+          while (after < raw.length && /\s/.test(raw[after])) after++;
+          if (after === raw.length || raw[after] === ',') {
+            matched = raw.slice(start, end);
+            matchAfter = after;
+            break;
+          }
+        }
+      }
+      if (matched !== null) {
+        pushMember(matched);
+        pos = matchAfter < raw.length && raw[matchAfter] === ',' ? matchAfter + 1 : raw.length;
+      } else {
+        const comma = raw.indexOf(',', pos);
+        if (comma === -1) {
+          pushMember(raw.slice(pos));
+          break;
+        }
+        pushMember(raw.slice(pos, comma));
+        pos = comma + 1;
+      }
+    }
     const single = String(one || '').trim();
     if (single && !out.includes(single)) out.unshift(single);
     return out;
@@ -2746,8 +2786,9 @@
       set('tier', state.clinicalTier, '');
       set('pub', state.publisher, '');
       const js = selectedJournals();
+      const encodeJournalMember = s => String(s).replace(/%/g, '%25').replace(/,/g, '%2C');
       set('journal', js.length === 1 ? js[0] : '', '');
-      set('journals', js.length > 1 ? js.map(encodeURIComponent).join(',') : '', '');
+      set('journals', js.length > 1 ? js.map(encodeJournalMember).join(',') : '', '');
       set('jtier', state.journalTier || '', '');
       const overlappingLegacy = ['flagship', 'ai', 'other'].includes(state.journalTier);
       if (state.journalTier && !state.journalTierLegacy && overlappingLegacy) u.searchParams.set('jvis', '1');
@@ -5860,9 +5901,17 @@
   function tierJournalRows(tierId) {
     const api = JT();
     const counts = journalNamesInColumn();
-    const isVisible = !api || typeof api.isVisibleTierId !== 'function' || api.isVisibleTierId(tierId);
-    const isRetired = !isVisible && api && typeof api.isRetiredVisibleTierId === 'function'
-      && api.isRetiredVisibleTierId(tierId) && !(state.journalTier === tierId && state.journalTierLegacy);
+    const inLegacyView = !!(api && state.journalTier === tierId && state.journalTierLegacy
+      && (typeof api.isLegacyTierId !== 'function' || api.isLegacyTierId(tierId)));
+    const isVisible = !inLegacyView && (!api || typeof api.isVisibleTierId !== 'function' || api.isVisibleTierId(tierId));
+    const isRetired = !inLegacyView && !isVisible && !!(api && typeof api.isRetiredVisibleTierId === 'function'
+      && api.isRetiredVisibleTierId(tierId));
+    const matchesCurrentTier = name => {
+      if (!api) return tierId === 'other';
+      if (isVisible) return typeof api.tierOfName === 'function' ? api.tierOfName(name) === tierId : true;
+      if (typeof api.matchesTierFilter === 'function') return api.matchesTierFilter(name, tierId, !isRetired);
+      return false;
+    };
     const names = api
       ? (isVisible ? api.namesInTier(tierId, true)
         : isRetired && typeof api.retiredTierDef === 'function' ? ((api.retiredTierDef(tierId) || {}).names || []).slice()
@@ -5877,13 +5926,13 @@
       if (!k || seen.has(k)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: false });
+      rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(n)) || n, n: hit ? hit.n : 0, suggested: false });
     });
     if (tierId === 'other') {
       const extra = [];
       counts.forEach((row, k) => {
         if (seen.has(k)) return;
-        if (!api || api.tierOfName(row.name) === 'other') {
+        if (matchesCurrentTier(row.name)) {
           seen.add(k);
           extra.push({ name: row.name, n: row.n, suggested: false });
         }
@@ -5894,14 +5943,10 @@
     subset.forEach(j => {
       const k = normJournal(j);
       if (!k || seen.has(k)) return;
-      if (api && typeof api.tierOfName === 'function') {
-        const matchesTier = isVisible ? api.tierOfName(j) === tierId
-          : typeof api.matchesTierFilter === 'function' && api.matchesTierFilter(j, tierId, !isRetired);
-        if (!matchesTier) return;
-      }
+      if (api && typeof api.tierOfName === 'function' && !matchesCurrentTier(j)) return;
       seen.add(k);
       const hit = counts.get(k);
-      rows.push({ name: (hit && hit.name) || (api && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
+      rows.push({ name: (hit && hit.name) || (api && typeof api.canonName === 'function' && api.canonName(j)) || j, n: hit ? hit.n : 0, suggested: false });
     });
     // 已选刊置顶，当前范围有文章的在前，0 篇后置
     const bucket = r => (picked.has(normJournal(r.name)) ? 0 : r.n > 0 ? 1 : 2);
@@ -5948,8 +5993,9 @@
     const presentKeys = new Set(present.map(r => normJournal(r.name)));
     const selectedKeys = new Set(list.map(normJournal));
     const allOn = presentKeys.size && [...presentKeys].every(k => selectedKeys.has(k));
+    const keepLegacy = state.journalTier === tierId && state.journalTierLegacy;
     state.journalTier = list.length ? tierId : '';
-    state.journalTierLegacy = false;
+    state.journalTierLegacy = list.length ? !!keepLegacy : false;
     state.journals = (list.length && !allOn) ? list : [];
     state.journal = state.journals[0] || '';
     state.publisher = '';
@@ -6631,6 +6677,17 @@
     });
     const ft = $('#pgFt'); if (ft) ft.hidden = state.mode !== 'library';
   }
+  function favJournalKey(name) {
+    if (typeof favoriteJournalKey === 'function') return favoriteJournalKey(name);
+    const raw = String(name || '').trim();
+    if (!raw) return '';
+    const api = typeof window !== 'undefined' ? window.XINZHI_JOURNAL_TIERS : null;
+    if (api && typeof api.normalizeJournalName === 'function') {
+      const canon = typeof api.canonName === 'function' ? api.canonName(raw) : raw;
+      return api.normalizeJournalName(canon);
+    }
+    return raw.normalize('NFKC').replace(/[:.\-–—]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
   function renderMoreFilters() {
     const toggle = $('#filterToggleBtn');
     const n = moreFilterCount(), lane = usesLane();
@@ -6642,7 +6699,10 @@
     }
     if (!lane) return;
     renderPanelGroups();
-    const followed = state.favoriteJournals.includes(state.journal);
+    const favKey = favJournalKey(state.journal);
+    const followed = !!(favKey && (typeof isFavoriteJournal === 'function'
+      ? isFavoriteJournal(state.journal)
+      : (state.favoriteJournals || []).some(j => favJournalKey(j) === favKey)));
     const star = $('#favoriteJournalBtn');
     if (star) { star.disabled = !state.journal; star.textContent = followed ? '★ 已关注' : '☆ 关注期刊'; star.setAttribute('aria-pressed', String(followed)); }
   }
@@ -6670,7 +6730,22 @@
   }
   $('#panelResetBtn')?.addEventListener('click', resetPanelFilters);
   $('#modeNote')?.addEventListener('click',e=>{const t=e.target.closest('.mode-note-toggle');if(!t)return;const open=e.currentTarget.classList.toggle('note-open');t.setAttribute('aria-expanded',String(open));});
-  $('#favoriteJournalBtn')?.addEventListener('click',()=>{if(!state.journal)return; const f=state.favoriteJournals;state.favoriteJournals=f.includes(state.journal)?f.filter(j=>j!==state.journal):[...f,state.journal];safeSet('xz_favorite_journals',JSON.stringify(state.favoriteJournals));renderSidebarFilters();renderStream();});
+  $('#favoriteJournalBtn')?.addEventListener('click', () => {
+    if (!state.journal) return;
+    const f = Array.isArray(state.favoriteJournals) ? state.favoriteJournals : [];
+    const key = favJournalKey(state.journal);
+    const followed = key ? f.some(j => favJournalKey(j) === key) : f.includes(state.journal);
+    if (followed) {
+      state.favoriteJournals = key ? f.filter(j => favJournalKey(j) !== key) : f.filter(j => j !== state.journal);
+    } else {
+      const api = typeof window !== 'undefined' ? window.XINZHI_JOURNAL_TIERS : null;
+      const canon = (api && typeof api.canonName === 'function' && api.canonName(state.journal)) || state.journal;
+      state.favoriteJournals = [...f, canon];
+    }
+    safeSet('xz_favorite_journals', JSON.stringify(state.favoriteJournals));
+    renderSidebarFilters();
+    renderStream();
+  });
   $('#favoritesOnlyBtn')?.addEventListener('click',()=>{state.favoritesOnly=!state.favoritesOnly;state.page=1;renderSidebarFilters();renderStream();});
 
   // Reset Filters

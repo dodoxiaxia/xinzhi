@@ -181,14 +181,54 @@
   const VALID_MODES = ['curated', 'weekly', 'candidates', 'library', 'sources'];
   function parseJournalList(many, one) {
     const out = [];
-    // URLSearchParams already decoded the outer query. Older links also encoded
-    // each list member; retain that compatibility, including literal/malformed %.
-    String(many || '').split(',').forEach(s => {
-      let v = s;
-      try { v = decodeURIComponent(s); } catch (e) { /* keep the literal member */ }
+    const raw = String(many || '');
+    const api = typeof window !== 'undefined' && window.XINZHI_JOURNAL_TIERS
+      ? window.XINZHI_JOURNAL_TIERS
+      : (typeof globalThis !== 'undefined' ? globalThis.XINZHI_JOURNAL_TIERS : null);
+    const commaNames = api && typeof api.namesContainingComma === 'function'
+      ? api.namesContainingComma()
+      : [];
+    const pushMember = token => {
+      let v = token;
+      try { v = decodeURIComponent(token); } catch (e) { /* keep the literal member */ }
       v = v.trim();
       if (v && !out.includes(v)) out.push(v);
-    });
+    };
+    // URLSearchParams already decoded the outer query. Older links used bare commas
+    // (names.join(',')) or per-member encoding; protect known comma-containing names
+    // longest-first before splitting on ',' while keeping malformed-% tolerance.
+    let pos = 0;
+    while (pos < raw.length) {
+      let start = pos;
+      while (start < raw.length && /\s/.test(raw[start])) start++;
+      let matched = null;
+      let matchAfter = -1;
+      for (let i = 0; i < commaNames.length; i++) {
+        const known = commaNames[i];
+        const end = start + known.length;
+        if (end <= raw.length && raw.slice(start, end).toLowerCase() === known.toLowerCase()) {
+          let after = end;
+          while (after < raw.length && /\s/.test(raw[after])) after++;
+          if (after === raw.length || raw[after] === ',') {
+            matched = raw.slice(start, end);
+            matchAfter = after;
+            break;
+          }
+        }
+      }
+      if (matched !== null) {
+        pushMember(matched);
+        pos = matchAfter < raw.length && raw[matchAfter] === ',' ? matchAfter + 1 : raw.length;
+      } else {
+        const comma = raw.indexOf(',', pos);
+        if (comma === -1) {
+          pushMember(raw.slice(pos));
+          break;
+        }
+        pushMember(raw.slice(pos, comma));
+        pos = comma + 1;
+      }
+    }
     const single = String(one || '').trim();
     if (single && !out.includes(single)) out.unshift(single);
     return out;

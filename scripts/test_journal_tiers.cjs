@@ -465,26 +465,162 @@ assert.deepEqual(idsFor(), ['circ', 'hr', 'stroke', 'hlc', 'nrc', 'pcvd']);
 applyUrl('?mode=library&jtier=basicTranslational');
 assert.deepEqual(idsFor(), ['cr', 'jbts', 'atvb', 'ncvr']);
 
-// 4. Comma-containing journal names multi-select URL round-trip
+// 4. Comma-containing journal names multi-select URL round-trip (minimal escaping + legacy bare-comma read)
+const commaList = Array.from(jt.namesContainingComma());
+assert.ok(commaList.includes('Heart, Lung and Circulation'));
+assert.ok(commaList.includes('Arteriosclerosis, Thrombosis, and Vascular Biology'));
+assert.ok(commaList.includes('Lancet (London, England)'));
+assert.equal(new Set(commaList).size, commaList.length, 'namesContainingComma is deduplicated');
+for (let i = 1; i < commaList.length; i++) {
+  assert.ok(commaList[i - 1].length >= commaList[i].length, 'namesContainingComma sorted descending by length');
+}
+
+const threeWithComma = [
+  'Heart, Lung and Circulation',
+  'Arteriosclerosis, Thrombosis, and Vascular Biology',
+  'JAMA'
+];
 ctx.state.mode = 'library';
 ctx.state.journalTier = 'cardioClinical';
 ctx.state.journalTierLegacy = false;
-ctx.state.journals = ['Heart, Lung and Circulation', 'Arteriosclerosis, Thrombosis, and Vascular Biology'];
-ctx.state.journal = 'Heart, Lung and Circulation';
+ctx.state.journals = threeWithComma.slice();
+ctx.state.journal = threeWithComma[0];
 ctx.syncUrl();
 const commaSearch = new URL(ctx.window.location.href).search;
 assert.ok(commaSearch.includes('journals='), 'writes multi-select journals param');
 const rawJournalsParam = commaSearch.match(/journals=([^&]+)/)[1];
-assert.ok(rawJournalsParam.includes('%252C') || rawJournalsParam.includes('%2C'), 'encodes internal commas per member');
+assert.ok(rawJournalsParam.includes('%252C'), 'minimal escaping escapes internal commas as %2C');
+assert.equal(rawJournalsParam.includes('%2520'), false, 'minimal escaping keeps spaces un-double-encoded');
 const roundTripped = parseUrl(commaSearch);
-assert.deepEqual(Array.from(roundTripped.journals), [
-  'Heart, Lung and Circulation',
-  'Arteriosclerosis, Thrombosis, and Vascular Biology'
-]);
+assert.deepEqual(Array.from(roundTripped.journals), threeWithComma);
 ctx.state.journals = roundTripped.journals;
 ctx.state.journal = roundTripped.journal;
 ctx.state.journalTier = '';
-assert.deepEqual(idsFor(), ['hlc', 'atvb']);
+assert.deepEqual(idsFor(), ['jama', 'hlc', 'atvb']);
+
+// Legacy bare-comma format (written by previous version's names.join(','))
+const legacyCommaSearch = '?' + new URLSearchParams({
+  mode: 'library',
+  journals: threeWithComma.join(',')
+}).toString();
+const legacyCommaParsed = applyUrl(legacyCommaSearch);
+assert.deepEqual(Array.from(legacyCommaParsed.journals), threeWithComma, 'legacy bare-comma format restores all 3 journals without splitting');
+ctx.state.journalTier = '';
+assert.deepEqual(idsFor(), ['jama', 'hlc', 'atvb']);
+
+// Longest-known-first protection also preserves 'Heart' when combined with 'Heart, Lung and Circulation'
+const mixedHeartParsed = parseUrl('?' + new URLSearchParams({
+  mode: 'library',
+  journals: ['Heart', 'Heart, Lung and Circulation'].join(',')
+}).toString());
+assert.deepEqual(Array.from(mixedHeartParsed.journals), ['Heart', 'Heart, Lung and Circulation']);
+const trailingCommaJournalParsed = parseUrl('?' + new URLSearchParams({
+  mode: 'library',
+  journals: ['JAMA', 'Heart, Lung and Circulation'].join(',')
+}).toString());
+assert.deepEqual(Array.from(trailingCommaJournalParsed.journals), ['JAMA', 'Heart, Lung and Circulation']);
+
+// Older full-encodeURIComponent links remain readable
+const fullEncodedSearch = '?' + new URLSearchParams({
+  mode: 'library',
+  journals: threeWithComma.map(encodeURIComponent).join(',')
+}).toString();
+assert.deepEqual(Array.from(parseUrl(fullEncodedSearch).journals), threeWithComma);
+
+// Plain non-comma multi-select URL matches the previous version's URL format identically
+const plainJournals = ['Circulation', 'Nature Medicine'];
+ctx.state.mode = 'library';
+ctx.state.journalTier = '';
+ctx.state.journals = plainJournals.slice();
+ctx.state.journal = plainJournals[0];
+ctx.syncUrl();
+const actualPlainQuery = new URL(ctx.window.location.href).searchParams.get('journals');
+const legacyPlainParams = new URLSearchParams({ journals: plainJournals.join(',') });
+assert.equal(actualPlainQuery, legacyPlainParams.get('journals'), 'plain journal list matches legacy URL value');
+assert.equal(
+  new URL(ctx.window.location.href).search.match(/journals=([^&]+)/)[1],
+  legacyPlainParams.toString().replace(/^journals=/, ''),
+  'plain journal list produces byte-identical query segment to previous version'
+);
+ctx.state.journals = [];
+ctx.state.journal = '';
+
+// 4b. Legacy member stability & intentional bilingual drift pin (中华心血管病杂志)
+const ORIGIN_MAIN_LEGACY = {
+  flagship: [
+    'New England Journal of Medicine', 'The Lancet', 'JAMA', 'The BMJ', 'Science', 'Nature'
+  ],
+  cardioMain: [
+    'Circulation', 'JACC', 'JAMA Cardiology', 'European Heart Journal', 'Nature Medicine',
+    'Nature Cardiovascular Research', 'Nature Reviews Cardiology', 'Circulation Research'
+  ],
+  cardioSub: [
+    'Circulation: Cardiovascular Interventions', 'Circulation: Heart Failure',
+    'Circulation: Genomic and Precision Medicine', 'Circulation: Cardiovascular Imaging',
+    'Circulation: Cardiovascular Quality and Outcomes', 'JACC: Case Reports',
+    'JACC: Cardiovascular Interventions', 'JACC: Advances', 'JACC: Heart Failure',
+    'JACC: Cardiovascular Imaging', 'JACC: Clinical Electrophysiology', 'JACC Asia',
+    'JACC: Basic to Translational Science', 'European Heart Journal - Cardiovascular Imaging',
+    'European Heart Journal - Cardiovascular Pharmacotherapy', 'European Heart Journal Supplements',
+    'Heart Rhythm', 'Heart Rhythm O2', 'Journal of the American Heart Association',
+    'Heart', 'Europace', 'European Journal of Heart Failure',
+    'Journal of Cardiovascular Electrophysiology', 'Cardiovascular Research', 'Hypertension',
+    'Arteriosclerosis, Thrombosis, and Vascular Biology', 'Pacing and Clinical Electrophysiology',
+    'npj Cardiovascular Health', 'American Heart Journal', 'Journal of Arrhythmia', '中华心血管病杂志'
+  ],
+  ai: [
+    'NEJM AI', 'The Lancet Digital Health', 'npj Digital Medicine', 'NPJ Digital Medicine',
+    'Nature Machine Intelligence', 'JMIR', 'JMIR AI', 'JMIR Biomedical Engineering',
+    'JMIR Medical Informatics', 'Journal of the American Medical Informatics Association',
+    'European Heart Journal - Digital Health', 'BMJ Digital Health & AI',
+    'npj Artificial Intelligence', 'International Journal of Medical Informatics',
+    'BMC Medical Informatics and Decision Making', 'Frontiers in Digital Health',
+    'Intelligent Medicine', 'Informatics in Medicine Unlocked',
+    'Journal of Biomedical Informatics', 'Journal of Imaging Informatics in Medicine',
+    'Artificial Intelligence'
+  ]
+};
+for (const [tierId, expectedMembers] of Object.entries(ORIGIN_MAIN_LEGACY)) {
+  const def = jt.legacyTierDef(tierId);
+  assert.deepEqual(
+    [].concat(Array.from(def.names || []), Array.from(def.suggested || [])),
+    expectedMembers,
+    `legacy tier ${tierId} member list matches origin/main verbatim`
+  );
+  for (const name of expectedMembers) {
+    assert.equal(jt.matchesLegacyTier(name, tierId), true, `origin/main ${tierId} member still matches ${tierId}: ${name}`);
+    assert.equal(jt.matchesLegacyTier(name, 'other'), false, `origin/main ${tierId} member stays out of legacy other: ${name}`);
+  }
+}
+
+// Pin intentional drift on legacy ?jtier=other / ?jtier=cardioSub (no jvis):
+// bilingual 《中华心血管病杂志》 forms now resolve to 中华心血管病杂志 and enter legacy cardioSub (leaving legacy other).
+const bilingualDriftFixture = [
+  { id: 'zh_cn', journal: '中华心血管病杂志' },
+  { id: 'zh_bilingual', journal: 'Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)' },
+  { id: 'zh_pinyin', journal: 'Zhonghua Xin Xue Guan Bing Za Zhi' },
+  { id: 'nmjc_cn', journal: '中华医学杂志' },
+  { id: 'nmjc_bilingual', journal: 'National Medical Journal of China (中华医学杂志)' },
+  { id: 'nmjc_en', journal: 'National Medical Journal of China' },
+  { id: 'circ', journal: 'Circulation' },
+  { id: 'unlisted', journal: 'Some Regional Cardiology Journal' }
+];
+applyUrl('?mode=library&jtier=cardioSub');
+assert.equal(ctx.state.journalTierLegacy, true);
+assert.deepEqual(
+  bilingualDriftFixture.filter(p => ctx.paperMatchesJournalFilter(p)).map(p => p.id),
+  ['zh_cn', 'zh_bilingual', 'zh_pinyin'],
+  'legacy cardioSub captures all bilingual 中华心血管病杂志 variants via canonName()'
+);
+applyUrl('?mode=library&jtier=other');
+assert.equal(ctx.state.journalTierLegacy, true);
+assert.deepEqual(
+  bilingualDriftFixture.filter(p => ctx.paperMatchesJournalFilter(p)).map(p => p.id),
+  ['nmjc_cn', 'nmjc_bilingual', 'nmjc_en', 'unlisted'],
+  'legacy other excludes bilingual 中华心血管病杂志 (intentional drift) while keeping bilingual 中华医学杂志'
+);
+ctx.state.journalTier = '';
+ctx.state.journalTierLegacy = false;
 
 // 5. Followed journals (favorites) alias matching, including bilingual forms
 ctx.state.journalTier = '';
@@ -513,22 +649,58 @@ assert.equal(ctx.matchesQuickFilters({ journal: 'Zhonghua Xin Xue Guan Bing Za Z
 ctx.state.favoritesOnly = false;
 ctx.state.favoriteJournals = [];
 
-// Verify register() throws on cross-canonical alias collision or cross-tier duplicate
+// Verify KNOWN_STANDALONE_JOURNALS covers every kind === 'journal' primary name in config/journal-metrics.json
+const standaloneSet = new Set(Array.from(jt.KNOWN_STANDALONE_JOURNALS || [], jt.normalizeJournalName));
+const metricsJournalNames = metricsConfig.journals.filter(e => e.kind === 'journal').map(e => e.name);
+assert.ok(metricsJournalNames.length > 0, 'journal-metrics.json has kind=journal entries');
+for (const name of metricsJournalNames) {
+  assert.ok(standaloneSet.has(jt.normalizeJournalName(name)), `KNOWN_STANDALONE_JOURNALS missing kind=journal: ${name}`);
+}
+
+// Verify register() throws on:
+// (a) exact same-spelling duplicate alias,
+// (b) different-spelling alias sharing normalized key with a different canonical target,
+// (c) collision with visible canonical journal,
+// (d) collision with standalone other-tier journal from KNOWN_STANDALONE_JOURNALS.
+const exactDuplicateAliasSource = tierSource.replace(
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],",
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],\n    ['JCE', 'Circulation'],"
+);
+assert.throws(
+  () => vm.runInContext(exactDuplicateAliasSource, vm.createContext({ window: {}, globalThis: {} })),
+  /duplicate alias/
+);
+const exactDuplicateSameTargetSource = tierSource.replace(
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],",
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],\n    ['JCE', 'Journal of Cardiovascular Electrophysiology'],"
+);
+assert.throws(
+  () => vm.runInContext(exactDuplicateSameTargetSource, vm.createContext({ window: {}, globalThis: {} })),
+  /duplicate alias/
+);
+const diffSpellingNormCollisionSource = tierSource.replace(
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],",
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],\n    ['jCe', 'Circulation'],"
+);
+assert.throws(
+  () => vm.runInContext(diffSpellingNormCollisionSource, vm.createContext({ window: {}, globalThis: {} })),
+  /maps to both/
+);
 const collisionSource = tierSource.replace(
-  "'JCE': 'Journal of Cardiovascular Electrophysiology',",
-  "'JCE': 'Journal of Cardiovascular Electrophysiology',\n    'JAMA': 'Circulation',"
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],",
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],\n    ['JAMA', 'Circulation'],"
 );
 assert.throws(
   () => vm.runInContext(collisionSource, vm.createContext({ window: {}, globalThis: {} })),
   /collides with canonical journal/
 );
-const crossAliasSource = tierSource.replace(
-  "'JCE': 'Journal of Cardiovascular Electrophysiology',",
-  "'JCE': 'Journal of Cardiovascular Electrophysiology',\n    'nejm': 'Circulation',"
+const standaloneOtherCollisionSource = tierSource.replace(
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],",
+  "['JCE', 'Journal of Cardiovascular Electrophysiology'],\n    ['Nature Methods', 'Nature'],"
 );
 assert.throws(
-  () => vm.runInContext(crossAliasSource, vm.createContext({ window: {}, globalThis: {} })),
-  /maps to both/
+  () => vm.runInContext(standaloneOtherCollisionSource, vm.createContext({ window: {}, globalThis: {} })),
+  /collides with canonical journal/
 );
 
 // 6. Weekly mode: AI chip matches AI journals only & nonJournal chip hides when 0 papers

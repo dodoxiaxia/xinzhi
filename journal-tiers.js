@@ -375,164 +375,361 @@
     }
   ];
 
-  // 内置静态别名表（不依赖 window.JOURNAL_METRICS，保持 vm.runInContext 独立可测）。
+  // config/journal-metrics.json 中 kind === 'journal' 的全部主名（仅用于别名碰撞校验，不参与分档）。
+  const KNOWN_STANDALONE_JOURNALS = [
+    'American Heart Journal',
+    'American Journal of Physiology - Heart and Circulatory Physiology',
+    'Annals of Internal Medicine',
+    'Arabian Journal for Science and Engineering',
+    'Archivos de Bronconeumología',
+    'Arteriosclerosis, Thrombosis, and Vascular Biology',
+    'Artificial Intelligence',
+    'BMC Cardiovascular Disorders',
+    'BMC Medical Education',
+    'BMC Medical Informatics and Decision Making',
+    'BMC Medicine',
+    'BMJ Digital Health & AI',
+    'BMJ Evidence-Based Medicine',
+    'BMJ Open',
+    'Cardiovascular Diabetology',
+    'Cardiovascular Research',
+    'Cell Reports Medicine',
+    'Circulation',
+    'Circulation Research',
+    'Circulation: Arrhythmia and Electrophysiology',
+    'Circulation: Cardiovascular Imaging',
+    'Circulation: Cardiovascular Interventions',
+    'Circulation: Cardiovascular Quality and Outcomes',
+    'Circulation: Genomic and Precision Medicine',
+    'Circulation: Heart Failure',
+    'Communications Medicine',
+    'Communications Psychology',
+    'Computers in Biology and Medicine',
+    'Diagnostics',
+    'Europace',
+    'European Heart Journal',
+    'European Heart Journal - Cardiovascular Imaging',
+    'European Heart Journal - Cardiovascular Pharmacotherapy',
+    'European Heart Journal - Digital Health',
+    'European Heart Journal Supplements',
+    'European Journal of Clinical Nutrition',
+    'European Journal of Heart Failure',
+    'Frontiers in Digital Health',
+    'Heart',
+    'Heart Rhythm',
+    'Heart Rhythm O2',
+    'Hypertension',
+    'Infection',
+    'Informatics in Medicine Unlocked',
+    'Information Fusion',
+    'Intelligent Medicine',
+    'Intelligent Systems with Applications',
+    'International Journal of Cardiology',
+    'International Journal of Medical Informatics',
+    'International Journal of Telemedicine and Applications',
+    'JACC',
+    'JACC Asia',
+    'JACC: Advances',
+    'JACC: Basic to Translational Science',
+    'JACC: Cardiovascular Imaging',
+    'JACC: Cardiovascular Interventions',
+    'JACC: Case Reports',
+    'JACC: Clinical Electrophysiology',
+    'JACC: Heart Failure',
+    'JAMA',
+    'JAMA Cardiology',
+    'JAMA Health Forum',
+    'JAMA Internal Medicine',
+    'JAMA Network Open',
+    'JAMA Neurology',
+    'JAMA Oncology',
+    'JAMA Ophthalmology',
+    'JAMA Otolaryngology-Head & Neck Surgery',
+    'JAMA Pediatrics',
+    'JAMA Psychiatry',
+    'JAMA Surgery',
+    'JMIR AI',
+    'JMIR Biomedical Engineering',
+    'JMIR Medical Informatics',
+    'Journal of Arrhythmia',
+    'Journal of Biomedical Informatics',
+    'Journal of Cardiovascular Electrophysiology',
+    'Journal of Clinical Medicine',
+    'Journal of Imaging Informatics in Medicine',
+    'Journal of Thoracic Disease',
+    'Journal of the American Heart Association',
+    'Journal of the American Medical Informatics Association',
+    'Leukemia',
+    'Life',
+    'Medical Journal of Australia',
+    'Medicina',
+    'Medicine',
+    'NEJM AI',
+    'NEJM Catalyst',
+    'NEJM Evidence',
+    'National Science Review',
+    'Nature',
+    'Nature Aging',
+    'Nature Biomedical Engineering',
+    'Nature Biotechnology',
+    'Nature Cancer',
+    'Nature Cardiovascular Research',
+    'Nature Communications',
+    'Nature Computational Science',
+    'Nature Electronics',
+    'Nature Health',
+    'Nature Human Behaviour',
+    'Nature Machine Intelligence',
+    'Nature Materials',
+    'Nature Medicine',
+    'Nature Mental Health',
+    'Nature Metabolism',
+    'Nature Methods',
+    'Nature Microbiology',
+    'Nature Protocols',
+    'Nature Reviews Bioengineering',
+    'Nature Reviews Cancer',
+    'Nature Reviews Cardiology',
+    'Nature Reviews Clinical Oncology',
+    'Nature Reviews Gastroenterology & Hepatology',
+    'Nature Reviews Neurology',
+    'Nature Reviews Psychology',
+    'Nature Reviews Urology',
+    'Neural Computing and Applications',
+    'New England Journal of Medicine',
+    'PNAS',
+    'PNAS Nexus',
+    'Pacing and Clinical Electrophysiology',
+    'Postgraduate Medical Journal',
+    'Progress in Cardiovascular Diseases',
+    'Science',
+    'Science Advances',
+    'Science Robotics',
+    'Scientific Reports',
+    'Stroke',
+    'Stroke and Vascular Neurology',
+    'Technological Forecasting and Social Change',
+    'The BMJ',
+    'The Clinical Teacher',
+    'The Lancet',
+    'The Lancet Diabetes & Endocrinology',
+    'The Lancet Digital Health',
+    'The Lancet Global Health',
+    'The Lancet Healthy Longevity',
+    'The Lancet Neurology',
+    'The Lancet Oncology',
+    'The Lancet Primary Care',
+    'The Lancet Public Health',
+    'The Lancet Rheumatology',
+    'Trends in Cardiovascular Medicine',
+    'eClinicalMedicine',
+    'eLife',
+    'npj Artificial Intelligence',
+    'npj Cardiovascular Health',
+    'npj Digital Medicine',
+    'npj Gut and Liver',
+    'npj Health Systems',
+    '中华传染病杂志',
+    '中华健康管理学杂志',
+    '中华儿科杂志',
+    '中华内科杂志',
+    '中华医学教育杂志',
+    '中华医学杂志',
+    '中华围产医学杂志',
+    '中华外科杂志',
+    '中华心血管病杂志',
+    '中华放射肿瘤学杂志',
+    '中华病理学杂志',
+    '中华眼科杂志',
+    '中华精神科杂志',
+    '中华结核和呼吸杂志',
+    '中华胸部外科电子杂志',
+    '中华药械研究与临床',
+    '中华行为医学与脑科学杂志',
+    '中国全科医学',
+    '中国卫生政策研究',
+    '中国小儿急救医学',
+    '中国科学：信息科学',
+    '国际麻醉学与复苏杂志',
+    '实用心脑肺血管病杂志',
+    '计算机辅助设计与图形学学报',
+    'Frontiers in Medicine',
+    'Frontiers in Physiology'
+  ];
+
+  // 内置静态别名对数组（不依赖 window.JOURNAL_METRICS，保持 vm.runInContext 独立可测）。
+  // 改用数组逐条 register，防止对象字面量静默覆盖同拼写重复键。
   // 仅登记中英双语名、config/journal-metrics.json 中已入档期刊(kind=journal)的 aliases 及无歧义常见缩写。
-  const JOURNAL_ALIASES = {
+  const JOURNAL_ALIAS_PAIRS = [
     // 中英双语刊名
-    'Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)': '中华心血管病杂志',
-    'Zhonghua Xin Xue Guan Bing Za Zhi': '中华心血管病杂志',
-    'National Medical Journal of China (中华医学杂志)': '中华医学杂志',
-    'National Medical Journal of China': '中华医学杂志',
+    ['Zhonghua Xin Xue Guan Bing Za Zhi (中华心血管病杂志)', '中华心血管病杂志'],
+    ['Zhonghua Xin Xue Guan Bing Za Zhi', '中华心血管病杂志'],
+    ['National Medical Journal of China (中华医学杂志)', '中华医学杂志'],
+    ['National Medical Journal of China', '中华医学杂志'],
 
     // 心血管临床
-    'J Am Coll Cardiol': 'JACC',
-    'Journal of the American College of Cardiology': 'JACC',
-    'JAMA Cardiology Current Issue': 'JAMA Cardiology',
-    'JAMA Cardiology Online First': 'JAMA Cardiology',
-    'JAMA cardiology': 'JAMA Cardiology',
-    'JAMA: Cardiology Topic Collection': 'JAMA Cardiology',
-    'JAMA Cardiol': 'JAMA Cardiology',
-    'EHJ': 'European Heart Journal',
-    'EHJ: Advance Access': 'European Heart Journal',
-    'EHJ: Current Issue': 'European Heart Journal',
-    'European heart journal': 'European Heart Journal',
-    'Eur Heart J': 'European Heart Journal',
-    'Circ: Cardiovascular Interventions': 'Circulation: Cardiovascular Interventions',
-    'Circulation. Cardiovascular interventions': 'Circulation: Cardiovascular Interventions',
-    'Circulation: Interventions': 'Circulation: Cardiovascular Interventions',
-    'Circ Heart Failure': 'Circulation: Heart Failure',
-    'Circulation. Heart failure': 'Circulation: Heart Failure',
-    'Circ Genomic and Precision Medicine': 'Circulation: Genomic and Precision Medicine',
-    'Circulation. Genomic and precision medicine': 'Circulation: Genomic and Precision Medicine',
-    'Circulation: Genomic Med': 'Circulation: Genomic and Precision Medicine',
-    'Circ CV Imaging': 'Circulation: Cardiovascular Imaging',
-    'Circulation. Cardiovascular imaging': 'Circulation: Cardiovascular Imaging',
-    'Circulation: Imaging': 'Circulation: Cardiovascular Imaging',
-    'Circulation: CQO': 'Circulation: Cardiovascular Quality and Outcomes',
-    'Circulation: Outcomes': 'Circulation: Cardiovascular Quality and Outcomes',
-    'Circulation: Population Health and Outcomes': 'Circulation: Cardiovascular Quality and Outcomes',
-    'Circ: AE': 'Circulation: Arrhythmia and Electrophysiology',
-    'Circulation. Arrhythmia and electrophysiology': 'Circulation: Arrhythmia and Electrophysiology',
-    'Circulation: AE': 'Circulation: Arrhythmia and Electrophysiology',
-    'Circulation: Arrhythmia & EP': 'Circulation: Arrhythmia and Electrophysiology',
-    'JACC. Cardiovascular interventions': 'JACC: Cardiovascular Interventions',
-    'JACC: Interventions': 'JACC: Cardiovascular Interventions',
-    'JACC Advances': 'JACC: Advances',
-    'JACC. Advances': 'JACC: Advances',
-    'JACC Heart Failure': 'JACC: Heart Failure',
-    'JACC. Heart failure': 'JACC: Heart Failure',
-    'JACC. Cardiovascular imaging': 'JACC: Cardiovascular Imaging',
-    'JACC: Cardio Imaging': 'JACC: Cardiovascular Imaging',
-    'JACC. Clinical electrophysiology': 'JACC: Clinical Electrophysiology',
-    'JACC: CE': 'JACC: Clinical Electrophysiology',
-    'JACC: Asia': 'JACC Asia',
-    'European heart journal. Cardiovascular Imaging': 'European Heart Journal - Cardiovascular Imaging',
-    'EHJ - Cardiovasc Pharmacotherapy': 'European Heart Journal - Cardiovascular Pharmacotherapy',
-    'EHJ - Cardiovascular Pharmacotherapy': 'European Heart Journal - Cardiovascular Pharmacotherapy',
-    'European heart journal. Cardiovascular pharmacotherapy': 'European Heart Journal - Cardiovascular Pharmacotherapy',
-    'Heart rhythm': 'Heart Rhythm',
-    'HeartRhythm': 'Heart Rhythm',
-    'JAHA': 'Journal of the American Heart Association',
-    'J Am Heart Assoc': 'Journal of the American Heart Association',
-    'Heart (British Cardiac Society)': 'Heart',
-    'Heart Online First': 'Heart',
-    'Europace : European pacing, arrhythmias, and cardiac electrophysiology : journal of the working groups on cardiac pacing, arrhythmias, and cardiac cellular electrophysiology of the European Society of Cardiology': 'Europace',
-    'Nat Rev Cardiol': 'Nature Reviews Cardiology',
-    'Cardiovascular diabetology': 'Cardiovascular Diabetology',
-    'Cardiovasc Diabetol': 'Cardiovascular Diabetology',
-    'J. Cardiovasc. Electrophysiol. (JCE)': 'Journal of Cardiovascular Electrophysiology',
-    'JCE': 'Journal of Cardiovascular Electrophysiology',
-    'Journal of cardiovascular electrophysiology': 'Journal of Cardiovascular Electrophysiology',
-    'EJHF': 'European Journal of Heart Failure',
-    'Euro J Heart Failure': 'European Journal of Heart Failure',
-    'European journal of heart failure': 'European Journal of Heart Failure',
-    'Eur J Heart Fail': 'European Journal of Heart Failure',
-    'Hypertension (Dallas, Tex. : 1979)': 'Hypertension',
-    'CCI': 'Catheterization and Cardiovascular Interventions',
-    'Catheter Cardiovasc Interv': 'Catheterization and Cardiovascular Interventions',
-    'AJC': 'American Journal of Cardiology',
-    'Am J Cardiol': 'American Journal of Cardiology',
-    'IJC': 'International Journal of Cardiology',
-    'Int. J. Cardiology (IJC)': 'International Journal of Cardiology',
-    'Int J Cardiol': 'International Journal of Cardiology',
-    'AHJ': 'American Heart Journal',
-    'Am Heart J': 'American Heart Journal',
-    'Progress in Cardio Dis': 'Progress in Cardiovascular Diseases',
-    'PCVD': 'Progress in Cardiovascular Diseases',
+    ['J Am Coll Cardiol', 'JACC'],
+    ['Journal of the American College of Cardiology', 'JACC'],
+    ['JAMA Cardiology Current Issue', 'JAMA Cardiology'],
+    ['JAMA Cardiology Online First', 'JAMA Cardiology'],
+    ['JAMA cardiology', 'JAMA Cardiology'],
+    ['JAMA: Cardiology Topic Collection', 'JAMA Cardiology'],
+    ['JAMA Cardiol', 'JAMA Cardiology'],
+    ['EHJ', 'European Heart Journal'],
+    ['EHJ: Advance Access', 'European Heart Journal'],
+    ['EHJ: Current Issue', 'European Heart Journal'],
+    ['European heart journal', 'European Heart Journal'],
+    ['Eur Heart J', 'European Heart Journal'],
+    ['Circ: Cardiovascular Interventions', 'Circulation: Cardiovascular Interventions'],
+    ['Circulation. Cardiovascular interventions', 'Circulation: Cardiovascular Interventions'],
+    ['Circulation: Interventions', 'Circulation: Cardiovascular Interventions'],
+    ['Circ Heart Failure', 'Circulation: Heart Failure'],
+    ['Circulation. Heart failure', 'Circulation: Heart Failure'],
+    ['Circ Genomic and Precision Medicine', 'Circulation: Genomic and Precision Medicine'],
+    ['Circulation. Genomic and precision medicine', 'Circulation: Genomic and Precision Medicine'],
+    ['Circulation: Genomic Med', 'Circulation: Genomic and Precision Medicine'],
+    ['Circ CV Imaging', 'Circulation: Cardiovascular Imaging'],
+    ['Circulation. Cardiovascular imaging', 'Circulation: Cardiovascular Imaging'],
+    ['Circulation: Imaging', 'Circulation: Cardiovascular Imaging'],
+    ['Circulation: CQO', 'Circulation: Cardiovascular Quality and Outcomes'],
+    ['Circulation: Outcomes', 'Circulation: Cardiovascular Quality and Outcomes'],
+    ['Circulation: Population Health and Outcomes', 'Circulation: Cardiovascular Quality and Outcomes'],
+    ['Circ: AE', 'Circulation: Arrhythmia and Electrophysiology'],
+    ['Circulation. Arrhythmia and electrophysiology', 'Circulation: Arrhythmia and Electrophysiology'],
+    ['Circulation: AE', 'Circulation: Arrhythmia and Electrophysiology'],
+    ['Circulation: Arrhythmia & EP', 'Circulation: Arrhythmia and Electrophysiology'],
+    ['JACC. Cardiovascular interventions', 'JACC: Cardiovascular Interventions'],
+    ['JACC: Interventions', 'JACC: Cardiovascular Interventions'],
+    ['JACC Advances', 'JACC: Advances'],
+    ['JACC. Advances', 'JACC: Advances'],
+    ['JACC Heart Failure', 'JACC: Heart Failure'],
+    ['JACC. Heart failure', 'JACC: Heart Failure'],
+    ['JACC. Cardiovascular imaging', 'JACC: Cardiovascular Imaging'],
+    ['JACC: Cardio Imaging', 'JACC: Cardiovascular Imaging'],
+    ['JACC. Clinical electrophysiology', 'JACC: Clinical Electrophysiology'],
+    ['JACC: CE', 'JACC: Clinical Electrophysiology'],
+    ['JACC: Asia', 'JACC Asia'],
+    ['European heart journal. Cardiovascular Imaging', 'European Heart Journal - Cardiovascular Imaging'],
+    ['EHJ - Cardiovasc Pharmacotherapy', 'European Heart Journal - Cardiovascular Pharmacotherapy'],
+    ['EHJ - Cardiovascular Pharmacotherapy', 'European Heart Journal - Cardiovascular Pharmacotherapy'],
+    ['European heart journal. Cardiovascular pharmacotherapy', 'European Heart Journal - Cardiovascular Pharmacotherapy'],
+    ['Heart rhythm', 'Heart Rhythm'],
+    ['HeartRhythm', 'Heart Rhythm'],
+    ['JAHA', 'Journal of the American Heart Association'],
+    ['J Am Heart Assoc', 'Journal of the American Heart Association'],
+    ['Heart (British Cardiac Society)', 'Heart'],
+    ['Heart Online First', 'Heart'],
+    ['Europace : European pacing, arrhythmias, and cardiac electrophysiology : journal of the working groups on cardiac pacing, arrhythmias, and cardiac cellular electrophysiology of the European Society of Cardiology', 'Europace'],
+    ['Nat Rev Cardiol', 'Nature Reviews Cardiology'],
+    ['Cardiovascular diabetology', 'Cardiovascular Diabetology'],
+    ['Cardiovasc Diabetol', 'Cardiovascular Diabetology'],
+    ['J. Cardiovasc. Electrophysiol. (JCE)', 'Journal of Cardiovascular Electrophysiology'],
+    ['JCE', 'Journal of Cardiovascular Electrophysiology'],
+    ['Journal of cardiovascular electrophysiology', 'Journal of Cardiovascular Electrophysiology'],
+    ['EJHF', 'European Journal of Heart Failure'],
+    ['Euro J Heart Failure', 'European Journal of Heart Failure'],
+    ['European journal of heart failure', 'European Journal of Heart Failure'],
+    ['Eur J Heart Fail', 'European Journal of Heart Failure'],
+    ['Hypertension (Dallas, Tex. : 1979)', 'Hypertension'],
+    ['CCI', 'Catheterization and Cardiovascular Interventions'],
+    ['Catheter Cardiovasc Interv', 'Catheterization and Cardiovascular Interventions'],
+    ['AJC', 'American Journal of Cardiology'],
+    ['Am J Cardiol', 'American Journal of Cardiology'],
+    ['IJC', 'International Journal of Cardiology'],
+    ['Int. J. Cardiology (IJC)', 'International Journal of Cardiology'],
+    ['Int J Cardiol', 'International Journal of Cardiology'],
+    ['AHJ', 'American Heart Journal'],
+    ['Am Heart J', 'American Heart Journal'],
+    ['Progress in Cardio Dis', 'Progress in Cardiovascular Diseases'],
+    ['PCVD', 'Progress in Cardiovascular Diseases'],
 
     // 综合医学
-    'Lancet (London, England)': 'The Lancet',
-    'Lancet': 'The Lancet',
-    'N Engl J Med': 'New England Journal of Medicine',
-    'NEJM': 'New England Journal of Medicine',
-    'The New England journal of medicine': 'New England Journal of Medicine',
-    'JAMA Current Issue': 'JAMA',
-    'JAMA Online First': 'JAMA',
-    'BMJ': 'The BMJ',
-    'BMJ (Clinical research ed.)': 'The BMJ',
-    'Nature medicine': 'Nature Medicine',
-    'Nat Med': 'Nature Medicine',
-    'JAMA Network Open Most Read': 'JAMA Network Open',
-    'JAMA Network Open New Online': 'JAMA Network Open',
-    'JAMA network open': 'JAMA Network Open',
-    'JAMA Netw Open': 'JAMA Network Open',
-    'JAMA IM Current Issue': 'JAMA Internal Medicine',
-    'JAMA IM Online First': 'JAMA Internal Medicine',
-    'JAMA internal medicine': 'JAMA Internal Medicine',
-    'JAMA Intern Med': 'JAMA Internal Medicine',
-    'Ann Intern Med': 'Annals of Internal Medicine',
-    'NEJM Evid': 'NEJM Evidence',
+    ['Lancet (London, England)', 'The Lancet'],
+    ['Lancet', 'The Lancet'],
+    ['N Engl J Med', 'New England Journal of Medicine'],
+    ['NEJM', 'New England Journal of Medicine'],
+    ['The New England journal of medicine', 'New England Journal of Medicine'],
+    ['JAMA Current Issue', 'JAMA'],
+    ['JAMA Online First', 'JAMA'],
+    ['BMJ', 'The BMJ'],
+    ['BMJ (Clinical research ed.)', 'The BMJ'],
+    ['Nature medicine', 'Nature Medicine'],
+    ['Nat Med', 'Nature Medicine'],
+    ['JAMA Network Open Most Read', 'JAMA Network Open'],
+    ['JAMA Network Open New Online', 'JAMA Network Open'],
+    ['JAMA network open', 'JAMA Network Open'],
+    ['JAMA Netw Open', 'JAMA Network Open'],
+    ['JAMA IM Current Issue', 'JAMA Internal Medicine'],
+    ['JAMA IM Online First', 'JAMA Internal Medicine'],
+    ['JAMA internal medicine', 'JAMA Internal Medicine'],
+    ['JAMA Intern Med', 'JAMA Internal Medicine'],
+    ['Ann Intern Med', 'Annals of Internal Medicine'],
+    ['NEJM Evid', 'NEJM Evidence'],
 
     // AI 期刊
-    'Lancet Digital Health': 'The Lancet Digital Health',
-    'NPJ Digital Medicine': 'npj Digital Medicine',
-    'NPJ digital medicine': 'npj Digital Medicine',
-    'Nat Mach Intell': 'Nature Machine Intelligence',
-    'JAMIA': 'Journal of the American Medical Informatics Association',
-    'JAMIA-1': 'Journal of the American Medical Informatics Association',
-    'JAMIA-2': 'Journal of the American Medical Informatics Association',
-    'EHJ- Digital Health Advance Access': 'European Heart Journal - Digital Health',
-    'EHJ-Digital Health': 'European Heart Journal - Digital Health',
-    'EHJ - Digital Health': 'European Heart Journal - Digital Health',
-    'European heart journal. Digital health': 'European Heart Journal - Digital Health',
-    'BMJ Digital Health': 'BMJ Digital Health & AI',
-    'BMJ Digital Health & AI current issue': 'BMJ Digital Health & AI',
-    'BMJ Digital Health & AI recent issues': 'BMJ Digital Health & AI',
-    'BMJ digital health & AI': 'BMJ Digital Health & AI',
+    ['Lancet Digital Health', 'The Lancet Digital Health'],
+    ['NPJ Digital Medicine', 'npj Digital Medicine'],
+    ['NPJ digital medicine', 'npj Digital Medicine'],
+    ['Nat Mach Intell', 'Nature Machine Intelligence'],
+    ['JAMIA', 'Journal of the American Medical Informatics Association'],
+    ['JAMIA-1', 'Journal of the American Medical Informatics Association'],
+    ['JAMIA-2', 'Journal of the American Medical Informatics Association'],
+    ['EHJ- Digital Health Advance Access', 'European Heart Journal - Digital Health'],
+    ['EHJ-Digital Health', 'European Heart Journal - Digital Health'],
+    ['EHJ - Digital Health', 'European Heart Journal - Digital Health'],
+    ['European heart journal. Digital health', 'European Heart Journal - Digital Health'],
+    ['BMJ Digital Health', 'BMJ Digital Health & AI'],
+    ['BMJ Digital Health & AI current issue', 'BMJ Digital Health & AI'],
+    ['BMJ Digital Health & AI recent issues', 'BMJ Digital Health & AI'],
+    ['BMJ digital health & AI', 'BMJ Digital Health & AI'],
 
     // 基础与转化
-    'Circulation research': 'Circulation Research',
-    'Circ Res': 'Circulation Research',
-    'JACC: BTS': 'JACC: Basic to Translational Science',
-    'Cardiovascular research': 'Cardiovascular Research',
-    'Cardiovasc Res': 'Cardiovascular Research',
-    'ATVB': 'Arteriosclerosis, Thrombosis, and Vascular Biology',
+    ['Circulation research', 'Circulation Research'],
+    ['Circ Res', 'Circulation Research'],
+    ['JACC: BTS', 'JACC: Basic to Translational Science'],
+    ['Cardiovascular research', 'Cardiovascular Research'],
+    ['Cardiovasc Res', 'Cardiovascular Research'],
+    ['ATVB', 'Arteriosclerosis, Thrombosis, and Vascular Biology'],
 
     // 综合科学
-    'Nat Commun': 'Nature Communications',
-    'Sci Rep': 'Scientific Reports',
-    'Science Magazine': 'Science',
-    'Science Advances: ToC': 'Science Advances',
-    'Sci Adv': 'Science Advances',
-    'PNAS-current': 'PNAS'
-  };
+    ['Nat Commun', 'Nature Communications'],
+    ['Sci Rep', 'Scientific Reports'],
+    ['Science Magazine', 'Science'],
+    ['Science Advances: ToC', 'Science Advances'],
+    ['Sci Adv', 'Science Advances'],
+    ['PNAS-current', 'PNAS']
+  ];
+  const JOURNAL_ALIASES = Object.create(null);
 
   const nameToTier = Object.create(null);
   const nameToCanon = Object.create(null);
   const canonKeys = Object.create(null);
+  const standaloneKeys = Object.create(null);
   const canonToAliases = Object.create(null);
   const suggestedSet = Object.create(null);
+  const registeredAliasSpellings = new Set();
+
+  function registerStandalone(name) {
+    const key = normalizeJournalName(name);
+    if (!key) return;
+    if (!standaloneKeys[key]) standaloneKeys[key] = name;
+  }
 
   function register(name, tierId, suggested, canonTarget) {
     const key = normalizeJournalName(name);
     if (!key) return;
     if (canonTarget !== undefined) {
+      if (registeredAliasSpellings.has(name)) {
+        throw new Error('journal-tiers: duplicate alias "' + name + '"');
+      }
+      registeredAliasSpellings.add(name);
       const targetKey = normalizeJournalName(canonTarget);
       if (!targetKey) return;
       const targetCanon = canonKeys[targetKey] || canonTarget;
       const targetTier = nameToTier[targetKey] || tierId || 'other';
-      if (canonKeys[key] && normalizeJournalName(canonKeys[key]) !== targetKey) {
-        throw new Error('journal-tiers: alias "' + name + '" collides with canonical journal "' + canonKeys[key] + '"');
+      const collidingCanon = canonKeys[key] || standaloneKeys[key];
+      if (collidingCanon && normalizeJournalName(collidingCanon) !== targetKey) {
+        throw new Error('journal-tiers: alias "' + name + '" collides with canonical journal "' + collidingCanon + '"');
       }
       if (nameToCanon[key] && normalizeJournalName(nameToCanon[key]) !== targetKey) {
         throw new Error('journal-tiers: alias "' + name + '" maps to both "' + nameToCanon[key] + '" and "' + targetCanon + '"');
@@ -555,6 +752,7 @@
     nameToTier[key] = tierId;
     nameToCanon[key] = name;
     canonKeys[key] = name;
+    registerStandalone(name);
     if (suggested) suggestedSet[key] = true;
   }
 
@@ -562,14 +760,26 @@
     (tier.names || []).forEach(n => register(n, tier.id, false));
     (tier.suggested || []).forEach(n => register(n, tier.id, true));
   });
+  RETIRED_VISIBLE_TIERS.forEach(tier => {
+    (tier.names || []).forEach(registerStandalone);
+  });
+  LEGACY_JOURNAL_TIERS.forEach(tier => {
+    (tier.names || []).forEach(registerStandalone);
+    (tier.suggested || []).forEach(registerStandalone);
+  });
+  KNOWN_STANDALONE_JOURNALS.forEach(registerStandalone);
 
-  Object.keys(JOURNAL_ALIASES).forEach(alias => {
-    const canon = JOURNAL_ALIASES[alias];
+  JOURNAL_ALIAS_PAIRS.forEach(pair => {
+    const alias = pair[0];
+    const canon = pair[1];
     const canonKey = normalizeJournalName(canon);
     if (!canonKeys[canonKey]) {
       throw new Error('journal-tiers: alias "' + alias + '" targets unknown canonical journal "' + canon + '"');
     }
     register(alias, nameToTier[canonKey], false, canonKeys[canonKey]);
+    if (!Object.prototype.hasOwnProperty.call(JOURNAL_ALIASES, alias)) {
+      JOURNAL_ALIASES[alias] = canon;
+    }
   });
 
   const legacyNameToTier = Object.create(null);
@@ -685,17 +895,39 @@
     return matchesLegacyTier(name, tierId);
   }
 
+  const commaNamesSet = new Set();
+  [JOURNAL_TIERS, RETIRED_VISIBLE_TIERS, LEGACY_JOURNAL_TIERS].forEach(list => {
+    list.forEach(tier => {
+      (tier.names || []).forEach(n => { if (String(n).includes(',')) commaNamesSet.add(String(n).trim()); });
+      (tier.suggested || []).forEach(n => { if (String(n).includes(',')) commaNamesSet.add(String(n).trim()); });
+    });
+  });
+  JOURNAL_ALIAS_PAIRS.forEach(pair => {
+    if (String(pair[0]).includes(',')) commaNamesSet.add(String(pair[0]).trim());
+    if (String(pair[1]).includes(',')) commaNamesSet.add(String(pair[1]).trim());
+  });
+  KNOWN_STANDALONE_JOURNALS.forEach(n => {
+    if (String(n).includes(',')) commaNamesSet.add(String(n).trim());
+  });
+  const COMMA_CONTAINING_NAMES = Array.from(commaNamesSet).sort((a, b) => b.length - a.length || a.localeCompare(b));
+
+  function namesContainingComma() {
+    return COMMA_CONTAINING_NAMES.slice();
+  }
+
   global.XINZHI_JOURNAL_TIERS = {
     normalizeJournalName,
     tiers: JOURNAL_TIERS,
     LEGACY: LEGACY_JOURNAL_TIERS,
     legacyTiers: LEGACY_JOURNAL_TIERS,
     RETIRED_VISIBLE_TIERS,
+    KNOWN_STANDALONE_JOURNALS: KNOWN_STANDALONE_JOURNALS.slice(),
     aliases: JOURNAL_ALIASES,
     tierOfName,
     legacyTierOfName,
     canonName,
     aliasesOf,
+    namesContainingComma,
     isSuggestedName,
     namesInTier,
     namesInLegacyTier,

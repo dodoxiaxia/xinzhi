@@ -132,9 +132,15 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
 
         # R1: real pointer/touch coordinates in the last pixel of the label and first pixel of the arrow segment.
         load()
+        tiers = page.evaluate('() => (window.XINZHI_JOURNAL_TIERS?.tiers || []).map(t => t.id)')
+        assert tiers, 'window.XINZHI_JOURNAL_TIERS.tiers must be non-empty'
+        if not baseline:
+            assert tiers == TIERS, tiers
         hits = []
-        for tier in TIERS:
+        for tier in tiers:
             main = page.locator(attr('data-qf-jtier', tier))
+            if baseline and main.count() == 0:
+                continue
             main.locator('..').evaluate("el => el.scrollIntoView({block: 'nearest', inline: 'center'})")
             points = main.evaluate('''el => {
                 const range = document.createRange();
@@ -245,10 +251,11 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
         # R4: zero-count journal selection is blocked, independent of following it; zero-count rows sort last.
         load()
         menu()
-        row_empty_flags = pop.locator('#qfJournalList .qf-jrow').evaluate_all(
-            'rows => rows.map(r => r.classList.contains("is-empty"))')
-        assert True in row_empty_flags and False in row_empty_flags, row_empty_flags
-        assert row_empty_flags.index(True) > max(i for i, e in enumerate(row_empty_flags) if not e), row_empty_flags
+        if not baseline:
+            row_empty_flags = pop.locator('#qfJournalList .qf-jrow').evaluate_all(
+                'rows => rows.map(r => r.classList.contains("is-empty"))')
+            assert True in row_empty_flags and False in row_empty_flags, row_empty_flags
+            assert row_empty_flags.index(True) > max(i for i, e in enumerate(row_empty_flags) if not e), row_empty_flags
         journal_search.fill('JMIR')
         zero = journal('JMIR')
         expect(zero.locator('..')).to_have_class(re.compile(r'\bis-empty\b'))
@@ -304,12 +311,13 @@ def run_viewport(browser, origin, archive_path, width, height, out, baseline):
         expect(journal(NPJ).locator('.qf-suggested')).to_have_count(0)
         assert journal_count(NPJ) == 1
         close.click()
-        menu('cardioClinical')
-        journal_search.fill('JCE')
-        expect(journal('Journal of Cardiovascular Electrophysiology')).to_be_visible()
-        journal_search.fill('中华心血管')
-        expect(journal('中华心血管病杂志')).to_be_visible()
-        close.click()
+        if not baseline:
+            menu('cardioClinical')
+            journal_search.fill('JCE')
+            expect(journal('Journal of Cardiovascular Electrophysiology')).to_be_visible()
+            journal_search.fill('中华心血管')
+            expect(journal('中华心血管病杂志')).to_be_visible()
+            close.click()
         print(f'{width} R5 lines name/count: {lines}')
 
         # R7: the summary action retains the search, while the search's own action clears it.

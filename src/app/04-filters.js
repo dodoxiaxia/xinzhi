@@ -375,8 +375,9 @@
       set('tier', state.clinicalTier, '');
       set('pub', state.publisher, '');
       const js = selectedJournals();
+      const encodeJournalMember = s => String(s).replace(/%/g, '%25').replace(/,/g, '%2C');
       set('journal', js.length === 1 ? js[0] : '', '');
-      set('journals', js.length > 1 ? js.map(encodeURIComponent).join(',') : '', '');
+      set('journals', js.length > 1 ? js.map(encodeJournalMember).join(',') : '', '');
       set('jtier', state.journalTier || '', '');
       const overlappingLegacy = ['flagship', 'ai', 'other'].includes(state.journalTier);
       if (state.journalTier && !state.journalTierLegacy && overlappingLegacy) u.searchParams.set('jvis', '1');

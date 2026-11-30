@@ -378,9 +378,9 @@ def make_archive(candidates,library):
             continue
         if not key or key not in pool:raise ValueError('Checked article has no archived metadata: '+key)
         p=dict(pool[key]);d=dict(draft)
-        from enrich_metadata import clean_journal_name, classify_publisher, classify_clinical_tier, classify_study_design, resolve_topic_tags
-        clean_j=clean_journal_name(p.get('journal'))
-        p.update(cleanJournal=clean_j, publisher=classify_publisher(p.get('journal'),p.get('url')), clinicalTier=classify_clinical_tier(p.get('journal'),p.get('title',''),p.get('doi')), studyDesign=classify_study_design(p.get('title',''),p.get('summary',''),p.get('pubTypes',()),journal=clean_j), tags=resolve_topic_tags(p, title=p.get('title',''), summary=p.get('summary','')))
+        from enrich_metadata import classify_publisher, classify_clinical_tier, resolve_paper_journal, resolve_paper_study_design, resolve_topic_tags
+        clean_j=resolve_paper_journal(p)
+        p.update(cleanJournal=clean_j, publisher=classify_publisher(clean_j or p.get('journal'),p.get('url')), clinicalTier=classify_clinical_tier(clean_j or p.get('journal'),p.get('title',''),p.get('doi')), studyDesign=resolve_paper_study_design(p), tags=resolve_topic_tags(p, title=p.get('title',''), summary=p.get('summary','')))
         d['published']=date
         p.update(hasDraft=True,draftData=d);archive.append(public_paper(p))
     return archive

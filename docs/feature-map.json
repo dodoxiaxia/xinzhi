@@ -3759,7 +3759,7 @@
           }
         ],
         "stable": true,
-        "notes": "可见档位为 7 档：心血管临床（临床，含 3 本心血管综述刊与核心心血管刊）、综合医学（综合）、AI 期刊（AI）、基础与转化（转化）、综合科学（综科，仅 Science/Nature/Nature Communications/Scientific Reports/Science Advances/PNAS）、非期刊来源（非期刊，当前范围无条目时自动隐藏）和其他期刊（其他，含未登记刊与专科 Nature 子刊，不再标「建议」角标）。旧链接兼容：?jtier=review 仅命中 Nature Reviews Cardiology（综述（旧链接））；?jtier=flagship&jvis=1 仅命中 Science 与 Nature（顶刊（旧链接））；无 jvis 的 ?jtier=flagship|cardioMain|cardioSub|ai|other 仍按各自历史名单筛选，?jtier=other&jvis=1 与 ?jtier=ai&jvis=1 按可见口径筛选。近7天榜的 AI 期刊芯片只按期刊名单筛选，不与主题「AI 医疗」「AI 前沿」合并。"
+        "notes": "可见档位为 7 档：心血管临床（临床，含 3 本心血管综述刊与核心心血管刊）、综合医学（综合）、AI 期刊（AI）、基础与转化（转化）、综合科学（综科，仅 Science/Nature/Nature Communications/Scientific Reports/Science Advances/PNAS）、非期刊来源（非期刊，当前栏目数据里没有该档任何期刊的文章时 chip 隐藏）和其他期刊（其他，含未登记刊与专科 Nature 子刊，不再标「建议」角标）。旧链接兼容：?jtier=review 仅命中 Nature Reviews Cardiology（综述（旧链接））；?jtier=flagship&jvis=1 仅命中 Science 与 Nature（顶刊（旧链接））；无 jvis 的 ?jtier=flagship|cardioMain|cardioSub|ai|other 仍按各自历史名单筛选，?jtier=other&jvis=1 与 ?jtier=ai&jvis=1 按可见口径筛选。近7天榜的 AI 期刊芯片只按期刊名单筛选，不与主题「AI 医疗」「AI 前沿」合并。"
       },
       {
         "id": "journal-menu",
