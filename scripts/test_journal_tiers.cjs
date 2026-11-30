@@ -872,6 +872,172 @@ resetRadar({ ...active, favoritesOnly: true, favoriteJournals: ['NEJM AI'] });
 assert.equal(rowCount(radar.journalListHtml('', 'ai'), 'npj Digital Medicine'), 0, 'followed-only filter is retained');
 assert.equal(rowCount(radar.journalListHtml('', 'ai'), 'NEJM AI'), 1);
 resetRadar({ mode: 'library', search: 'no match' });
-assert.equal(rowCount(radar.journalListHtml('', 'ai'), 'Nature Machine Intelligence'), 5, 'non-radar counting is unchanged');
+const libNoMatchHtml = radar.journalListHtml('', 'ai');
+assert.equal(rowCount(libNoMatchHtml, 'Nature Machine Intelligence'), 0, 'library menu counts reflect active scope instead of full-column 5');
+radar.toggleJournalInTier('ai', 'Nature Machine Intelligence');
+assert.equal(
+  rowCount(libNoMatchHtml, 'Nature Machine Intelligence'),
+  radar.getFilteredArticles().length,
+  'library menu count equals actual filtered result count after picking journal'
+);
+
+// 9. Library mode: scoped counts, 0-count journals sorted last, picked pinned first, click results match displayed counts (Circulation 0 / JCE 1)
+{
+  const libListeners = {};
+  const lib = createHarness();
+  Object.assign(lib, {
+    beijingToday: () => '2026-11-19',
+    paperLane: p => p.lane,
+    quicklookOf: () => null,
+    paperDerived: p => (p.derived ||= { text: null }),
+    foldSearch: s => String(s || '').toLowerCase(),
+    queryMatches: (text, q) => String(text || '').toLowerCase().includes(String(q || '').toLowerCase()),
+    exactDoi: () => '',
+    isCaseReport: p => p.studyDesign === '病例报告',
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener(evt, fn) { libListeners[evt] = fn; },
+      activeElement: null
+    },
+    renderSidebarFilters: () => {},
+    renderStream: () => { lib.syncUrl(); }
+  });
+  vm.runInContext([
+    filtersPart('  function hasAbstract(', '  // 摘要明显不完整'),
+    filtersPart('  function datePrecision(', '  function dateLabel('),
+    filtersPart('  function inLane(', '  const usesLane'),
+    filtersPart('  function paperSearchText(', '  // Render Sidebar Filters'),
+    qfSource.slice(qfSource.indexOf("  document.addEventListener('click'"), qfSource.indexOf("  document.addEventListener('input'"))
+  ].join('\n'), lib);
+  assert.equal(typeof libListeners.click, 'function', 'library click listener registered');
+
+  const libPapers = [
+    {
+      id: 'lib-circ',
+      journal: 'Circulation',
+      cleanJournal: 'Circulation',
+      title: 'Coronary stent optimization outcomes',
+      summary: 'Abstract',
+      lane: 'cardio',
+      date: '2026-11-18',
+      tags: ['#冠脉介入'],
+      studyDesign: '队列研究',
+      clinicalTier: '心血管',
+      publisher: 'AHA'
+    },
+    {
+      id: 'lib-jce',
+      journal: 'Journal of Cardiovascular Electrophysiology',
+      cleanJournal: 'Journal of Cardiovascular Electrophysiology',
+      title: 'Catheter ablation for atrial fibrillation',
+      summary: 'Abstract',
+      lane: 'cardio',
+      date: '2026-11-18',
+      tags: ['#房颤/电生理'],
+      studyDesign: '队列研究',
+      clinicalTier: '心血管',
+      publisher: 'Wiley'
+    },
+    {
+      id: 'lib-hr-general',
+      journal: 'Heart Rhythm',
+      cleanJournal: 'Heart Rhythm',
+      title: 'Catheter ablation in non-cardio lane fixture',
+      summary: 'Abstract',
+      lane: 'general',
+      date: '2026-11-18',
+      tags: ['#房颤/电生理'],
+      studyDesign: '队列研究',
+      clinicalTier: '心血管',
+      publisher: 'Elsevier'
+    }
+  ];
+  lib.__papers = libPapers;
+  const resetLib = (extra = {}) => Object.assign(lib.state, {
+    mode: 'library',
+    lane: 'core',
+    range: 'all',
+    search: 'ablation',
+    publisher: '',
+    tag: '',
+    tags: [],
+    topicUnclassified: false,
+    studyDesign: '',
+    reading: '',
+    clinicalTier: '',
+    journalTier: '',
+    journalTierLegacy: false,
+    journals: [],
+    journal: '',
+    favoritesOnly: false,
+    excludeCaseReports: false,
+    ftFilter: ''
+  }, extra);
+  const parseLibRows = html => [...html.matchAll(/<button type="button" class="qf-jname" data-qf-pick-journal="([^"]+)" data-qf-journal-tier="([^"]+)" aria-pressed="(true|false)"([^>]*)><span class="qf-jlabel">[^<]*<\/span><small>(\d+)<\/small><\/button>/g)]
+    .map(m => ({ name: m[1], tier: m[2], pressed: m[3] === 'true', disabled: /\bdisabled\b/.test(m[4]), n: Number(m[5]) }));
+  const clickJournalRow = (html, journalName) => {
+    const row = parseLibRows(html).find(r => r.name === journalName);
+    assert.ok(row, 'missing library menu row: ' + journalName);
+    assert.equal(row.disabled, false, 'library menu row remains clickable: ' + journalName);
+    const attrs = {
+      'data-qf-pick-journal': row.name,
+      'data-qf-journal-tier': row.tier
+    };
+    const target = {
+      disabled: row.disabled,
+      hasAttribute: k => Object.prototype.hasOwnProperty.call(attrs, k),
+      getAttribute: k => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+      closest(sel) {
+        for (const part of sel.split(',').map(x => x.trim())) {
+          const m = part.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+          if (m && target.hasAttribute(m[1])) return target;
+        }
+        return null;
+      }
+    };
+    libListeners.click({ target, preventDefault() {}, stopPropagation() {} });
+  };
+
+  resetLib();
+  const libHtml = lib.journalListHtml('', 'cardioClinical');
+  const libRows = parseLibRows(libHtml);
+  const jceIdx = libRows.findIndex(r => r.name === 'Journal of Cardiovascular Electrophysiology');
+  const circIdx = libRows.findIndex(r => r.name === 'Circulation');
+  assert.ok(jceIdx >= 0 && circIdx >= 0, 'JCE and Circulation both present in library cardioClinical menu');
+  assert.equal(libRows[jceIdx].n, 1, 'JCE shows 1 in library current scope');
+  assert.equal(libRows[circIdx].n, 0, 'Circulation shows 0 in library current scope');
+  assert.ok(jceIdx < circIdx, 'JCE (1) sorts before Circulation (0) even though Circulation precedes JCE in JOURNAL_TIERS');
+  const hrIdx = libRows.findIndex(r => r.name === 'Heart Rhythm');
+  assert.equal(libRows[hrIdx].n, 0, 'lane=core excludes Heart Rhythm general-lane paper from library count');
+
+  // 点击 JCE：结果数匹配菜单显示的 1
+  clickJournalRow(libHtml, 'Journal of Cardiovascular Electrophysiology');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
+  assert.equal(lib.getFilteredArticles().length, libRows[jceIdx].n, 'clicking JCE matches displayed count 1');
+
+  // 重置并点击 Circulation：结果数匹配菜单显示的 0
+  resetLib();
+  clickJournalRow(libHtml, 'Circulation');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), []);
+  assert.equal(lib.getFilteredArticles().length, libRows[circIdx].n, 'clicking Circulation matches displayed count 0');
+
+  // 已选刊继续置顶（即使在当前范围 0 篇），其后仍是 1 篇的 JCE，其余 0 篇刊在后
+  const pinnedRows = parseLibRows(lib.journalListHtml('', 'cardioClinical'));
+  assert.equal(pinnedRows[0].name, 'Circulation');
+  assert.equal(pinnedRows[0].pressed, true);
+  assert.equal(pinnedRows[0].n, 0);
+  assert.equal(pinnedRows[1].name, 'Journal of Cardiovascular Electrophysiology');
+  assert.equal(pinnedRows[1].n, 1);
+
+  // 存在会被点选替换的 publisher / 其它 tier 条件时，仍按替换后的实际篇数计数
+  resetLib({ publisher: 'Other Publisher', journalTier: 'ai' });
+  const replacedHtml = lib.journalListHtml('', 'cardioClinical');
+  const replacedRows = parseLibRows(replacedHtml);
+  assert.equal(replacedRows.find(r => r.name === 'Journal of Cardiovascular Electrophysiology').n, 1);
+  assert.equal(replacedRows.find(r => r.name === 'Circulation').n, 0);
+  clickJournalRow(replacedHtml, 'Journal of Cardiovascular Electrophysiology');
+  assert.deepEqual(lib.getFilteredArticles().map(p => p.id), ['lib-jce']);
+}
 
 console.log('journal-tiers unit checks passed');

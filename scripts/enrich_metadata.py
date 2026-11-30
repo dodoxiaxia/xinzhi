@@ -214,30 +214,25 @@ def classify_clinical_tier(journal, title='', doi=''):
 # 4. Study Design
 CASE_REPORT_JOURNALS = re.compile(r'^(?:JACC: Case Reports|European Heart Journal\s*-\s*Case Reports|BMJ Case Reports|HeartRhythm Case Reports)$', re.I)
 _FULL_REVIEW_JOURNAL_KEYS = {'nature reviews cardiology'}
-_ORIGINAL_PUB_TYPE_RE = re.compile(
-    r'\b(?:'
-    r'clinical trials?(?:,\s*phase\s+[ivx0-9]+)?|'
-    r'controlled clinical trial|'
-    r'pragmatic clinical trial|'
-    r'adaptive clinical trial|'
-    r'equivalence trial|'
-    r'randomi[sz]ed(?: controlled)?(?: clinical)? (?:trial|study)|'
-    r'randomi[sz]ed|'
-    r'observational stud(?:y|ies)|'
-    r'cohort(?:\s+stud(?:y|ies))?|'
-    r'case[-\s]control(?:\s+stud(?:y|ies))?|'
-    r'cross[-\s]sectional(?:\s+stud(?:y|ies))?|'
-    r'validation(?:\s+stud(?:y|ies))?|'
-    r'multicenter stud(?:y|ies)|'
-    r'comparative stud(?:y|ies)|'
-    r'evaluation stud(?:y|ies)|'
-    r'clinical stud(?:y|ies)|'
-    r'prospective stud(?:y|ies)|'
-    r'retrospective stud(?:y|ies)|'
-    r'longitudinal stud(?:y|ies)'
-    r')\b',
-    re.I,
-)
+_REVIEW_FALLBACK_ALLOWED_PUB_TYPES = frozenset({
+    'journal article',
+    'introductory journal article',
+    'review',
+    'systematic review',
+    'scoping review',
+    'meta-analysis',
+    'network meta-analysis',
+    'editorial',
+    'comment',
+    'letter',
+    'news',
+    'published erratum',
+    'historical article',
+    'biography',
+    'portrait',
+    'interview',
+    'lecture',
+})
 _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'\b(?:'
     r'methods|'
@@ -246,6 +241,14 @@ _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'participants?|'
     r'cohorts?|'
     r'randomi[sz]ed|'
+    r'randomly (?:assigned|allocated)|'
+    r'(?:were|was) randomi[sz]ed|'
+    r'assigned to (?:the )?(?:treatment|placebo|control|intervention)|'
+    r'enrolled|'
+    r'recruited|'
+    r'participants were|'
+    r'patients were|'
+    r'were followed|'
     r'prospective|'
     r'retrospective|'
     r'case[-\s]control|'
@@ -254,11 +257,17 @@ _REVIEW_FALLBACK_SUMMARY_CUE_RE = re.compile(
     r'clinical trials?|'
     r'multicenter|multi[- ]center|'
     r'single[- ]center|'
-    r'patients were (?:enrolled|included|recruited|assigned|allocated|studied)|'
-    r'we (?:studied|enrolled|recruited|randomized|randomised|conducted a)'
+    r'we (?:studied|enrolled|recruited|randomized|randomised|measured|conducted a)'
     r')\b',
     re.I,
 )
+
+
+def _is_review_fallback_allowed_pub_type(pub_type):
+    t = str(pub_type or '').casefold().strip()
+    if not t:
+        return True
+    return t in _REVIEW_FALLBACK_ALLOWED_PUB_TYPES or t.startswith('research support')
 
 
 def _review_journal_fallback(title_text, summary_text, types, journal):
@@ -267,7 +276,7 @@ def _review_journal_fallback(title_text, summary_text, types, journal):
     j_key = _journal_key(clean_journal_name(journal))
     if not (j_key in _FULL_REVIEW_JOURNAL_KEYS or j_key.startswith('nature reviews ')):
         return ''
-    if any(_ORIGINAL_PUB_TYPE_RE.search(t) for t in types):
+    if not all(_is_review_fallback_allowed_pub_type(t) for t in types):
         return ''
     if re.search(r'\bsingle[- ]arm\b|\bnon[- ]?randomi[sz]ed\b', title_text):
         return ''
@@ -284,15 +293,12 @@ def resolve_paper_journal(paper):
 
 
 def resolve_paper_study_design(paper, publication_types=None):
+    """Shared study-design resolution for projection and enrichment (excludes case-report journal fallback)."""
     title = paper.get('title') or ''
     summary = paper.get('summary') or ''
     pub_types = paper.get('pubTypes', ()) if publication_types is None else publication_types
     journal_name = resolve_paper_journal(paper)
-    design = classify_study_design(title, summary, pub_types, journal=journal_name)
-    # A case-report journal is direct evidence of the article type when nothing else is known.
-    if design == '研究类型待核验' and CASE_REPORT_JOURNALS.match(journal_name):
-        design = '病例报告'
-    return design
+    return classify_study_design(title, summary, pub_types, journal=journal_name)
 
 
 def classify_study_design(title, summary='', publication_types=(), journal=None):
@@ -1032,6 +1038,9 @@ def enrich_paper(p, drafts_by_doi={}, drafts_by_url={}):
     pub = classify_publisher(clean_j or journal, url)
     tier = classify_clinical_tier(clean_j or journal, title, doi)
     design = resolve_paper_study_design(p)
+    # A case-report journal is direct evidence of the article type when nothing else is known.
+    if design == '研究类型待核验' and CASE_REPORT_JOURNALS.match(clean_j):
+        design = '病例报告'
     tags = resolve_topic_tags(p, title=title, summary=summary)
     quant_metrics = extract_quantitative_metrics(title, summary)
 

@@ -234,6 +234,9 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
             'Methods We enrolled 120 participants in a prospective study.',
             'This retrospective cohort evaluated hospitalized patients.',
             'Participants were randomized to intervention or control.',
+            'We randomly assigned 120 patients to treatment or placebo and measured their blood pressure at six months.',
+            'Patients were followed for 12 months and we measured blood pressure.',
+            'Subjects were assigned to placebo and recruited at three clinics.',
         ):
             with self.subTest(summary=summary):
                 self.assert_both_routes(
@@ -251,16 +254,106 @@ class ReviewJournalFallbackAndAliasTests(unittest.TestCase):
             '队列研究',
         )
 
-        # Clinical Trial / Clinical Trial, Phase II with neutral title must never fall back to 叙述综述.
+        # Non-review study publication types with neutral title must never fall back to 叙述综述.
         neutral_title = 'Cardiovascular biomarker modulation in stable patients'
-        for pub_type in ('Clinical Trial', 'Clinical Trial, Phase II', 'Observational Study', 'Validation Study'):
+        for pub_type in (
+            'Clinical Trial', 'Clinical Trial, Phase II', 'Randomized Controlled Trial',
+            'Observational Study', 'Validation Study', 'Twin Study',
+            'Multicenter Study', 'Comparative Study', 'Evaluation Study', 'Case Reports',
+        ):
             for journal in ('Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine', 'Nature Reviews Cardiology'):
-                expected = '队列研究' if pub_type == 'Observational Study' else '研究类型待核验'
+                if pub_type == 'Observational Study':
+                    expected = '队列研究'
+                elif pub_type == 'Randomized Controlled Trial':
+                    expected = 'RCT'
+                elif pub_type == 'Case Reports':
+                    expected = '病例报告'
+                else:
+                    expected = '研究类型待核验'
                 with self.subTest(pub_type=pub_type, journal=journal):
                     self.assert_both_routes(
                         {'title': neutral_title, 'journal': journal, 'pubTypes': ['Journal Article', pub_type]},
                         expected,
                     )
+
+    def test_nature_reviews_fallback_blocks_original_evidence_and_allows_neutral_pubtypes(self):
+        neutral_title = 'Putting lipids in the diabetes spotlight.'
+        self.assert_both_routes(
+            {'title': neutral_title, 'journal': 'Nature Reviews Cardiology', 'pubTypes': ['Twin Study']},
+            '研究类型待核验',
+        )
+        self.assert_both_routes(
+            {
+                'title': neutral_title,
+                'summary': 'We randomly assigned 120 patients to treatment or placebo and measured their blood pressure at six months.',
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article'],
+            },
+            '研究类型待核验',
+        )
+        # Neutral / funding publication types without original clues still fall back on Nature Reviews.
+        self.assert_both_routes(
+            {
+                'title': neutral_title,
+                'journal': 'Nature Reviews Cardiology',
+                'pubTypes': ['Journal Article', "Research Support, Non-U.S. Gov't"],
+            },
+            '叙述综述',
+        )
+        # PCVD / Trends stay unverified without direct clues.
+        for journal in ('Progress in Cardiovascular Diseases', 'Trends in Cardiovascular Medicine'):
+            with self.subTest(journal=journal):
+                self.assert_both_routes(
+                    {'title': neutral_title, 'journal': journal, 'pubTypes': ['Journal Article']},
+                    '研究类型待核验',
+                )
+
+    def test_case_report_journal_fallback_stays_in_enrichment_only(self):
+        # Public projection (annotate_publication) does not apply the case-report journal fallback;
+        # enrichment (enrich_paper) preserves origin/main behavior while honoring cleanJournal > journal.
+        neutral_title = 'Cardiovascular biomarker modulation in stable patients'
+        phase2_case_journal = {
+            'title': neutral_title,
+            'journal': 'JACC: Case Reports',
+            'pubTypes': ['Clinical Trial, Phase II'],
+        }
+        self.assertEqual(annotate_publication(dict(phase2_case_journal))['studyDesign'], '研究类型待核验')
+        self.assertEqual(enrich_paper(dict(phase2_case_journal))['studyDesign'], '病例报告')
+
+        registry_rct_case_journal = {
+            'title': 'A registry-based randomized trial of care',
+            'journal': 'JACC: Case Reports',
+            'pubTypes': ['Journal Article'],
+        }
+        self.assertEqual(annotate_publication(dict(registry_rct_case_journal))['studyDesign'], '研究类型待核验')
+        self.assertEqual(enrich_paper(dict(registry_rct_case_journal))['studyDesign'], '病例报告')
+
+        registry_rct_general = {
+            'title': 'A registry-based randomized trial of care',
+            'journal': 'Circulation',
+            'pubTypes': ['Journal Article'],
+        }
+        self.assertEqual(annotate_publication(dict(registry_rct_general))['studyDesign'], '研究类型待核验')
+        self.assertEqual(enrich_paper(dict(registry_rct_general))['studyDesign'], '研究类型待核验')
+
+        # cleanJournal overrides raw journal in both public projection and enrichment.
+        override_to_circulation = {
+            'title': neutral_title,
+            'journal': 'JACC: Case Reports',
+            'cleanJournal': 'Circulation',
+            'pubTypes': ['Journal Article'],
+        }
+        self.assertEqual(annotate_publication(dict(override_to_circulation))['studyDesign'], '研究类型待核验')
+        self.assertEqual(enrich_paper(dict(override_to_circulation))['studyDesign'], '研究类型待核验')
+
+        override_to_case_journal = {
+            'title': neutral_title,
+            'journal': 'Circulation',
+            'cleanJournal': 'JACC: Case Reports',
+            'pubTypes': ['Journal Article'],
+        }
+        self.assertEqual(annotate_publication(dict(override_to_case_journal))['studyDesign'], '研究类型待核验')
+        self.assertEqual(enrich_paper(dict(override_to_case_journal))['studyDesign'], '病例报告')
 
     def test_conflicting_journal_and_clean_journal_consistent_across_routes(self):
         # cleanJournal takes precedence over raw journal in both enrich_paper and annotate_publication.

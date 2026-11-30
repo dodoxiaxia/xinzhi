@@ -5953,10 +5953,14 @@
     rows.sort((a, b) => bucket(a) - bucket(b));
     return rows;
   }
-  function tierHasPapers(tierId) {
+  function tierHasPapers(tierId, useLegacy) {
+    const api = JT();
     return qfPapers().some(p => {
       const name = paperJournalKey(p);
       if (!name) return false;
+      if (useLegacy && api && typeof api.matchesTierFilter === 'function') {
+        return api.matchesTierFilter(name, tierId, true);
+      }
       const id = paperTierId(p);
       return tierId === 'other' ? (id === 'other' || !id) : id === tierId;
     });
@@ -6026,7 +6030,10 @@
     const doi = typeof exactDoi === 'function' && exactDoi(state.search);
     const api = JT();
     const tiers = {};
-    (api && api.tiers || []).forEach(tier => { tiers[tier.id] = tierHasPapers(tier.id); });
+    (api && api.tiers || []).forEach(tier => {
+      const legacyActive = state.journalTier === tier.id && useLegacyTierFilter();
+      tiers[tier.id] = tierHasPapers(tier.id, legacyActive);
+    });
     return {
       bar: !doi && state.mode !== 'sources',
       scope: usesLane() && !doi,
@@ -6302,7 +6309,9 @@
     const fold = s => (typeof foldSearch === 'function' ? foldSearch(s) : String(s == null ? '' : s).toLowerCase());
     const q = fold(rawQuery);
     const rows = tierJournalRows(id);
-    const scopedCounts = state.mode === 'candidates' ? journalNamesInColumn(radarSourceFacetPapers()) : null;
+    const scopedCounts = (state.mode === 'candidates' || state.mode === 'library')
+      ? journalNamesInColumn(radarSourceFacetPapers())
+      : null;
     const subset = currentTierSubset(id);
     const picked = new Set(subset.map(normJournal));
     const whole = state.journalTier === id && !subset.length;
@@ -6329,7 +6338,7 @@
     filtered.sort((a, b) => bucket(a) - bucket(b));
     return filtered.map(({ r, key, n, isPicked }) => {
       const on = whole || isPicked;
-      const disabled = scopedCounts && !n && !isPicked;
+      const disabled = state.mode === 'candidates' && !n && !isPicked;
       const starred = fav.has(key);
       return `<div class="qf-jrow${on ? ' is-on' : ''}${n ? '' : ' is-empty'}" data-qf-journal="${esc(r.name)}" data-qf-journal-tier="${esc(id)}">
         <button type="button" class="qf-jstar${starred ? ' is-starred' : ''}" data-qf-follow="${esc(r.name)}" aria-label="${starred ? '取消关注' : '关注期刊'}" aria-pressed="${starred}">${starred ? '★' : '☆'}</button>
@@ -6505,8 +6514,11 @@
     }
     if (t.hasAttribute('data-qf-jtier-all')) {
       const id = t.getAttribute('data-qf-jtier-all');
+      const api = JT();
+      const keepLegacy = !!(state.journalTier === id && state.journalTierLegacy
+        && (!api || typeof api.isLegacyTierId !== 'function' || api.isLegacyTierId(id)));
       state.journalTier = id;
-      state.journalTierLegacy = false;
+      state.journalTierLegacy = keepLegacy;
       state.journals = [];
       state.journal = '';
       state.publisher = '';
