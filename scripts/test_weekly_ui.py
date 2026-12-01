@@ -30,9 +30,6 @@ class QuietHandler(SimpleHTTPRequestHandler):
 def main():
     out = ROOT / '.local/weekly-v14-qa'
     out.mkdir(parents=True, exist_ok=True)
-    source = (ROOT / 'app.js').read_text()
-    bundle = bundle_text(ROOT / "public")
-    assert bundle.count(source) == 1
     controls = {'count': 24, 'ready': True}
     calls, checks = [], []
     fixture = r'''
@@ -80,13 +77,20 @@ def main():
         assert value, label
         checks.append(label)
 
+    @functools.lru_cache(maxsize=4)
+    def app_with_fixture(count, ready):
+        data = fixture.replace('COUNT', str(count)).replace('READY', str(ready).lower())
+        bundle = bundle_text(ROOT / 'public', before_app=data)
+        assert bundle.count(data) == 1
+        return bundle
+
     def mock(route):
         path = route.request.url
         if not path.startswith(base):
             return route.abort('blockedbyclient')
         if ('/assets/app.' in path and path.endswith('.js')):
-            data = fixture.replace('COUNT', str(controls['count'])).replace('READY', str(controls['ready']).lower())
-            return route.fulfill(content_type='application/javascript', body=bundle.replace(source, data + source))
+            return route.fulfill(content_type='application/javascript',
+                                 body=app_with_fixture(controls['count'], controls['ready']))
         if '/assets/data-pregenerated.' in path and path.endswith('.js'):
                 return route.fulfill(content_type='application/javascript', body='window.XINZHI_PART("pregenerated",{items:window.__weeklyPrecomputed});')
         if '/api/' in path:

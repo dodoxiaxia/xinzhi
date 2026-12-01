@@ -31,6 +31,7 @@ v14.1.1 将审核后的公开题录快照接入发布：恢复 `state` 后先运
 当前源码与数据位于本目录。不要从早期导入脚本重建私人文献索引来覆盖既有公开范围，不要恢复旧前端模板。
 
 ```sh
+python3 -m pip install -r requirements-ci.txt
 python3 -m unittest discover -s scripts -p 'test_*.py'
 node scripts/test_reading_logic.cjs
 node scripts/test_edge_worker.cjs

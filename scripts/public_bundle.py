@@ -2,7 +2,7 @@
 import json
 import re
 from pathlib import Path
-from public_split import js
+from public_split import js, tier1_data_statements
 
 
 def _merge_dict(target, source):
@@ -53,13 +53,15 @@ def bundle_files(public_dir):
     return [directory / app] + [directory / row['src'] for row in manifest['parts'].values()] + [directory / _global(text, 'RADAR_SRC')]
 
 
-def bundle_text(public_dir):
+def bundle_text(public_dir, *, before_app=''):
     directory = Path(public_dir)
     text = _read(directory, app_file(directory))
-    if 'window.XINZHI_PARTS=' not in text:
+    if not text.startswith('window.XINZHI_PARTS='):
         return text
-    manifest = _global(text, 'XINZHI_PARTS')
-    data = {name: _global(text, name) for name in ('FEEDS', 'LIBRARY', 'SOURCE_HEALTH', 'QUICKLOOKS', 'PREGENERATED')}
+    header = tier1_data_statements(text)
+    assignments = {stmt.split('=', 1)[0].removeprefix('window.'): stmt for stmt in header}
+    manifest = _global(assignments['XINZHI_PARTS'], 'XINZHI_PARTS')
+    data = {name: _global(assignments[name], name) for name in ('FEEDS', 'LIBRARY', 'SOURCE_HEALTH', 'QUICKLOOKS', 'PREGENERATED')}
     for name, row in manifest['parts'].items():
         raw = _read(directory, row['src'])
         payload = json.JSONDecoder().raw_decode(raw.split('window.XINZHI_PART(', 1)[1].split(',', 1)[1])[0]
@@ -86,16 +88,13 @@ def bundle_text(public_dir):
             target.update(payload)
         else:
             data[{'radar': 'RADAR', 'readings': 'DEEP_READINGS', 'board': 'WEEKLY_BOARD'}[name]] = payload
-    # Replace tier-one assignments, so legacy parsers encounter complete values first.
-    for name, value in data.items():
-        marker = 'window.' + name + '='
-        if marker in text:
-            start = text.index(marker)
-            _, end = json.JSONDecoder().raw_decode(text[start + len(marker):])
-            text = text[:start] + js(name, value) + text[start + len(marker) + end + 1:]
-        else:
-            text = js(name, value) + '\n;\n' + text
-    return text
+    # Runtime assignments in the app may use the same names as the data header.
+    merged = [js(name, value) for name, value in data.items() if name not in assignments]
+    merged.extend(js(name, data[name]) if name in data else stmt for name, stmt in assignments.items())
+    separator = '\n;\n'
+    if before_app:
+        merged.append(before_app)
+    return separator.join(merged) + text[len(separator.join(header)):]
 
 
 def radar_text(public_dir):
