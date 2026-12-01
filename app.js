@@ -6474,7 +6474,10 @@
 
   function morePopHtml() {
     const pubCounts = {};
-    const papers = state.mode === 'candidates' ? radarSourceFacetPapers() : qfPapers().filter(matchesQuery);
+    // Same rules as the list / other facet panes: apply lane, range, search and
+    // sibling filters, but skip the publisher/journal facet so each option shows
+    // how many papers would remain if that source were chosen.
+    const papers = qfPapers().filter(p => matchesFilters(p, false, 'pub'));
     papers.forEach(p => {
       const pub = p.publisher || '其他学术刊物';
       pubCounts[pub] = (pubCounts[pub] || 0) + 1;
