@@ -5251,6 +5251,108 @@
         "skip": "需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果"
       },
       {
+        "id": "digest-check",
+        "label": "读取已有综述（只读入口）",
+        "selector": "#aiDigest [data-action=\"brief-check\"][data-mode=\"digest\"]",
+        "kind": "button",
+        "visible": "conditional",
+        "viewports": [
+          "mobile",
+          "tablet",
+          "desktop"
+        ],
+        "condition": "AI_AVAIL 为 false 或生成被拦截时仍保留只读读取入口",
+        "setup": [
+          {
+            "goto": "/?mode=candidates&lane=all"
+          }
+        ],
+        "stable": true,
+        "notes": "只读 GET /api/ai?task=brief；当前列表 CSS 隐藏 #aiDigest，由单测与浏览器回归验证",
+        "skip": "需要远程 /api/ai?task=status 状态；本地静态服务不提供 API"
+      },
+      {
+        "id": "discussion-check",
+        "label": "读取已有讨论提纲（只读入口）",
+        "selector": "#huddleModalBody [data-action=\"brief-check\"][data-mode=\"huddle\"]",
+        "kind": "button",
+        "visible": "conditional",
+        "viewports": [
+          "mobile",
+          "tablet",
+          "desktop"
+        ],
+        "condition": "AI_AVAIL 为 false 或生成被拦截时仍保留只读读取入口",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          },
+          {
+            "click": "#articlesStream [data-action=\"toggle-huddle\"]"
+          },
+          {
+            "click": "#openHuddleBtn"
+          }
+        ],
+        "stable": true,
+        "notes": "只读 GET /api/ai?task=brief，与付费生成按钮分开控制",
+        "skip": "需要远程 /api/ai?task=status 状态；本地静态服务不提供 API"
+      },
+      {
+        "id": "study-check",
+        "label": "读取已有研究结构",
+        "selector": "[data-action=\"study-check\"]",
+        "kind": "button",
+        "visible": "conditional",
+        "viewports": [
+          "mobile",
+          "tablet",
+          "desktop"
+        ],
+        "condition": "等待中、读取失败或预算结算状态尚未确认时提供只读重查入口",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          },
+          {
+            "click": "#articlesStream [data-action=\"open-drawer\"]"
+          },
+          {
+            "wait": "#readerDrawer[aria-hidden=\"false\"]"
+          }
+        ],
+        "stable": true,
+        "notes": "只读 GET /api/ai?task=study，不触发模型调用",
+        "skip": "需要远程任务状态；本地静态服务不提供 API"
+      },
+      {
+        "id": "compare-check",
+        "label": "读取已有证据对照",
+        "selector": "[data-action=\"compare-check\"]",
+        "kind": "button",
+        "visible": "conditional",
+        "viewports": [
+          "mobile",
+          "tablet",
+          "desktop"
+        ],
+        "condition": "等待中、读取失败或预算结算状态尚未确认时提供只读重查入口",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          },
+          {
+            "click": "#articlesStream [data-action=\"toggle-huddle\"]"
+          },
+          {
+            "click": "#openHuddleBtn"
+          }
+        ],
+        "stable": true,
+        "notes": "只读 GET /api/ai?task=compare，不触发模型调用",
+        "skip": "需要远程任务状态；本地静态服务不提供 API"
+      },
+      {
         "id": "request-fulltext",
         "label": "获取全文",
         "selector": "[data-ft-action=\"open-form\"]",
@@ -6165,6 +6267,70 @@
         ],
         "expect": "visible",
         "skip": "需要远程模型任务状态；离线遍历不提交生成请求"
+      },
+      {
+        "id": "ai-brief-read-only",
+        "label": "匿名或未开放生成时保留讨论提纲只读读取入口",
+        "selector": "#huddleModalBody .brief-box [data-action=\"brief-check\"][data-mode=\"huddle\"]",
+        "trigger": "AI_AVAIL=false 且精选清单含至少 2 篇合规文献时打开精选清单",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          },
+          {
+            "click": "#openHuddleBtn"
+          }
+        ],
+        "expect": "visible",
+        "skip": "需要模拟 /api/ai?task=status 返回 canGenerate:false；由 scripts/test_brief_feedback_ui.py 覆盖"
+      },
+      {
+        "id": "ai-digest-read-only",
+        "label": "匿名或未开放生成时保留综述只读缓存读取入口",
+        "selector": "#aiDigest .brief-box [data-action=\"brief-check\"][data-mode=\"digest\"]",
+        "trigger": "AI_AVAIL=false 且列表含至少 2 篇合规文献时渲染综述区",
+        "setup": [
+          {
+            "goto": "/?mode=candidates&lane=all"
+          }
+        ],
+        "expect": "attached",
+        "skip": "需要模拟 /api/ai?task=status 返回 canGenerate:false；由 scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖"
+      },
+      {
+        "id": "ai-access-budget-blocked",
+        "label": "权限、预算或待对账锁定后隐藏生成与重试并提示原因",
+        "selector": ".study-box .study-error[role=\"status\"]",
+        "trigger": "POST 或 GET 返回 login_required / access_denied / budget_exhausted / budget_unavailable / budget_settlement_unknown / budget_reconcile_pending 时",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          },
+          {
+            "click": "#articlesStream [data-action=\"open-drawer\"]"
+          },
+          {
+            "wait": "#readerDrawer[aria-hidden=\"false\"]"
+          }
+        ],
+        "expect": "visible",
+        "skip": "需要模拟 POST/GET 拦截响应；由 scripts/test_ai_access_budget.cjs、scripts/test_ai_waiting_ui.cjs 与 scripts/test_study_ui.cjs 覆盖"
+      },
+      {
+        "id": "ai-brief-blocked",
+        "label": "综述或讨论提纲被权限、预算或待对账锁定拦截时禁用重试并保留只读读取",
+        "selector": ".brief-box .ql-meta[role=\"status\"]",
+        "trigger": "POST /api/ai 或 GET /api/ai (task=brief) 返回拦截错误码、budget_settlement_unknown 或 budget_reconcile_pending 时",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          },
+          {
+            "click": "#openHuddleBtn"
+          }
+        ],
+        "expect": "visible",
+        "skip": "需要模拟 POST/GET 拦截响应；由 scripts/test_ai_access_budget.cjs、scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖"
       },
       {
         "id": "topic-pop-open",

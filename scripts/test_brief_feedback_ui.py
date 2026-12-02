@@ -16,16 +16,24 @@ if __name__ == '__main__':
     server = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(public)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f'http://127.0.0.1:{server.server_port}/'; posts, gets, errors = [], [], []
-    controls = {'hold': False}; held = []
+    controls = {'hold': False, 'post_error': None, 'can_generate': True, 'cached_brief': None}; held = []
     def route(r):
         if '/api/' in r.request.url:
             if r.request.method == 'POST':
                 data = r.request.post_data_json; posts.append(data)
                 if controls['hold']: held.append(r); return
+                if controls['post_error']:
+                    status, err = controls['post_error']
+                    return r.fulfill(status=status, json={'ok': False, 'error': err})
                 items = data['items']; refs = [{'n': i+1, 'key': 'pmid:' + str(x['pmid']) if x['pmid'] else 'doi:' + x['doi'].lower(), 'title': 'Synthetic public abstract', 'journal': 'Fixture'} for i,x in enumerate(items[:2])]
                 return r.fulfill(json={'ok': True, 'brief': {'theme': '离线测试主题', 'papers': [{'n': 1, 'point': '离线摘要一'}, {'n': 2, 'point': '离线摘要二'}], 'refs': refs, 'compare': '离线比较', 'questions': ['离线问题'], 'caveat': '仅为合成测试'}, 'cached': False})
             gets.append(r.request.url)
-            return r.fulfill(json={'ok': True, 'found': False, 'canGenerate': True, 'papers': []})
+            if 'task=brief' in r.request.url:
+                if controls['cached_brief']:
+                    return r.fulfill(json={'ok': True, 'found': True, 'brief': controls['cached_brief']})
+                return r.fulfill(json={'ok': True, 'found': False})
+            can_gen = controls['can_generate'] if 'task=status' in r.request.url else True
+            return r.fulfill(json={'ok': True, 'found': False, 'canGenerate': can_gen, 'papers': []})
         if not r.request.url.startswith(base): return r.abort()
         return r.continue_()
     try:
@@ -75,6 +83,51 @@ if __name__ == '__main__':
             page.clock.fast_forward(240002)
             expect(modal).to_be_hidden()
             assert len(posts) == 3 and not errors
+
+            controls['hold'] = False
+            controls['post_error'] = (403, 'login_required')
+            open_brief().click()
+            expect(brief).to_contain_text('生成需要实名登录；已有缓存仍可正常阅读。')
+            assert modal.locator('[data-action="ai-brief"]').count() == 0
+
+            controls['post_error'] = None
+            controls['can_generate'] = False
+            controls['cached_brief'] = None
+            page.goto(base + '?mode=candidates&lane=all&view=compact&maintainer=1', wait_until='networkidle')
+            expect(digest).to_be_hidden()
+            assert digest.evaluate("e => e.hidden === false && e.innerHTML.includes('data-action=\"brief-check\"') && !e.innerHTML.includes('data-action=\"ai-brief\"')")
+            page.locator('#articlesStream .title-open').first.click()
+            expect(page.locator('#drawerBody')).to_be_visible()
+            assert page.locator('#drawerBody [data-action="ai-interpret"]').count() == 0
+            assert page.locator('#drawerBody [data-action="ai-study"]').count() == 0
+            page.locator('#drawerCloseBtn').click()
+
+            # Anonymous reader (can_generate=False): huddle brief still exposes read-only brief-check and renders server cache on click without POST.
+            page.locator('#openHuddleBtn').click()
+            expect(modal.locator('[data-action="brief-check"][data-mode="huddle"]')).to_be_visible()
+            assert modal.locator('[data-action="ai-brief"]').count() == 0
+            cached_fixture = {
+                'theme': '离线缓存主题',
+                'papers': [{'n': 1, 'point': '缓存要点一'}, {'n': 2, 'point': '缓存要点二'}],
+                'refs': [{'n': 1, 'key': 'pmid:1', 'title': 'Cached 1', 'journal': 'J'}, {'n': 2, 'key': 'pmid:2', 'title': 'Cached 2', 'journal': 'J'}],
+                'compare': '缓存比较',
+                'questions': ['缓存问题'],
+                'caveat': '缓存边界'
+            }
+            controls['cached_brief'] = cached_fixture
+            modal.locator('[data-action="brief-check"][data-mode="huddle"]').click()
+            expect(brief).to_contain_text('离线缓存主题')
+            assert modal.locator('[data-action="ai-brief"]').count() == 0
+
+            # Fresh anonymous session when server already has digest & huddle cache: auto-loads via GET without POST.
+            page.goto(base + '?mode=candidates&lane=all&view=compact', wait_until='networkidle')
+            expect(digest).to_be_hidden()
+            assert digest.evaluate("e => e.hidden === false && e.innerHTML.includes('离线缓存主题') && !e.innerHTML.includes('data-action=\"ai-brief\"')")
+            page.locator('#openHuddleBtn').click()
+            expect(brief).to_contain_text('离线缓存主题')
+            assert modal.locator('[data-action="ai-brief"]').count() == 0
+            # 3 earlier POSTs + exactly one 403 login_required POST; anonymous cache reads add none.
+            assert len(posts) == 4 and not errors
             for pending in held:
                 try: pending.abort()
                 except Exception: pass

@@ -2032,18 +2032,37 @@
     const seconds = Number(j?.retryAfterSeconds || j?.task?.retryAfterSeconds || 0);
     return (timedOut ? '本次等待已到时限，完成状态尚未确认。' : '完成状态尚未确认。') + '请读取已有结果；不会自动重新提交。' + (seconds > 0 && seconds <= 180 ? '建议约 ' + Math.ceil(seconds) + ' 秒后重查。' : '');
   }
+  function aiReconcileBlocked(j) {
+    if (!j || typeof j !== 'object') return false;
+    if (j.reconcilePending === true) return true;
+    const err = j.error || j.task?.error;
+    const detail = j.detail || j.task?.detail;
+    if (['budget_settlement_unknown', 'budget_reconcile_pending'].includes(err)) return true;
+    return err === 'model_failed' && ['budget_settlement_unknown', 'budget_reconcile_pending'].includes(detail);
+  }
   function aiLookupRecord(j, previous, task, result) {
-    if (j?.found && result) return { state: 'done', result, cached: true, canGenerate: !!j.canGenerate };
-    if (!j?.ok) return { state: 'error', phase: 'lookup', msg: aiErrorMessage(j, task), canGenerate: false };
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+    const reconcile = aiReconcileBlocked(j);
+    const canGen = aiAvail && !reconcile && !!j?.canGenerate;
+    if (j?.found && result) return { state: 'done', result, cached: true, canGenerate: canGen };
+    if (!j?.ok) return reconcile ? { state: 'error', msg: aiErrorMessage(j, task), canGenerate: false } : { state: 'error', phase: 'lookup', msg: aiErrorMessage(j, task), canGenerate: false };
+    if (reconcile) return { state: 'error', msg: aiErrorMessage({ ...j, ...(j.task || {}) }, task), canGenerate: false };
     const status = aiTaskStatus(j);
     if (status === 'waiting' || status === 'completed' || (previous?.state === 'waiting' && !status)) return { state: 'waiting', msg: aiWaitingMessage(j), canGenerate: false };
-    if (status === 'failed') return { state: 'error', msg: aiErrorMessage({ ...j, ...j.task }, task), canGenerate: !!j.canGenerate };
-    return { state: 'ready', canGenerate: !!j.canGenerate };
+    if (status === 'failed') return { state: 'error', msg: aiErrorMessage({ ...j, ...j.task }, task), canGenerate: canGen };
+    return { state: 'ready', canGenerate: canGen };
+  }
+  function aiGenerationBlocked(j) {
+    if (!j) return false;
+    if (aiReconcileBlocked(j)) return true;
+    if (['login_required', 'access_denied', 'budget_exhausted', 'budget_unavailable', 'budget_settlement_unknown', 'budget_reconcile_pending', 'daily_cap', 'provider_budget', 'generation_off', 'not_configured'].includes(j.error)) return true;
+    return j.error === 'model_failed' && ['provider_budget', 'budget_exhausted', 'budget_unavailable', 'budget_settlement_unknown', 'budget_reconcile_pending'].includes(j.detail);
   }
   function aiPostRecord(j, task, result) {
-    if (result && (j.ok || result.generatedBy === 'metadata-only')) return { state: 'done', result, cached: !!j.cached, canGenerate: j.canGenerate !== false };
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+    if (result && (j.ok || result.generatedBy === 'metadata-only')) return { state: 'done', result, cached: !!j.cached, canGenerate: aiAvail && j.canGenerate !== false && !aiGenerationBlocked(j) };
     if (j.error === 'in_progress' || aiTaskStatus(j) === 'waiting') return { state: 'waiting', msg: aiWaitingMessage(j), canGenerate: false };
-    return { state: 'error', msg: aiErrorMessage(j, task), canGenerate: j.error !== 'generation_off' && j.error !== 'not_configured' };
+    return { state: 'error', msg: aiErrorMessage(j, task), canGenerate: aiAvail && j.canGenerate !== false && !aiGenerationBlocked(j) };
   }
   // ---- One request lifecycle shared by all six AI features ----
   // Quick-look, abstract translation, title translation, study structure, evidence compare and
@@ -2082,10 +2101,14 @@
     const k = paper.pmid ? 'pmid:' + paper.pmid : 'doi:' + String(paper.doi).toLowerCase();
     aiRun({ url: '/api/ql?k=' + encodeURIComponent(k), current,
       ok: j => {
-        if (!j?.ok) throw Error('Lookup unavailable');
+        const reconcile = aiReconcileBlocked(j);
+        if (!j?.ok && !reconcile) throw Error('Lookup unavailable');
+        const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+        const canGen = aiAvail && !reconcile && !!j.canGenerate;
         if (j.found && j.ql) { LIVE_QL[qlKey(paper)] = j.ql; forgetPaper(paper); paper._aiState = 'done'; }
+        else if (reconcile) { paper._aiState = 'off'; paper._aiMsg = aiErrorMessage({ ...j, ...(j.task || {}) }, 'quicklook'); }
         else if (aiTaskStatus(j) === 'waiting' || aiTaskStatus(j) === 'completed' || (previous === 'waiting' && !aiTaskStatus(j))) { paper._aiState = 'waiting'; paper._aiMsg = aiWaitingMessage(j); }
-        else { paper._aiState = j.canGenerate ? 'none' : 'off'; paper._aiMsg = aiTaskStatus(j) === 'failed' ? aiErrorMessage({...j, ...j.task}, 'quicklook') : ''; if (paper._aiMsg && j.canGenerate) paper._aiState = 'error'; }
+        else { paper._aiState = canGen ? 'none' : 'off'; paper._aiMsg = (aiTaskStatus(j) === 'failed' && canGen) ? aiErrorMessage({...j, ...j.task}, 'quicklook') : ''; if (paper._aiMsg && canGen) paper._aiState = 'error'; }
       },
       fail: () => { paper._aiState = previous === 'waiting' ? 'waiting' : 'lookup-error'; paper._aiMsg = '已有 AI 速览读取失败，请重查；没有重新调用模型。'; },
       after: () => { if (current()) paper._aiLookupLoading = false; rerenderReader(paper); } });
@@ -2119,19 +2142,54 @@
       after: () => rerenderReader(paper) });
   }
   function aiTitle(paper) {
-    if (!trKeyOf(paper) || ['loading', 'waiting', 'checking'].includes(paper._ttState)) return;
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+    if (!trKeyOf(paper) || !aiAvail || ['loading', 'waiting', 'checking', 'off'].includes(paper._ttState)) return;
     const current = paperTask(paper, '_tt'); paper._ttState = 'loading'; paper._ttMsg = '翻译中…'; openReaderDrawer(paper);
     aiRun({ url: '/api/ai', body: { task: 'title', pmid: paper.pmid || '', doi: paper.doi || '' }, current,
       slow: () => { paper._ttMsg = '标题翻译用时较长，无需重复点击。'; rerenderReader(paper); },
-      ok: j => { if (j.ok && j.tt) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; } else { paper._ttState = j.error === 'in_progress' || aiTaskStatus(j) === 'waiting' ? 'waiting' : ''; paper._ttMsg = paper._ttState === 'waiting' ? aiWaitingMessage(j) : aiErrorMessage(j, 'title'); } },
+      ok: j => {
+        if (j.ok && j.tt) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; }
+        else if (j.error === 'in_progress' || aiTaskStatus(j) === 'waiting') { paper._ttState = 'waiting'; paper._ttMsg = aiWaitingMessage(j); }
+        else {
+          const blocked = aiGenerationBlocked(j) || j.canGenerate === false;
+          paper._ttState = blocked ? 'off' : 'ready';
+          paper._ttMsg = aiErrorMessage(j, 'title');
+          if (blocked && !aiReconcileBlocked(j) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+        }
+      },
       fail: error => { paper._ttState = 'waiting'; paper._ttMsg = aiUnconfirmed(error); },
       after: () => rerenderReader(paper) });
   }
   function aiTitleCheck(paper) {
     const k = trKeyOf(paper); if (!k || paper._ttState === 'checking' || paper._ttState === 'loading') return;
+    const previous = paper._ttState;
     const current = paperTask(paper, '_tt'); paper._ttState = 'checking';
     aiRun({ url: '/api/ai?task=title&k=' + encodeURIComponent(k), current,
-      ok: j => { if (!j?.ok) throw Error('Title lookup unavailable'); if (j.found && j.tt?.title_zh) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; } else if (['idle', 'failed'].includes(aiTaskStatus(j))) { paper._ttState = ''; paper._ttMsg = aiTaskStatus(j) === 'failed' ? aiErrorMessage({...j, ...j.task}, 'title') : '上次任务已结束，未查到标题译文。可点击重试。'; } else { paper._ttState = 'waiting'; paper._ttMsg = aiWaitingMessage(j); } },
+      ok: j => {
+        const reconcile = aiReconcileBlocked(j);
+        if (!j?.ok && !reconcile) throw Error('Title lookup unavailable');
+        const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+        const canGen = aiAvail && !reconcile && j.canGenerate !== false;
+        const status = aiTaskStatus(j);
+        if (j.found && j.tt?.title_zh) { paper.titleZh = j.tt.title_zh; forgetPaper(paper); paper._ttState = ''; paper._ttMsg = ''; }
+        else if (reconcile) {
+          paper._ttState = 'off';
+          paper._ttMsg = aiErrorMessage({ ...j, ...(j.task || {}) }, 'title');
+        } else if (status === 'waiting' || status === 'completed' || (previous === 'waiting' && !status)) {
+          paper._ttState = 'waiting';
+          paper._ttMsg = aiWaitingMessage(j);
+        } else if (!canGen) {
+          paper._ttState = 'off';
+          paper._ttMsg = status === 'failed'
+            ? aiErrorMessage({ ...j, ...(j.task || {}) }, 'title')
+            : (j.canGenerate === false ? (typeof j.reason === 'string' && j.reason ? j.reason : '当前暂不可生成标题译文；已有缓存仍可阅读。') : '');
+        } else {
+          paper._ttState = 'ready';
+          paper._ttMsg = status === 'failed'
+            ? aiErrorMessage({ ...j, ...(j.task || {}) }, 'title')
+            : (previous === 'waiting' ? '上次任务已结束，未查到标题译文。可点击重试。' : '');
+        }
+      },
       fail: () => { paper._ttState = 'waiting'; paper._ttMsg = '已有标题译文读取失败，请重查；没有重新调用模型。'; },
       after: () => rerenderReader(paper) });
   }
@@ -2158,40 +2216,101 @@
       && Array.isArray(value.questions) && value.questions.every(q => typeof q === 'string');
   }
   function aiBrief(mode, list, rerender) {
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
     const items = briefItems(list); if (items.length < 2) { showToast('至少需要 2 篇有 PMID/DOI 的文献'); return; }
     const k = briefKey(mode, items);
-    if (BRIEFS[k] && ['loading', 'waiting'].includes(BRIEFS[k].state)) return;
+    if (!aiAvail || (BRIEFS[k] && (['loading', 'waiting'].includes(BRIEFS[k].state) || (BRIEFS[k].state === 'error' && BRIEFS[k].canGenerate === false)))) return;
     const record = { state: 'loading', slow: false }, isRecord = recordTask(BRIEFS, k, record);
     rerender();
     aiRun({ url: '/api/ai', body: { task: 'brief', mode, items }, current: () => isRecord() && record.state === 'loading',
       slow: () => { record.slow = true; rerender(); },
-      ok: j => { BRIEFS[k] = j.ok && validBrief(j.brief) ? { state: 'done', brief: j.brief } : j.error === 'in_progress' || aiTaskStatus(j) === 'waiting' ? { state: 'waiting', msg: aiWaitingMessage(j) } : { state: 'error', msg: j.ok ? '综述结果不完整，未展示。请重试。' : aiErrorMessage(j, 'brief') }; },
+      ok: j => {
+        if (j.ok && validBrief(j.brief)) { BRIEFS[k] = { state: 'done', brief: j.brief }; return; }
+        if (j.error === 'in_progress' || aiTaskStatus(j) === 'waiting') { BRIEFS[k] = { state: 'waiting', msg: aiWaitingMessage(j) }; return; }
+        const blocked = !j.ok && (aiGenerationBlocked(j) || j.canGenerate === false);
+        BRIEFS[k] = { state: 'error', msg: j.ok ? '综述结果不完整，未展示。请重试。' : aiErrorMessage(j, 'brief'), canGenerate: !blocked };
+        if (blocked && !aiReconcileBlocked(j) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+      },
       fail: error => { BRIEFS[k] = { state: 'waiting', timedOut: error?.code === 'request_timeout' }; },
       after: () => rerender() });
   }
-  function briefLookup(mode, list, rerender) {
+  function briefLookup(mode, list, rerender, auto = false) {
     const items = briefItems(list); if (items.length < 2) return;
-    const k = briefKey(mode, items), record = BRIEFS[k];
-    if (!record || record.state !== 'waiting' || record.checking) return;
-    record.checking = true; rerender();
+    const k = briefKey(mode, items), previous = BRIEFS[k];
+    if (previous && (previous.checking || previous.state === 'loading' || previous.state === 'done' || auto)) return;
+    const record = previous?.state === 'waiting' ? previous : { state: 'checking', checking: true, previous };
+    if (record === previous) record.checking = true;
+    const isCurrent = record === previous ? () => BRIEFS[k] === record : recordTask(BRIEFS, k, record);
+    if (!auto && typeof rerender === 'function') rerender();
     const keys = items.map(x => x.pmid ? 'pmid:' + x.pmid : 'doi:' + x.doi);
-    aiRun({ url: '/api/ai?task=brief&mode=' + encodeURIComponent(mode) + '&keys=' + encodeURIComponent(JSON.stringify(keys)), current: () => BRIEFS[k] === record,
+    aiRun({ url: '/api/ai?task=brief&mode=' + encodeURIComponent(mode) + '&keys=' + encodeURIComponent(JSON.stringify(keys)), current: isCurrent,
       ok: j => {
-        if (j.ok && j.found && validBrief(j.brief)) BRIEFS[k] = {state: 'done', brief: j.brief};
-        else if (j.ok && ['idle', 'failed'].includes(aiTaskStatus(j))) BRIEFS[k] = {state: 'error', msg: aiTaskStatus(j) === 'failed' ? aiErrorMessage({...j, ...j.task}, 'brief') : '上次任务已结束，未查到已保存结果。可点击重新生成。'};
-        else { record.checking = false; record.msg = j.ok && !j.found ? '尚未查到已保存结果，可稍后再查；没有重新调用模型。' : '已有结果暂不可读，可稍后再查。'; }
+        const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+        const reconcile = aiReconcileBlocked(j);
+        if (j.ok && j.found && validBrief(j.brief)) { BRIEFS[k] = {state: 'done', brief: j.brief}; return; }
+        if (j.ok && reconcile) {
+          BRIEFS[k] = { state: 'error', msg: aiErrorMessage({ ...j, ...(j.task || {}) }, 'brief'), canGenerate: false };
+          return;
+        }
+        if (j.ok && aiTaskStatus(j) === 'waiting') { BRIEFS[k] = { state: 'waiting', msg: aiWaitingMessage(j) }; return; }
+        if (j.ok && aiTaskStatus(j) === 'failed') {
+          const taskInfo = {...j, ...j.task};
+          const blocked = aiGenerationBlocked(taskInfo) || j.canGenerate === false;
+          BRIEFS[k] = {state: 'error', msg: aiErrorMessage(taskInfo, 'brief'), canGenerate: aiAvail && !blocked};
+          if (blocked && !aiReconcileBlocked(taskInfo) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+          return;
+        }
+        if (previous?.state === 'waiting') {
+          if (j.ok && aiTaskStatus(j) === 'idle') {
+            const blocked = !aiAvail || j.canGenerate === false;
+            BRIEFS[k] = {state: 'error', msg: blocked ? 'AI 服务暂未开放；已保存结果仍可正常阅读。' : '上次任务已结束，未查到已保存结果。可点击重新生成。', canGenerate: !blocked};
+            if (!reconcile && j.canGenerate === false && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+          } else {
+            record.checking = false;
+            record.msg = j.ok && !j.found ? '尚未查到已保存结果，可稍后再查；没有重新调用模型。' : '已有结果暂不可读，可稍后再查。';
+          }
+          return;
+        }
+        if (!j?.ok) {
+          BRIEFS[k] = { state: 'error', ...(reconcile ? {} : { phase: 'lookup' }), msg: j?.error ? aiErrorMessage(j, 'brief') : '已有结果暂不可读，可稍后再查。', canGenerate: false };
+          return;
+        }
+        BRIEFS[k] = {
+          state: 'ready',
+          canGenerate: j.canGenerate !== false,
+          msg: !auto ? (aiAvail && j.canGenerate !== false ? '尚未查到已保存结果，可点击生成。' : '暂无已保存结果；生成需要实名登录或开启服务后进行。') : ''
+        };
       },
-      fail: () => { record.checking = false; record.msg = '已有结果读取失败，可稍后再查；没有重新调用模型。'; },
-      after: () => rerender() });
+      fail: () => {
+        if (previous?.state === 'waiting') {
+          record.checking = false;
+          record.msg = '已有结果读取失败，可稍后再查；没有重新调用模型。';
+        } else {
+          BRIEFS[k] = { state: 'error', phase: 'lookup', msg: '已有结果读取失败，可稍后再查；没有重新调用模型。', canGenerate: false };
+        }
+      },
+      after: () => { if (typeof rerender === 'function') rerender(); } });
   }
   function briefHtml(mode, list) {
     const items = briefItems(list); if (items.length < 2) return '';
     const k = briefKey(mode, items), b = BRIEFS[k];
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
     const label = mode === 'huddle' ? 'AI 生成前 ' + items.length + ' 篇讨论提纲' : 'AI 综述前 ' + items.length + ' 篇';
+    const checkLabel = mode === 'huddle' ? '读取已有讨论提纲' : '读取已有综述';
     const help = '按当前顺序选最多 8 篇有标识的不同文献；基于可取得的公开摘要，结果全站共享。耗时随摘要与服务响应而变化。';
-    if (!b || b.state === 'error') return `<div class="brief-box">${b ? `<p class="ql-meta" role="status">${esc(b.msg)}</p>` : ''}<button class="btn-sm ${mode === 'digest' && !b ? 'brief-start' : 'btn-primary'}" data-action="ai-brief" data-mode="${mode}" title="${help}">${mode === 'digest' && !b ? '<span aria-hidden="true">✦</span> ' : ''}${label}</button><span class="text-muted brief-help">${help}</span></div>`;
+    if (!b || b.state === 'ready') {
+      const canGen = aiAvail && (!b || b.canGenerate !== false);
+      if (canGen) return `<div class="brief-box">${b?.msg ? `<p class="ql-meta" role="status">${esc(b.msg)}</p>` : ''}<button class="btn-sm ${mode === 'digest' ? 'brief-start' : 'btn-primary'}" data-action="ai-brief" data-mode="${mode}" title="${help}">${mode === 'digest' ? '<span aria-hidden="true">✦</span> ' : ''}${label}</button><span class="text-muted brief-help">${help}</span></div>`;
+      const readOnlyMsg = b?.msg || (typeof AI_AVAIL !== 'undefined' && AI_AVAIL === null ? '正在检查服务状态；可先读取已有结果。' : '暂无已保存结果；生成需要实名登录，已有缓存仍可读取。');
+      return `<div class="brief-box"><p class="ql-meta" role="status">${esc(readOnlyMsg)}</p><button class="btn-sm" data-action="brief-check" data-mode="${mode}">${checkLabel}</button></div>`;
+    }
+    if (b.state === 'checking') return `<div class="brief-box"><p class="ql-meta" role="status">正在读取已有${mode === 'huddle' ? '讨论提纲' : '综述'}…</p><button class="btn-sm" data-action="brief-check" data-mode="${mode}" disabled>读取中…</button></div>`;
+    if (b.state === 'error') {
+      const canGen = aiAvail && b.canGenerate !== false;
+      return `<div class="brief-box"><p class="ql-meta" role="status">${esc(b.msg)}</p>${canGen ? `<button class="btn-sm btn-primary" data-action="ai-brief" data-mode="${mode}" title="${help}">${label}</button><span class="text-muted brief-help">${help}</span>` : `<button class="btn-sm" data-action="brief-check" data-mode="${mode}">${checkLabel}</button>`}</div>`;
+    }
     if (b.state === 'loading') return `<div class="brief-box" aria-busy="true"><p class="ql-meta" role="status">正在读取摘要并生成，请稍候…${b.slow ? '用时较长，无需重复点击；不会自动重新提交。' : ''}</p></div>`;
-    if (b.state === 'waiting') return `<div class="brief-box"><p class="ql-meta" role="status">${b.timedOut ? '本次等待已到时限，完成状态尚未确认' : '网络中断，完成状态尚未确认'}；后台可能仍在处理，未重新提交。</p>${b.msg ? `<p class="ql-meta" role="status">${esc(b.msg)}</p>` : ''}<button class="btn-sm" data-action="brief-check" data-mode="${mode}"${b.checking ? ' disabled' : ''}>${b.checking ? '读取中…' : '读取已有综述'}</button></div>`;
+    if (b.state === 'waiting') return `<div class="brief-box"><p class="ql-meta" role="status">${b.timedOut ? '本次等待已到时限，完成状态尚未确认' : '网络中断，完成状态尚未确认'}；后台可能仍在处理，未重新提交。</p>${b.msg ? `<p class="ql-meta" role="status">${esc(b.msg)}</p>` : ''}<button class="btn-sm" data-action="brief-check" data-mode="${mode}"${b.checking ? ' disabled' : ''}>${b.checking ? '读取中…' : checkLabel}</button></div>`;
     const r = b.brief;
     const included = r.refs.length, omitted = Math.max(0, items.length - included);
     return `<div class="brief-box brief-done"><div class="drawer-section-title">${mode === 'huddle' ? '讨论提纲' : '综述速读'}</div>
@@ -2207,10 +2326,14 @@
     if (list) state._digestList = list;
     const l = state._digestList || [];
     const top = briefItems(l);
-    if (exactDoi(state.search) || AI_AVAIL !== true || state.mode === 'weekly' || top.length < 2) { el.hidden = true; el.innerHTML = ''; return; }
+    if (exactDoi(state.search) || state.mode === 'weekly' || top.length < 2) { el.hidden = true; el.innerHTML = ''; return; }
+    const k = briefKey('digest', top);
+    if (!BRIEFS[k]) briefLookup('digest', top, () => renderDigestBar(), true);
+    const existing = BRIEFS[k];
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
     // Before the first request the button sits in the toolbar; progress and the
     // result move below it so the sticky toolbar never grows.
-    const idle = !BRIEFS[briefKey('digest', briefItems(top))];
+    const idle = !existing || (existing.state === 'ready' && aiAvail && existing.canGenerate !== false && !existing.msg);
     const home = idle ? $('#listHeadTools') : $('#listHead');
     if (home && idle && el.parentElement !== home) home.prepend(el);
     if (home && !idle && el.previousElementSibling !== home) home.after(el);
@@ -2312,7 +2435,14 @@
     else if (!hasPubAbs && paper._absState === 'loading') content = '<p class="study-meta" role="status">正在获取摘要…</p>';
     else if (!hasPubAbs) content = noAbsMsg;
     else if (rec && rec.state !== 'checking') {
-      content = (rec.msg ? `<p class="study-error" role="status">${esc(rec.msg)}</p>` : '') + (rec.canGenerate ? `<button class="btn-sm" data-action="ai-study" data-paper-id="${esc(paper.id)}">${rec.state === 'error' ? '重试生成研究结构' : '提取研究结构与核对清单'}</button><p class="study-meta">点击后由模型读取公开摘要；不会读取全文。</p>` : `<p class="study-meta">${rec.phase === 'lookup' ? '尚未读取到已有结果。' : '研究结构服务暂未开放。已有缓存仍可阅读。'}</p>${rec.phase === 'lookup' ? `<button class="btn-sm" data-action="study-check" data-paper-id="${esc(paper.id)}">重查已有结果</button>` : ''}`);
+      const canGen = (typeof AI_AVAIL === 'undefined' || AI_AVAIL === true) && rec.canGenerate;
+      content = (rec.msg ? `<p class="study-error" role="status">${esc(rec.msg)}</p>` : '') + (canGen
+        ? `<button class="btn-sm" data-action="ai-study" data-paper-id="${esc(paper.id)}">${rec.state === 'error' ? '重试生成研究结构' : '提取研究结构与核对清单'}</button><p class="study-meta">点击后由模型读取公开摘要；不会读取全文。</p>`
+        : (rec.phase === 'lookup'
+          ? `<p class="study-meta">尚未读取到已有结果。</p><button class="btn-sm" data-action="study-check" data-paper-id="${esc(paper.id)}">重查已有结果</button>`
+          : (rec.msg
+            ? (rec.msg.includes('读取已有结果') ? `<button class="btn-sm" data-action="study-check" data-paper-id="${esc(paper.id)}">读取已有研究结构</button>` : '')
+            : '<p class="study-meta">研究结构服务暂未开放。已有缓存仍可阅读。</p>')));
     }
     return `<section class="drawer-section study-box" aria-label="研究结构与全文核对"><div class="drawer-section-title">研究结构与全文核对 <small>公开摘要服务</small></div>${content}</section>`;
   }
@@ -2329,12 +2459,17 @@
     return previous?.state === 'waiting' ? { ...previous, msg: '已有结果读取失败，请重查；没有重新调用模型。' } : { state: 'error', phase: 'lookup', msg: '无法读取已有结果，请稍后重试。', canGenerate: false };
   }
   function aiStudy(paper) {
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
     const key = studyKey(paper), previous = STUDY_RESULTS[key];
-    if (!key || !previous?.canGenerate || ['loading', 'checking', 'waiting'].includes(previous.state)) return;
+    if (!key || !aiAvail || !previous?.canGenerate || ['loading', 'checking', 'waiting'].includes(previous.state)) return;
     const record = { state: 'loading', canGenerate: false }, current = recordTask(STUDY_RESULTS, key, record); openReaderDrawer(paper);
     aiRun({ url: '/api/ai', body: { task: 'study', ...studyIds(paper) }, current,
       slow: () => { record.slow = true; rerenderReader(paper); },
-      ok: j => { STUDY_RESULTS[key] = aiPostRecord(j, 'study', studyResultOf(j, 'study')); },
+      ok: j => {
+        const rec = aiPostRecord(j, 'study', studyResultOf(j, 'study'));
+        STUDY_RESULTS[key] = rec;
+        if (rec.state === 'error' && !rec.canGenerate && !aiReconcileBlocked(j) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+      },
       fail: error => { STUDY_RESULTS[key] = { state: 'waiting', msg: aiUnconfirmed(error), canGenerate: false }; },
       after: () => rerenderReader(paper) });
   }
@@ -2347,7 +2482,16 @@
       else if (!rec || rec.state === 'checking') content = '<p class="study-meta" role="status">正在检查这组文献的已有结果，不会调用模型…</p>';
       else if (rec.state === 'loading') content = `<p class="study-meta" role="status">正在逐篇读取公开摘要并整理证据对照，请稍候…${rec.slow ? '用时较长，无需重复点击。' : ''}</p>`;
       else if (rec.state === 'waiting') content = `<p class="study-meta" role="status">${esc(rec.msg || aiWaitingMessage())}</p><button class="btn-sm" data-action="compare-check">读取已有证据对照</button>`;
-      else content = (rec.msg ? `<p class="study-error" role="status">${esc(rec.msg)}</p>` : '') + (rec.canGenerate ? `<button class="btn-sm btn-primary" data-action="ai-compare">${rec.state === 'error' ? '重试' : '生成'}所选 ${selected.length} 篇证据对照</button><p class="study-meta">点击后调用模型。仅发送文献标识，不发送个人清单文本；无摘要文献仍保留在结果中。</p>` : `<p class="study-meta">${rec.phase === 'lookup' ? '尚未读取到这组文献的已有结果。' : '证据对照服务暂未开放。已有缓存仍可阅读。'}</p>${rec.phase === 'lookup' ? '<button class="btn-sm" data-action="compare-check">重查已有结果</button>' : ''}`);
+      else {
+        const canGen = (typeof AI_AVAIL === 'undefined' || AI_AVAIL === true) && rec.canGenerate;
+        content = (rec.msg ? `<p class="study-error" role="status">${esc(rec.msg)}</p>` : '') + (canGen
+          ? `<button class="btn-sm btn-primary" data-action="ai-compare">${rec.state === 'error' ? '重试' : '生成'}所选 ${selected.length} 篇证据对照</button><p class="study-meta">点击后调用模型。仅发送文献标识，不发送个人清单文本；无摘要文献仍保留在结果中。</p>`
+          : (rec.phase === 'lookup'
+            ? '<p class="study-meta">尚未读取到这组文献的已有结果。</p><button class="btn-sm" data-action="compare-check">重查已有结果</button>'
+            : (rec.msg
+              ? (rec.msg.includes('读取已有结果') ? '<button class="btn-sm" data-action="compare-check">读取已有证据对照</button>' : '')
+              : '<p class="study-meta">证据对照服务暂未开放。已有缓存仍可阅读。</p>')));
+      }
     }
     return `<section class="study-box compare-box" aria-label="精选证据对照" tabindex="-1"><div class="drawer-section-title">精选证据对照 <small>已选 ${selected.length}/4 篇</small></div><p class="study-boundary">按各篇公开摘要逐项核对研究问题、对象、设计、对照、终点与结果。不会据此排名或合并研究结论。</p>${content}</section>`;
   }
@@ -2362,13 +2506,18 @@
   }
   function rerenderCompare(key) { if ($('#huddleModalBackdrop.open') && compareKey(selectedComparePapers()) === key) openHuddleModal(); }
   function aiCompare() {
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
     const list = selectedComparePapers(); if (list.length < 2 || list.length > 4) { showToast('请明确选择 2–4 篇有 PMID/DOI 的文献'); return; }
     const key = compareKey(list), previous = COMPARE_RESULTS[key];
-    if (!previous?.canGenerate || ['loading', 'checking', 'waiting'].includes(previous.state)) return;
+    if (!aiAvail || !previous?.canGenerate || ['loading', 'checking', 'waiting'].includes(previous.state)) return;
     const record = { state: 'loading', canGenerate: false }, current = recordTask(COMPARE_RESULTS, key, record); openHuddleModal();
     aiRun({ url: '/api/ai', body: { task: 'compare', items: list.map(studyIds) }, current,
       slow: () => { record.slow = true; rerenderCompare(key); },
-      ok: j => { COMPARE_RESULTS[key] = aiPostRecord(j, 'compare', studyResultOf(j, 'compare')); },
+      ok: j => {
+        const rec = aiPostRecord(j, 'compare', studyResultOf(j, 'compare'));
+        COMPARE_RESULTS[key] = rec;
+        if (rec.state === 'error' && !rec.canGenerate && !aiReconcileBlocked(j) && typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+      },
       fail: error => { COMPARE_RESULTS[key] = { state: 'waiting', msg: aiUnconfirmed(error), canGenerate: false }; },
       after: () => rerenderCompare(key) });
   }
@@ -2391,7 +2540,15 @@
     return text;
   }
   // ---- End public-abstract study services. ----
-  const AI_ERR = { daily_cap: '今日 AI 额度已用完，明天再试。', ip_cap: '你今天的 AI 调用次数已达上限。', no_abstract: '本次已完成的公开来源查询未取得可用摘要。可查看官方原文。', metadata_timeout: '公开摘要读取超时，未生成结果。请稍后重试。', metadata_error: '公开摘要来源暂时不可读，未生成结果。请稍后重试。', request_timeout: '本次任务未能在时限内完成，未保存结果。可点击重试。', task_timeout: '本次任务未能在时限内完成，未保存结果。可点击重试。', task_cancelled: '本次任务已取消，未保存结果。可点击重试。',
+  const AI_ERR = {
+    login_required: '生成需要实名登录；已有缓存仍可正常阅读。',
+    access_denied: '当前账号暂无 AI 生成权限；已有缓存仍可正常阅读。',
+    budget_exhausted: '今日或本月 AI 预算已用完；已保存结果仍可正常阅读。',
+    budget_unavailable: '暂无法确认 AI 预算状态，已暂停生成；已保存结果仍可正常阅读。',
+    budget_settlement_unknown: '预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。',
+    budget_reconcile_pending: '本次生成的计费结果待核对，暂不能重新生成；已有缓存仍可正常阅读。',
+    provider_budget: '今天的模型调用次数已达上限；已保存结果仍可阅读。',
+    daily_cap: '今日 AI 额度已用完，明天再试。', ip_cap: '你今天的 AI 调用次数已达上限。', no_abstract: '本次已完成的公开来源查询未取得可用摘要。可查看官方原文。', metadata_timeout: '公开摘要读取超时，未生成结果。请稍后重试。', metadata_error: '公开摘要来源暂时不可读，未生成结果。请稍后重试。', request_timeout: '本次任务未能在时限内完成，未保存结果。可点击重试。', task_timeout: '本次任务未能在时限内完成，未保存结果。可点击重试。', task_cancelled: '本次任务已取消，未保存结果。可点击重试。',
     model_failed: 'AI 服务未能完成处理，未保存。请稍后重试。', in_progress: '该任务仍在处理中，请读取已有结果确认进度。',
     generation_off: 'AI 功能暂未开放。', not_configured: 'AI 服务尚未配置完成，需要维护者处理。', server: '服务暂时出错，请稍后重试。', need_two: '至少需要 2 篇文献。', bad_key: '这篇缺少 PMID/DOI，无法处理。' };
   const AI_MODEL_ERR = {
@@ -2401,7 +2558,10 @@
     request_timeout: '模型服务响应超时，请稍后重试。',
     provider_network_error: '模型服务处理时发生网络错误，请稍后重试。',
     provider_budget: '今天的模型调用次数已达上限；已保存结果仍可阅读。',
-    budget_unavailable: '暂时无法核对模型调用额度，请稍后重试。',
+    budget_exhausted: '今日或本月 AI 预算已用完；已保存结果仍可正常阅读。',
+    budget_unavailable: '暂无法确认 AI 预算状态，已暂停生成；已保存结果仍可正常阅读。',
+    budget_settlement_unknown: '预算结算状态尚未确认，为避免重复计费已暂停生成；请勿重试，可读取已有结果确认。',
+    budget_reconcile_pending: '本次生成的计费结果待核对，暂不能重新生成；已有缓存仍可正常阅读。',
     model_redirect: '模型接口地址发生跳转，需要维护者检查配置。',
     endpoint_invalid: '模型接口地址配置无效，需要维护者处理。',
     endpoint_insecure: '模型接口需要使用有效的 HTTPS 地址。',
@@ -2421,14 +2581,19 @@
     quote_not_in_abstract: 'AI 要点的引文未能在原摘要中核对，未保存。请重试。'
   };
   function aiErrorMessage(result, task) {
-    if (result?.error !== 'model_failed') return AI_ERR[result?.error] || 'AI 服务暂时出错，请稍后重试。';
+    if (result?.error !== 'model_failed') {
+      if (result?.error && AI_ERR[result.error]) return AI_ERR[result.error];
+      if (aiReconcileBlocked(result)) return (typeof result?.reason === 'string' && result.reason) || AI_ERR.budget_reconcile_pending;
+      return 'AI 服务暂时出错，请稍后重试。';
+    }
     const detail = String(result.detail || '');
     if (detail === 'unsupported_numbers') return (task === 'translate' || task === 'title' ? '译文' : 'AI 结果') + '包含与原文不符的数字，未保存。请重试。';
     if (/^(?:invalid_[a-z_]+|model_not_object|not_object)$/.test(detail)) return '模型结果未符合格式要求，未保存。请重试。';
     return AI_MODEL_ERR[detail] || AI_ERR.model_failed;
   }
   function aiInterpret(paper) {
-    if (['loading', 'waiting', 'checking', 'lookup-error'].includes(paper._aiState)) return;
+    const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+    if (!aiAvail || ['loading', 'waiting', 'checking', 'lookup-error', 'off'].includes(paper._aiState)) return;
     const current = paperTask(paper, '_ai'); paper._aiState = 'loading'; paper._aiSlow = false; openReaderDrawer(paper);
     aiRun({ url: '/api/ql', body: { pmid: paper.pmid || '', doi: paper.doi || '' }, current,
       slow: () => { paper._aiSlow = true; rerenderReader(paper); },
@@ -2436,6 +2601,14 @@
         if (j.ok && j.ql) { LIVE_QL[qlKey(paper)] = j.ql; forgetPaper(paper); paper._aiState = 'done'; }
         else if (j.error === 'in_progress' || aiTaskStatus(j) === 'waiting') { paper._aiState = 'waiting'; paper._aiMsg = aiWaitingMessage(j); }
         else if (j.error === 'no_abstract') { paper._aiState = 'noabs'; }
+        else if (aiGenerationBlocked(j) || j.canGenerate === false) {
+          paper._aiState = 'off';
+          paper._aiMsg = aiErrorMessage(j, 'quicklook');
+          if (!aiReconcileBlocked(j)) {
+            if (typeof AI_AVAIL !== 'undefined') AI_AVAIL = false;
+            if (typeof renderDigestBar === 'function') renderDigestBar();
+          }
+        }
         else { paper._aiState = 'error'; paper._aiMsg = aiErrorMessage(j, 'quicklook'); }
       },
       fail: error => { paper._aiState = 'waiting'; paper._aiMsg = aiUnconfirmed(error); },
@@ -3885,14 +4058,44 @@
           ${s === 'error' ? `<p class="ql-meta" style="color:#b45309;">${esc(paper._aiMsg || '')}</p>` : ''}
           <p class="ql-meta">暂无公开摘要，无法生成 AI 速览。请查看官方原文。</p></div>`;
         }
-        if (s === 'none' || s === 'error') return `<div class="drawer-section quicklook ai-ask">
+        const aiAvail = typeof AI_AVAIL === 'undefined' || AI_AVAIL === true;
+        if (s === 'none' || s === 'error') {
+          if (!aiAvail && s === 'none') return '';
+          return `<div class="drawer-section quicklook ai-ask">
           <div class="drawer-section-title">速览</div>
           ${s === 'error' ? `<p class="ql-meta" style="color:#b45309;">${esc(paper._aiMsg || '')}</p>` : ''}
-          <p class="ql-meta">点击后由模型根据公开摘要生成 AI 速览；生成时间取决于公开来源和模型响应。生成后会保存在本站，之后所有读者可直接查看。</p>
-          <button class="btn-sm btn-primary" data-action="ai-interpret" data-paper-id="${esc(paper.id)}">一键生成 AI 速览</button></div>`;
-        if (s === 'noabs') return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
+          ${aiAvail ? `<p class="ql-meta">点击后由模型根据公开摘要生成 AI 速览；生成时间取决于公开来源和模型响应。生成后会保存在本站，之后所有读者可直接查看。</p>
+          <button class="btn-sm btn-primary" data-action="ai-interpret" data-paper-id="${esc(paper.id)}">一键生成 AI 速览</button>` : ''}</div>`;
+        }
+        if (s === 'off') return paper._aiMsg
+          ? `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" style="color:#b45309;" role="status">${esc(paper._aiMsg)}</p></div>`
+          : '';
+        if (s === 'noabs') {
+          const ttKey = typeof trKeyOf === 'function' ? trKeyOf(paper) : (paper.pmid ? 'pmid:' + paper.pmid : (paper.doi ? 'doi:' + String(paper.doi).toLowerCase() : ''));
+          const ts = paper._ttState;
+          let ttControl = '';
+          if (!paper.titleZh && ttKey) {
+            if (ts === 'ready') {
+              ttControl = aiAvail
+                ? `<button class="btn-sm" data-action="ai-title" data-paper-id="${esc(paper.id)}">只翻译标题</button>`
+                : '<span class="ql-meta" role="status">当前暂不可生成标题译文；已有缓存仍可阅读。</span>';
+            } else if (ts === 'loading') {
+              ttControl = `<button class="btn-sm" data-action="ai-title" data-paper-id="${esc(paper.id)}" disabled>只翻译标题</button>`;
+            } else if (ts === 'waiting') {
+              ttControl = `<button class="btn-sm" data-action="title-check" data-paper-id="${esc(paper.id)}">读取已有标题译文</button>`;
+            } else if (ts === 'off') {
+              if (!paper._ttMsg) {
+                ttControl = `<span class="ql-meta" role="status">${typeof AI_AVAIL !== 'undefined' && AI_AVAIL === null ? '正在检查服务状态…' : '当前暂不可生成标题译文；已有缓存仍可阅读。'}</span>`;
+              }
+            } else {
+              ttControl = '<span class="ql-meta" role="status">正在检查已有标题译文…</span>';
+            }
+          }
+          const ttMsgHtml = paper._ttMsg ? `<span class="ql-meta" style="color:#b45309;" role="status"> ${esc(paper._ttMsg)}</span>` : '';
+          return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
           <p class="ql-meta">本次已完成的公开来源查询未取得可用摘要，因此未生成 AI 速览。请查看官方原文；页面展示的摘要与服务本次可验证的来源可能不同。</p>
-          ${!paper.titleZh ? `<button class="btn-sm" data-action="${['waiting','checking'].includes(paper._ttState) ? 'title-check' : 'ai-title'}" data-paper-id="${esc(paper.id)}"${['loading','checking'].includes(paper._ttState) ? ' disabled' : ''}>${['waiting','checking'].includes(paper._ttState) ? '读取已有标题译文' : '只翻译标题'}</button>` : ''}${paper._ttMsg ? `<span class="ql-meta" style="color:#b45309;"> ${esc(paper._ttMsg)}</span>` : ''}</div>`;
+          ${ttControl}${ttMsgHtml}</div>`;
+        }
         if (s === 'waiting' || s === 'lookup-error') return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" role="status">${esc(paper._aiMsg || aiWaitingMessage())}</p><button class="btn-sm" data-action="ai-check" data-paper-id="${esc(paper.id)}">读取已有 AI 速览</button></div>`;
         if (s === 'checking') return '<div class="drawer-section quicklook ai-ask"><p class="ql-meta" role="status">正在读取已有 AI 速览…</p></div>';
         if (s === 'loading') return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta">正在读取公开摘要并生成 AI 速览，请稍候…${paper._aiSlow ? '用时较长，无需重复点击。' : ''}</p></div>`;
@@ -4051,6 +4254,9 @@
 
     if (!paper.weeklyPick) {
       if (!paper.hasDraft && !quicklookOf(paper) && partsReady('quicklooks', 'pregenerated')) aiApiCheck(paper);
+      if (!paper.hasDraft && !quicklookOf(paper) && !paper.titleZh && paper._aiState === 'noabs' && !paper._ttState && (paper.summary || (paper.abstractSections || []).some(sec => sec && sec.text)) && partsReady('quicklooks', 'pregenerated') && typeof aiTitleCheck === 'function') {
+        aiTitleCheck(paper);
+      }
       if (partsReady('pregenerated')) {
         trCheck(paper);
         studyCheck(paper);
@@ -4822,6 +5028,12 @@
           <button class="btn-sm" data-action="remove-huddle" data-paper-id="${esc(id)}">移出</button>
         </div>`).join('');
 
+    const huddleBriefItems = typeof briefItems === 'function' ? briefItems(list) : [];
+    const hasHuddleBrief = huddleBriefItems.length >= 2 && typeof briefHtml === 'function';
+    if (hasHuddleBrief && typeof briefLookup === 'function' && typeof BRIEFS === 'object' && !BRIEFS[briefKey('huddle', huddleBriefItems)]) {
+      briefLookup('huddle', list, () => { if ($('#huddleModalBackdrop')?.classList.contains('open')) openHuddleModal(); }, true);
+    }
+
     if (list.length === 0 && !missing.length) {
       body.innerHTML = `
         <div class="empty-state" style="padding:30px;">
@@ -4845,7 +5057,7 @@
           </div>
           <button class="btn-sm" data-action="remove-huddle" data-paper-id="${esc(p.id)}">移出</button>
         </div>
-      `).join('') + missingHtml + (list.length ? compareBoxHtml(list) + (AI_AVAIL === true ? briefHtml('huddle', list) : '') : '');
+      `).join('') + missingHtml + (list.length ? compareBoxHtml(list) + (hasHuddleBrief ? briefHtml('huddle', list) : '') : '');
     }
 
     window.CITATION_EXPORT?.mount(body, list, { formatter: buildCitations, copy: copyToClipboard, today: beijingToday });
@@ -7745,8 +7957,29 @@
   window.addEventListener('pageshow', event => { if (event.persisted) refreshLibraryAfterReturn(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && doiJobActive(DOI_JOBS.get(exactDoi(state.search)))) lookupSupplementalDoi(exactDoi(state.search), true); });
   aiRequest('/api/ai?task=status', { headers: { accept: 'application/json' } })
-    .then(j => { AI_AVAIL = !!(j && j.canGenerate); PDF_SIGNED_LINK = !!(j && j.pdfSignedLink === true); renderDigestBar(); if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); })
-    .catch(() => { AI_AVAIL = false; PDF_SIGNED_LINK = false; if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); });
+    .then(j => {
+      const prevAvail = AI_AVAIL;
+      AI_AVAIL = !!(j && j.canGenerate);
+      PDF_SIGNED_LINK = !!(j && j.pdfSignedLink === true);
+      if (AI_AVAIL && prevAvail === null) {
+        if (state.activeDrawerPaper) {
+          const p = state.activeDrawerPaper;
+          if (p._aiState === 'off' && !p._aiMsg) { p._aiChecked = 0; p._aiState = ''; }
+          if (p._ttState === 'off' && !p._ttMsg) { p._ttState = ''; }
+          const sk = studyKey(p);
+          if (sk && STUDY_RESULTS[sk]?.state === 'ready' && !STUDY_RESULTS[sk].canGenerate) delete STUDY_RESULTS[sk];
+        }
+        if ($('#huddleModalBackdrop.open')) {
+          for (const ck of Object.keys(COMPARE_RESULTS)) {
+            if (COMPARE_RESULTS[ck]?.state === 'ready' && !COMPARE_RESULTS[ck].canGenerate) delete COMPARE_RESULTS[ck];
+          }
+        }
+      }
+      renderDigestBar();
+      if ($('#huddleModalBackdrop.open')) openHuddleModal();
+      if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper);
+    })
+    .catch(() => { AI_AVAIL = false; PDF_SIGNED_LINK = false; renderDigestBar(); if ($('#huddleModalBackdrop.open')) openHuddleModal(); if (state.activeDrawerPaper) openReaderDrawer(state.activeDrawerPaper); });
 
   if (state.mode === 'weekly' && urlParams.get('read')) openDeepReading(urlParams.get('read'), { push: false });
 

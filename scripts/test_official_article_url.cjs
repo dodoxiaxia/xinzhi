@@ -33,6 +33,8 @@ const nodes = {
 };
 const c = vm.createContext({
   URL, encodeURIComponent, decodeURIComponent, esc,
+  AI_AVAIL: false,
+  aiTitleCheck: () => {},
   state: { huddle: [], search: '', activeDrawerPaper: null },
   LIVE_TR: {},
   document: { activeElement: null, body: el(), getElementById: id => nodes[id] || null },

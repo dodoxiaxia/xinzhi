@@ -293,6 +293,12 @@
           <button class="btn-sm" data-action="remove-huddle" data-paper-id="${esc(id)}">移出</button>
         </div>`).join('');
 
+    const huddleBriefItems = typeof briefItems === 'function' ? briefItems(list) : [];
+    const hasHuddleBrief = huddleBriefItems.length >= 2 && typeof briefHtml === 'function';
+    if (hasHuddleBrief && typeof briefLookup === 'function' && typeof BRIEFS === 'object' && !BRIEFS[briefKey('huddle', huddleBriefItems)]) {
+      briefLookup('huddle', list, () => { if ($('#huddleModalBackdrop')?.classList.contains('open')) openHuddleModal(); }, true);
+    }
+
     if (list.length === 0 && !missing.length) {
       body.innerHTML = `
         <div class="empty-state" style="padding:30px;">
@@ -316,7 +322,7 @@
           </div>
           <button class="btn-sm" data-action="remove-huddle" data-paper-id="${esc(p.id)}">移出</button>
         </div>
-      `).join('') + missingHtml + (list.length ? compareBoxHtml(list) + (AI_AVAIL === true ? briefHtml('huddle', list) : '') : '');
+      `).join('') + missingHtml + (list.length ? compareBoxHtml(list) + (hasHuddleBrief ? briefHtml('huddle', list) : '') : '');
     }
 
     window.CITATION_EXPORT?.mount(body, list, { formatter: buildCitations, copy: copyToClipboard, today: beijingToday });

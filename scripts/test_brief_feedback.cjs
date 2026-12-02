@@ -4,21 +4,21 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const src=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
 const start=src.indexOf('  function briefItems('),end=src.indexOf('  // ---- Public-abstract study services:',start);
 const helper=n=>src.match(new RegExp('  function '+n+'\\([^]*?\\n  }'))[0];
-const extra=['aiRequest','aiRun','recordTask','aiTaskStatus','aiWaitingMessage'].map(helper).join('\n');
+const extra=['aiRequest','aiRun','recordTask','aiTaskStatus','aiWaitingMessage','aiReconcileBlocked','aiGenerationBlocked'].map(helper).join('\n');
 const doiFn=src.match(/  function exactDoi\([^]*?\n  }/)[0];
 let reply, calls=[], ticks=new Map(),serial=0,renders=0;
-const node={};
+const node={prepend:()=>{},after:()=>{},classList:{toggle:()=>{}}};
 const c=vm.createContext({URL,AbortController,console,Set,Map,JSON,Promise,
  setTimeout:(fn,ms)=>{const id=++serial;ticks.set(id,{fn,ms});return id;},clearTimeout:id=>ticks.delete(id),
  fetch:(url,options)=>{calls.push({url,options});return reply(url,options);},
  state:{mode:'candidates',search:''},$ :()=>node,showToast:()=>{},esc:s=>String(s).replaceAll('<','&lt;'),aiErrorMessage:j=>j.detail==='request_timeout'?'模型服务响应超时，请稍后重试。':'离线错误'});
-vm.runInContext('const BRIEFS={};let AI_AVAIL=true;\n'+doiFn+'\n'+extra+'\n'+src.slice(start,end)+'\nObject.assign(globalThis,{BRIEFS,briefItems,briefKey,aiBrief,briefHtml,briefLookup,renderDigestBar});',c);
+vm.runInContext('const BRIEFS={};let AI_AVAIL=true;\n'+doiFn+'\n'+extra+'\n'+src.slice(start,end)+'\nObject.assign(globalThis,{BRIEFS,briefItems,briefKey,aiBrief,briefHtml,briefLookup,renderDigestBar});\nglobalThis.setAiAvail=v=>{AI_AVAIL=v;};\nglobalThis.getAiAvail=()=>AI_AVAIL;',c);
 const papers=Array.from({length:10},(_,i)=>({pmid:String(i+1001),doi:'10.1000/p'+i,title:'Paper '+i}));
 const items=c.briefItems(papers),key=c.briefKey('digest',items),rerender=()=>{renders++;};
 const flush=async()=>{await new Promise(resolve=>setImmediate(resolve));};
 const brief={theme:'测试',compare:'比较',caveat:'公开摘要',refs:[{n:1,title:'一'},{n:2,title:'二'}],papers:[{n:1,point:'要点一'},{n:2,point:'要点二'}],questions:['问题']};
 const json=x=>Promise.resolve({ok:true,json:async()=>x});
-const reset=()=>{for(const k of Object.keys(c.BRIEFS))delete c.BRIEFS[k];calls=[];ticks.clear();};
+const reset=()=>{for(const k of Object.keys(c.BRIEFS))delete c.BRIEFS[k];calls=[];ticks.clear();c.setAiAvail(true);};
 (async()=>{
  assert.equal(items.length,8);
  const duplicated=[papers[0],{...papers[0],pmid:'2000'},...papers.slice(1)];
@@ -56,5 +56,63 @@ const reset=()=>{for(const k of Object.keys(c.BRIEFS))delete c.BRIEFS[k];calls=[
  const missing=await wc.worker.fetch(new Request(url.replace('digest','huddle')),env);assert.equal((await missing.json()).found,false);assert.equal(writes.length,0);assert.equal(network,0);
  for(const bad of [['pmid:1001'],['pmid:1001','pmid:1001'],['private:/file','pmid:1001'],Array(9).fill('pmid:1001')]){const r=await wc.worker.fetch(new Request('https://site.test/api/ai?task=brief&mode=digest&keys='+encodeURIComponent(JSON.stringify(bad))),env);assert.equal(r.status,400);}
  const badMode=await wc.worker.fetch(new Request(url.replace('mode=digest','mode=other')),env);assert.equal(badMode.status,400);assert.equal(network,0);assert.equal(writes.length,0);
+ for(const err of ['login_required','access_denied','budget_exhausted','budget_unavailable','daily_cap','provider_budget','generation_off','not_configured']){
+  reset();
+  reply=()=>json({ok:false,error:err});
+  c.aiBrief('digest',papers,rerender);await flush();
+  assert.equal(c.BRIEFS[key].state,'error');
+  assert.equal(c.BRIEFS[key].canGenerate,false,err+' disables brief retry');
+  assert.equal(c.getAiAvail(),false,err+' marks AI_AVAIL false');
+  const errHtml=c.briefHtml('digest',papers);
+  assert(!errHtml.includes('data-action="ai-brief"'),err+' hides brief button');
+  assert(!/<button[^>]*>[^<]*(?:重试|生成)/.test(errHtml),err+' hides retry/generate button');
+  c.renderDigestBar(papers);
+  assert.equal(node.hidden,false,err+' keeps digest bar visible to show error message');
+  c.aiBrief('digest',papers,rerender);assert.equal(calls.length,1,err+' prevents duplicate blocked POST');
+ }
+ for(const err of ['budget_settlement_unknown','budget_reconcile_pending']){
+  reset();
+  reply=()=>json({ok:false,error:err,canGenerate:false,reconcilePending:true});
+  c.aiBrief('digest',papers,rerender);await flush();
+  assert.equal(c.BRIEFS[key].state,'error');
+  assert.equal(c.BRIEFS[key].canGenerate,false,err+' disables brief retry');
+  assert.equal(c.getAiAvail(),true,err+' per-key reconcile lock must not disable global AI_AVAIL');
+  const errHtml=c.briefHtml('digest',papers);
+  assert(!errHtml.includes('data-action="ai-brief"'),err+' hides brief button');
+  assert(!/<button[^>]*>[^<]*(?:重试|生成)/.test(errHtml),err+' hides retry/generate button');
+  c.renderDigestBar(papers);
+  assert.equal(node.hidden,false,err+' keeps digest bar visible to show error message');
+  c.aiBrief('digest',papers,rerender);assert.equal(calls.length,1,err+' prevents duplicate blocked POST');
+ }
+ reset();
+ c.BRIEFS[key]={state:'done',brief};
+ c.setAiAvail(false);
+ c.renderDigestBar(papers);
+ assert.equal(node.hidden,false,'cached brief stays visible when AI_AVAIL becomes false');
+ assert(node.innerHTML.includes('测试'));
+
+ // Anonymous/unauthenticated new session (AI_AVAIL=false, empty BRIEFS) keeps read-only cache entry and reads saved brief via GET.
+ reset();
+ c.setAiAvail(false);
+ reply=()=>json({ok:true,found:false});
+ c.renderDigestBar(papers);
+ assert.equal(node.hidden,false,'anonymous session must not hide digest cache entry');
+ assert.equal(calls.length,1,'auto lookup sends one GET');
+ assert.equal(calls[0].options.method,undefined,'auto lookup uses GET');
+ await flush();
+ assert.equal(node.hidden,false);
+ assert(node.innerHTML.includes('data-action="brief-check"'),'anonymous miss offers read-only brief-check button');
+ assert(!node.innerHTML.includes('data-action="ai-brief"'),'anonymous miss hides paid generate button');
+ c.renderDigestBar(papers);
+ assert.equal(calls.length,1,'re-render does not loop or duplicate GET');
+ c.aiBrief('digest',papers,rerender);
+ assert.equal(calls.length,1,'aiBrief refuses paid POST when AI_AVAIL=false');
+ reply=()=>json({ok:true,found:true,brief});
+ c.briefLookup('digest',papers,rerender);
+ await flush();
+ assert.equal(c.BRIEFS[key].state,'done');
+ c.renderDigestBar(papers);
+ assert(node.innerHTML.includes('测试'),'manual brief-check renders server cache when AI_AVAIL=false');
+ assert.equal(calls.filter(x=>x.options.method==='POST').length,0,'anonymous read-only flow sends zero POSTs');
  console.log('Brief feedback regression passed: unique8 cap, truthful partial count, invalid result, duplicate click, slow/deadline/network states, read-only cache recovery and no provider/KV writes on GET.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

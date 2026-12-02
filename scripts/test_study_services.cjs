@@ -1,6 +1,11 @@
 // Offline end-to-end tests. No request can leave this fixture fetch implementation.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
+const { webcrypto } = require('crypto');
+const { createFakeD1 } = require('./fake_d1_sqlite.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../edge/_worker.js'), 'utf8').replace('export default {', 'globalThis.worker = {');
+const ddlSql = fs.readFileSync(path.join(__dirname, '../d1/ai_budget.sql'), 'utf8');
+let authFixture;
+function makeBudgetDb() { return createFakeD1(ddlSql); }
 const fields = ['question', 'population', 'design', 'comparator', 'endpoints', 'results'];
 const quotesA = {
   question: 'This post hoc analysis evaluates preventive PCI in vulnerable plaques.',
@@ -38,13 +43,16 @@ function outputFor(arts) {
   }) };
 }
 function harness({ model, timers, fixtureRecords = records } = {}) {
-  const stores = new Map(), ttls = new Map();
+  const stores = new Map(), ttls = new Map(), budget = makeBudgetDb();
   const stats = { metadata: 0, model: 0, modelPayloads: [], active: 0, peak: 0 };
   const kv = { get: async (key, type) => { const value = stores.get(key); return type === 'json' && value ? JSON.parse(value) : value || null; },
     put: async (key, value, opts) => { stores.set(key, value); ttls.set(key, opts && opts.expirationTtl); }, delete: async key => stores.delete(key) };
-  const ctx = vm.createContext({ URL, Response, Request, TextEncoder, AbortController, setTimeout: timers || setTimeout, clearTimeout, crypto: require('crypto').webcrypto, console });
+  const ctx = vm.createContext({ URL, URLSearchParams, Response, Request, TextEncoder, TextDecoder, AbortController, Uint8Array, atob, btoa, setTimeout: timers || setTimeout, clearTimeout, crypto: webcrypto, console });
   ctx.fetch = async (url, opts) => {
     url = String(url);
+    if (url.endsWith('/cdn-cgi/access/certs')) {
+      return Response.json({ keys: [authFixture.jwk] });
+    }
     if (url === 'https://model.fixture/api') {
       stats.model++;
       assert.equal(opts.redirect, 'manual');
@@ -68,23 +76,34 @@ function harness({ model, timers, fixtureRecords = records } = {}) {
     return new Response('No public abstract', { status: 404 });
   };
   vm.runInContext(source, ctx);
-  const env = { QL_KV: kv, LLM_ENDPOINT: 'https://model.fixture/api', LLM_MODEL: 'glm-5.3-fixture', LLM_API_KEY: 'synthetic-test-only' };
+  const env = { QL_KV: kv, AI_BUDGET_DB: budget.d1, ...authFixture.accessEnv, LLM_ENDPOINT: 'https://model.fixture/api', LLM_MODEL: 'glm-5.3-fixture', LLM_API_KEY: 'synthetic-test-only', AI_MODEL_INPUT_CENTS_PER_M: '30', AI_MODEL_OUTPUT_CENTS_PER_M: '120' };
   const post = async (body, overrides = {}, origin) => {
+    const { anonymous, ...envOverrides } = overrides;
     const headers = { 'content-type': 'application/json', 'cf-connecting-ip': 'fixture-reader' };
+    if (!anonymous) headers['cf-access-jwt-assertion'] = authFixture.jwt;
     if (origin) headers.origin = origin;
-    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai', { method: 'POST', headers, body: JSON.stringify(body) }), { ...env, ...overrides });
+    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai', { method: 'POST', headers, body: JSON.stringify(body) }), { ...env, ...envOverrides });
     return { status: response.status, body: await response.json() };
   };
   const get = async (task, keys, overrides = {}) => {
+    const { anonymous, ...envOverrides } = overrides;
     const params = new URLSearchParams({ task });
     if (task === 'study') params.set('k', keys[0]); else params.set('keys', JSON.stringify(keys));
-    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai?' + params), { ...env, ...overrides });
+    const headers = anonymous ? {} : { 'cf-access-jwt-assertion': authFixture.jwt };
+    const response = await ctx.worker.fetch(new Request('https://site.fixture/api/ai?' + params, { headers }), { ...env, ...envOverrides });
     return { status: response.status, body: await response.json() };
   };
-  return { ctx, stores, ttls, stats, env, post, get };
+  return { ctx, stores, ttls, stats, budget, env, post, get };
 }
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 (async () => {
+  const pair = await webcrypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = { ...await webcrypto.subtle.exportKey('jwk', pair.publicKey), kid: 'study-test-key', alg: 'RS256', use: 'sig' };
+  const b64u = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const unsigned = b64u({ alg: 'RS256', kid: jwk.kid }) + '.' + b64u({ iss: 'https://fixture-team.cloudflareaccess.com', aud: 'synthetic-study-aud', email: 'reader@example.com', iat: nowSec - 10, nbf: nowSec - 10, exp: nowSec + 300 });
+  const jwt = unsigned + '.' + Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(unsigned))).toString('base64url');
+  authFixture = { jwk, jwt, accessEnv: { ACCESS_TEAM_DOMAIN: 'fixture-team.cloudflareaccess.com', ACCESS_AUD: 'synthetic-study-aud', ACCESS_ALLOWED_EMAILS: 'reader@example.com' } };
   // Matching an unrelated assertion's number somewhere in the abstract must not pass.
   const h = harness(), arts = [{ n: 1, abstract: records['111'].abstractText }, { n: 2, abstract: records['222'].abstractText }];
   const good = outputFor([{ id: '1', title: records['111'].title }, { id: '2', title: records['222'].title }]);
@@ -109,6 +128,19 @@ function clone(value) { return JSON.parse(JSON.stringify(value)); }
   assert.throws(() => h.ctx.checkStudy(bad, arts), /invalid_study_id/);
 
   // Read-only cache misses never consume a model call, source request, quota or lock.
+  // Service-level canGenerate matches origin/main on GET study; per-request capability is centralized at task=status.
+  const anonStatus = await h.get('status', ['pmid:111'], { anonymous: true });
+  assert.equal(anonStatus.status, 200); assert.equal(anonStatus.body.canGenerate, false);
+  const authStatus = await h.get('status', ['pmid:111']);
+  assert.equal(authStatus.status, 200); assert.equal(authStatus.body.canGenerate, true);
+  const anonMiss = await h.get('study', ['pmid:111'], { anonymous: true });
+  assert.equal(anonMiss.status, 200); assert.equal(anonMiss.body.found, false); assert.equal(anonMiss.body.canGenerate, true);
+  const anonPostMiss = await h.post({ task: 'study', pmid: '111' }, { anonymous: true });
+  assert.equal(anonPostMiss.status, 403); assert.equal(anonPostMiss.body.error, 'login_required');
+  assert.equal(h.stats.metadata + h.stats.model, 0);
+  const noBudgetPost = await h.post({ task: 'study', pmid: '111' }, { AI_BUDGET_DB: undefined });
+  assert.equal(noBudgetPost.status, 503); assert.equal(noBudgetPost.body.error, 'budget_unavailable');
+  assert.equal(h.stats.metadata + h.stats.model, 0);
   const miss = await h.get('study', ['pmid:111']);
   assert.equal(miss.status, 200); assert.equal(miss.body.found, false); assert.equal(miss.body.canGenerate, true); assert.equal(h.stores.size, 0);
   assert.equal(h.stats.metadata + h.stats.model, 0);
@@ -198,7 +230,7 @@ function clone(value) { return JSON.parse(JSON.stringify(value)); }
   const assembledGet = await assembled.get('compare', ['pmid:222', 'pmid:111'], { AI_ENABLED: 'off' });
   assert.equal(assembledGet.status, 200); assert.equal(assembledGet.body.found, true); assert.equal(assembledGet.body.canGenerate, false);
   assert.equal(assembledGet.body.compare.generatedBy, 'cache-assembly'); assert.deepEqual([...assembled.stores.entries()], assemblySnapshot);
-  const assembledPost = await assembled.post({ task: 'compare', items: [{ pmid: '111' }, { pmid: '222' }] }, { AI_ENABLED: 'off' });
+  const assembledPost = await assembled.post({ task: 'compare', items: [{ pmid: '111' }, { pmid: '222' }] }, { anonymous: true, AI_ENABLED: 'off' });
   assert.equal(assembledPost.status, 200); assert.equal(assembledPost.body.cached, true);
   assert.equal(assembled.stats.model, assemblyCalls); assert.equal(assembled.stats.metadata, assemblyMetadata);
 
@@ -209,8 +241,9 @@ function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
   // Metadata fallbacks must verify the response's identity, not merely the query URL.
   const wrongPubmed = harness();
-  wrongPubmed.ctx.fetch = async url => String(url).includes('europepmc') ? Response.json({ resultList: { result: [records['222']] } }) :
-    new Response('<PubmedArticle><MedlineCitation><PMID>222</PMID><ArticleTitle>Wrong paper</ArticleTitle><Abstract><AbstractText>' + records['222'].abstractText + '</AbstractText></Abstract></MedlineCitation></PubmedArticle>');
+  wrongPubmed.ctx.fetch = async url => String(url).endsWith('/cdn-cgi/access/certs') ? Response.json({ keys: [authFixture.jwk] }) :
+    (String(url).includes('europepmc') ? Response.json({ resultList: { result: [records['222']] } }) :
+    new Response('<PubmedArticle><MedlineCitation><PMID>222</PMID><ArticleTitle>Wrong paper</ArticleTitle><Abstract><AbstractText>' + records['222'].abstractText + '</AbstractText></Abstract></MedlineCitation></PubmedArticle>'));
   const wrongPaper = await wrongPubmed.post({ task: 'study', pmid: '111' });
   assert.equal(wrongPaper.status, 422); assert.equal(wrongPaper.body.papers[0].pmid, '111'); assert.equal(wrongPubmed.stats.model, 0);
   const inverse = {};
@@ -218,6 +251,7 @@ function clone(value) { return JSON.parse(JSON.stringify(value)); }
   const wrongDoi = harness();
   wrongDoi.ctx.fetch = async url => {
     url = String(url);
+    if (url.endsWith('/cdn-cgi/access/certs')) return Response.json({ keys: [authFixture.jwk] });
     if (url.includes('europepmc')) return Response.json({ resultList: { result: [] } });
     if (url.includes('openalex')) return Response.json({ doi: 'https://doi.org/10.1234/wrong', title: 'Wrong paper', abstract_inverted_index: inverse });
     if (url.includes('crossref')) return Response.json({ message: { DOI: '10.1234/wrong', title: ['Wrong paper'], abstract: records['111'].abstractText } });
@@ -307,7 +341,7 @@ function clone(value) { return JSON.parse(JSON.stringify(value)); }
   assert.equal(malformedPartial.status, 200); assert.equal(malformedPartial.body.compare.papers[0].status, 'available'); assert.equal(malformedPartial.body.compare.papers[1].reason, 'metadata_error');
 
   // Lock/IP rejections reserve no quota; refunds use the original UTC day and are idempotent.
-  const quota = harness(), request = () => new Request('https://site.fixture/api/ai', { headers: { 'cf-connecting-ip': 'quota-fixture' } });
+  const quota = harness(), request = () => new Request('https://site.fixture/api/ai', { headers: { 'cf-connecting-ip': 'quota-fixture', 'cf-access-jwt-assertion': authFixture.jwt } });
   quota.stores.set('lock:occupied', '1');
   for (let i = 0; i < 3; i++) assert.equal((await quota.ctx.gate(quota.env, request(), 'occupied')).status, 409);
   assert(![...quota.stores.keys()].some(k => k.startsWith('cap:') || k.startsWith('ip:')));
@@ -316,8 +350,11 @@ function clone(value) { return JSON.parse(JSON.stringify(value)); }
   for (let i = 0; i < 3; i++) assert.equal((await quota.ctx.gate({ ...quota.env, IP_CAP: '1' }, request(), 'new-' + i)).status, 429);
   assert.equal(quota.stores.get('cap:' + day), '1'); assert.equal(quota.stores.get(ipKey), '1');
   let fixtureNow = '2026-10-07T23:59:59.999Z';
+  const midnightSec = Math.floor(new Date(fixtureNow).getTime() / 1000);
+  const midnightUnsigned = b64u({ alg: 'RS256', kid: jwk.kid }) + '.' + b64u({ iss: 'https://fixture-team.cloudflareaccess.com', aud: 'synthetic-study-aud', email: 'reader@example.com', iat: midnightSec - 10, nbf: midnightSec - 10, exp: midnightSec + 300 });
+  const midnightJwt = midnightUnsigned + '.' + Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(midnightUnsigned))).toString('base64url');
   quota.ctx.Date = class extends Date { constructor(value) { super(arguments.length ? value : fixtureNow); } static now() { return new Date(fixtureNow).getTime(); } };
-  const midnightRequest = request();
+  const midnightRequest = new Request('https://site.fixture/api/ai', { headers: { 'cf-connecting-ip': 'quota-fixture', 'cf-access-jwt-assertion': midnightJwt } });
   assert.equal(await quota.ctx.gate(quota.env, midnightRequest, 'midnight'), null);
   const oldDayKey = 'cap:2026-10-07', oldIpKey = 'ip:2026-10-07:' + await quota.ctx.sha('quota-fixture');
   const oldDayReserved = Number(quota.stores.get(oldDayKey)), oldIpReserved = Number(quota.stores.get(oldIpKey));

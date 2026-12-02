@@ -109,8 +109,11 @@ const huddleCtx = vm.createContext({
   publicationStatusHtml: () => '',
   studyKey: () => '',
   compareBoxHtml: () => '',
+  briefItems: () => [],
+  briefKey: () => '',
   briefHtml: () => '',
-  AI_AVAIL: false
+  BRIEFS: {},
+  briefLookup: () => {}
 });
 vm.runInContext('let huddleLastFocus=null;\n' + fn('openHuddleModal'), huddleCtx);
 huddleCtx.openHuddleModal();
@@ -141,6 +144,8 @@ const drawerNodes = {
 };
 const readerCtx = vm.createContext({
   DEFERRED: false, // non-split page: all data parts are already loaded
+  AI_AVAIL: true, // signed-in member: on-demand quicklook prompt is offered
+  aiTitleCheck: () => {},
   PART_STATE: {},
   prioritizeParts: () => {},
   pumpPartQueue: () => {},

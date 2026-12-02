@@ -434,6 +434,10 @@
 | discussion | 讨论提纲 | `[data-action="ai-brief"][data-mode="huddle"]` | button | conditional · mobile/tablet/desktop · 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 · SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 | 是 |
 | ai-wait | 读取已有 AI 速览 | `[data-action="ai-check"]` | button | conditional · mobile/tablet/desktop · 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 · SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 | 是 |
 | brief-wait | 读取已有综述 | `[data-action="brief-check"]` | button | conditional · mobile/tablet/desktop · 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 · SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 | 是 |
+| digest-check | 读取已有综述（只读入口） | `#aiDigest [data-action="brief-check"][data-mode="digest"]` | button | conditional · mobile/tablet/desktop · AI_AVAIL 为 false 或生成被拦截时仍保留只读读取入口 · SKIP: 需要远程 /api/ai?task=status 状态；本地静态服务不提供 API | 是 |
+| discussion-check | 读取已有讨论提纲（只读入口） | `#huddleModalBody [data-action="brief-check"][data-mode="huddle"]` | button | conditional · mobile/tablet/desktop · AI_AVAIL 为 false 或生成被拦截时仍保留只读读取入口 · SKIP: 需要远程 /api/ai?task=status 状态；本地静态服务不提供 API | 是 |
+| study-check | 读取已有研究结构 | `[data-action="study-check"]` | button | conditional · mobile/tablet/desktop · 等待中、读取失败或预算结算状态尚未确认时提供只读重查入口 · SKIP: 需要远程任务状态；本地静态服务不提供 API | 是 |
+| compare-check | 读取已有证据对照 | `[data-action="compare-check"]` | button | conditional · mobile/tablet/desktop · 等待中、读取失败或预算结算状态尚未确认时提供只读重查入口 · SKIP: 需要远程任务状态；本地静态服务不提供 API | 是 |
 | request-fulltext | 获取全文 | `[data-ft-action="open-form"]` | button | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | request-form | 全文申请 | `[data-ft-form]` | panel | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
 | request-passphrase | 全文口令 | `[data-ft-form] input[name="passphrase"]` | input | conditional · mobile/tablet/desktop · 完成所列操作后显示 | 是 |
@@ -484,6 +488,10 @@
 | ai-progress | 速览读取中或完成状态尚未确认 | `.quicklook.ai-ask [role="status"]` | visible | SKIP: 需要远程模型任务状态；离线遍历不提交生成请求 |
 | brief-generating | 正在生成综述或讨论提纲 | `.brief-box[aria-busy="true"]` | visible | SKIP: 需要远程模型任务状态；离线遍历不提交生成请求 |
 | brief-completed | 已生成综述或讨论提纲 | `.brief-done` | visible | SKIP: 需要远程模型任务状态；离线遍历不提交生成请求 |
+| ai-brief-read-only | 匿名或未开放生成时保留讨论提纲只读读取入口 | `#huddleModalBody .brief-box [data-action="brief-check"][data-mode="huddle"]` | visible | SKIP: 需要模拟 /api/ai?task=status 返回 canGenerate:false；由 scripts/test_brief_feedback_ui.py 覆盖 |
+| ai-digest-read-only | 匿名或未开放生成时保留综述只读缓存读取入口 | `#aiDigest .brief-box [data-action="brief-check"][data-mode="digest"]` | attached | SKIP: 需要模拟 /api/ai?task=status 返回 canGenerate:false；由 scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖 |
+| ai-access-budget-blocked | 权限、预算或待对账锁定后隐藏生成与重试并提示原因 | `.study-box .study-error[role="status"]` | visible | SKIP: 需要模拟 POST/GET 拦截响应；由 scripts/test_ai_access_budget.cjs、scripts/test_ai_waiting_ui.cjs 与 scripts/test_study_ui.cjs 覆盖 |
+| ai-brief-blocked | 综述或讨论提纲被权限、预算或待对账锁定拦截时禁用重试并保留只读读取 | `.brief-box .ql-meta[role="status"]` | visible | SKIP: 需要模拟 POST/GET 拦截响应；由 scripts/test_ai_access_budget.cjs、scripts/test_brief_feedback.cjs 与 scripts/test_brief_feedback_ui.py 覆盖 |
 | topic-pop-open | 展开文章主题筛选 | `[data-qf-topic-all]` | visible | [{"goto":"/?mode=library&lane=all"},{"click":"[data-qf=\"topic\"]"}] |
 | requests-empty | 本浏览器申请记录为空 | `#requestsModalBody .empty-state` | text:当前浏览器还没有已确认的全文申请记录 | [{"click":"#openRequestsBtn"}] |
 | request-ingested | 申请：已入库、显示真实归类和阅读详情 | `.req-item:has(.req-classification) .req-status-badge` | text:已入库 | SKIP: 需要本地申请记录和模拟任务/快照，由 scripts/test_request_loop_ui.py 覆盖 |
@@ -576,6 +584,10 @@
 - **discussion**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
 - **ai-wait**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"open-drawer\"]"},{"wait":"#readerDrawer[aria-hidden=\"false\"]"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
 - **brief-wait**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"open-drawer\"]"},{"wait":"#readerDrawer[aria-hidden=\"false\"]"}]`；综述与提纲在原容器内展开；当前源码没有独立对话框
+- **digest-check**：`[{"goto":"/?mode=candidates&lane=all"}]`；只读 GET /api/ai?task=brief；当前列表 CSS 隐藏 #aiDigest，由单测与浏览器回归验证
+- **discussion-check**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"}]`；只读 GET /api/ai?task=brief，与付费生成按钮分开控制
+- **study-check**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"open-drawer\"]"},{"wait":"#readerDrawer[aria-hidden=\"false\"]"}]`；只读 GET /api/ai?task=study，不触发模型调用
+- **compare-check**：`[{"goto":"/?mode=library&lane=all"},{"click":"#articlesStream [data-action=\"toggle-huddle\"]"},{"click":"#openHuddleBtn"}]`；只读 GET /api/ai?task=compare，不触发模型调用
 - **request-fulltext**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"}]`
 - **request-form**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}]`
 - **request-passphrase**：`[{"goto":"/?mode=library&q=10.9999/feature-map-unlisted"},{"click":"[data-ft-action=\"open-form\"]"}]`

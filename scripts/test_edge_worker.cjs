@@ -1,12 +1,24 @@
 // Offline runtime boundary tests: all fetches are fixture responses.
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
+const {webcrypto}=require('crypto');
+const {createFakeD1}=require('./fake_d1_sqlite.cjs');
 const source=fs.readFileSync(path.join(__dirname,'../edge/_worker.js'),'utf8').replace('export default {','globalThis.worker = {');
+const ddlSql=fs.readFileSync(path.join(__dirname,'../d1/ai_budget.sql'),'utf8');
+function makeBudgetDb(){return createFakeD1(ddlSql);}
 const fixture={title_zh:'研究题名',one_line:'摘要结果',design:'研究设计',limits:'摘要未提供',why_read:'理解证据范围',findings:[{text:'结果一',quote:'A matching abstract sentence'},{text:'结果二',quote:'Another matching abstract sentence'}]};
 const abstract='A matching abstract sentence. Another matching abstract sentence. ';
-const c=vm.createContext({URL,Response,Request,TextEncoder,AbortController,setTimeout,clearTimeout,crypto:require('crypto').webcrypto,fetch:async()=>{throw Error('unexpected network')},console:{...console,warn:()=>{}}});
+const c=vm.createContext({URL,Response,Request,TextEncoder,TextDecoder,AbortController,setTimeout,clearTimeout,Uint8Array,atob,btoa,crypto:webcrypto,fetch:async()=>{throw Error('unexpected network')},console:{...console,warn:()=>{}}});
 vm.runInContext(source,c);
 c.stripTags=vm.runInContext('stripTags',c);
 (async()=>{
+ const pair=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const jwk={...await webcrypto.subtle.exportKey('jwk',pair.publicKey),kid:'edge-test-key',alg:'RS256',use:'sig'};
+ const b64u=v=>Buffer.from(typeof v==='string'?v:JSON.stringify(v)).toString('base64url');
+ const nowSec=Math.floor(Date.now()/1000);
+ const unsigned=b64u({alg:'RS256',kid:jwk.kid})+'.'+b64u({iss:'https://fixture-team.cloudflareaccess.com',aud:'synthetic-edge-aud',email:'reader@example.com',iat:nowSec-10,nbf:nowSec-10,exp:nowSec+300});
+ const jwt=unsigned+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(unsigned))).toString('base64url');
+ const authHeaders={'content-type':'application/json','cf-access-jwt-assertion':jwt};
+ const accessEnv={ACCESS_TEAM_DOMAIN:'fixture-team.cloudflareaccess.com',ACCESS_AUD:'synthetic-edge-aud',ACCESS_ALLOWED_EMAILS:'reader@example.com'};
  assert.equal(c.validate(fixture,abstract).one_line,'摘要结果');
  for(const field of ['one_line','design','why_read'])assert.throws(()=>c.validate({...fixture,[field]:'中'.repeat(61)},abstract),/invalid_field/);
  assert.throws(()=>c.validate({...fixture,findings:[...fixture.findings.slice(0,1),{text:'伪引文',quote:'This sentence does not occur'}]},abstract),/quote_not_in_abstract/);
@@ -38,11 +50,12 @@ c.stripTags=vm.runInContext('stripTags',c);
  requests=[];c.fetch=async(url,opts)=>{requests.push(String(url));return Response.json({resultList:{result:[]}});};
  const d=await c.resolveMeta({type:'doi',id:'10.1234/target'},'', '999');assert.equal(d.pmid,'');assert(!requests.some(u=>u.includes('id=999')));
  const missing=await c.worker.fetch(new Request('https://site.test/api/ql?k=pmid:123'),{});assert.equal(missing.status,503);
- let calls=0;c.fetch=async(url,opts)=>{calls++;assert.equal(opts.redirect,'manual');return Response.json({error:'fixture'}, {status:401});};
- const env={LLM_ENDPOINT:'https://model.test/api',LLM_MODEL:'fixture',LLM_API_KEY:'synthetic'};
+ let calls=0;c.fetch=async(url,opts)=>{if(String(url).endsWith('/cdn-cgi/access/certs'))return Response.json({keys:[jwk]});calls++;assert.equal(opts.redirect,'manual');return Response.json({error:'fixture'}, {status:401});};
+ const budget=makeBudgetDb();
+ const env={LLM_ENDPOINT:'https://model.test/api',LLM_MODEL:'fixture',LLM_API_KEY:'synthetic',AI_BUDGET_DB:budget.d1,AI_MODEL_INPUT_CENTS_PER_M:'30',AI_MODEL_OUTPUT_CENTS_PER_M:'120',...accessEnv};
  await assert.rejects(()=>c.withRetry(env,'system','user',x=>x),/model_http_401/);assert.equal(calls,1);
  calls=0;let budgets=[];
- c.fetch=async(url,opts)=>{calls++;budgets.push(JSON.parse(opts.body).max_tokens);return Response.json({choices:[{finish_reason:'length',message:{content:'{"title_zh":'}}]});};
+ c.fetch=async(url,opts)=>{if(String(url).endsWith('/cdn-cgi/access/certs'))return Response.json({keys:[jwk]});calls++;budgets.push(JSON.parse(opts.body).max_tokens);return Response.json({choices:[{finish_reason:'length',message:{content:'{"title_zh":'}}]});};
  await assert.rejects(()=>c.withRetry(env,'system','user',x=>x),/model_output_truncated/);assert.equal(calls,2);assert.equal(budgets.join(','),'3000,6000');
  c.fetch=async()=>Response.json({choices:[]});await assert.rejects(()=>c.chat(env,'system','user'),/model_output_shape/);
  for (const reason of ['sensitive','model_context_window_exceeded','network_error','unexpected_finish']) {
@@ -53,12 +66,26 @@ c.stripTags=vm.runInContext('stripTags',c);
  c.fetch=async()=>{throw Error('synthetic-private-response');};await assert.rejects(()=>c.chat(env,'system','user'),/model_fetch_transport/);
  const stores=new Map();const kv={get:async(k,type)=>{const x=stores.get(k);return type==='json'&&x?JSON.parse(x):x||null;},put:async(k,v)=>stores.set(k,v),delete:async k=>stores.delete(k)};
  const apiEnv={...env,QL_KV:kv};const article={pmid:'123',title:'PREVENT fixture',abstractText:'September 2015 to September 2021; 598 patients; 632 lesions; HR 1.00; P=.039. '.repeat(5)};
- c.fetch=async(url)=>String(url).includes('europepmc')?Response.json({resultList:{result:[article]}}):Response.json({error:'synthetic-secret-must-never-be-returned'},{status:401});
- const failed=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task:'translate',pmid:'123'})}),apiEnv);
+ // Anonymous POST cache miss fails closed before metadata/model/D1; spoofed email header cannot bypass JWT.
+ c.fetch=async()=>{throw Error('must not call network for anonymous miss');};
+ const anonMiss=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:{'content-type':'application/json','cf-access-authenticated-user-email':'reader@example.com'},body:JSON.stringify({task:'translate',pmid:'123'})}),apiEnv);
+ assert.equal(anonMiss.status,403);assert.equal((await anonMiss.json()).error,'login_required');
+ // Missing D1 budget binding fails closed (503 budget_unavailable) even with valid JWT and healthy KV.
+ c.fetch=async(url)=>String(url).endsWith('/cdn-cgi/access/certs')?Response.json({keys:[jwk]}):(()=>{throw Error('must not call model without D1 budget');})();
+ const noD1Res=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:authHeaders,body:JSON.stringify({task:'translate',pmid:'123'})}),{...apiEnv,AI_BUDGET_DB:undefined});
+ assert.equal(noD1Res.status,503);assert.equal((await noD1Res.json()).error,'budget_unavailable');
+ c.fetch=async(url)=>String(url).endsWith('/cdn-cgi/access/certs')?Response.json({keys:[jwk]}):(String(url).includes('europepmc')?Response.json({resultList:{result:[article]}}):Response.json({error:'synthetic-secret-must-never-be-returned'},{status:401}));
+ const failed=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:authHeaders,body:JSON.stringify({task:'translate',pmid:'123'})}),apiEnv);
  const failure=await failed.json();assert.equal(failed.status,502);assert.equal(failure.detail,'provider_auth');assert(!JSON.stringify(failure).includes('synthetic-secret'));assert(!stores.has('tr:v2:pmid:123'));assert(!stores.has('lock:tr:v2:pmid:123'));
  const zh='这是公开摘要翻译的离线测试，用于验证月份与数字保持一致，而不是实际医学结论。2015年9月至2021年9月；598例；632病变；HR 1.0；P=0.039。'.repeat(5);
- c.fetch=async(url)=>String(url).includes('europepmc')?Response.json({resultList:{result:[article]}}):Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({title_zh:'PREVENT测试题名',abstract_zh:zh})}}]});
- const success=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task:'translate',pmid:'123'})}),apiEnv);assert.equal(success.status,200);assert((await success.json()).tr.abstract_zh.includes('2015年9月'));assert(stores.has('tr:v2:pmid:123'));
+ c.fetch=async(url)=>String(url).endsWith('/cdn-cgi/access/certs')?Response.json({keys:[jwk]}):(String(url).includes('europepmc')?Response.json({resultList:{result:[article]}}):Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({title_zh:'PREVENT测试题名',abstract_zh:zh})}}],usage:{prompt_tokens:100,completion_tokens:50}}));
+ const success=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:authHeaders,body:JSON.stringify({task:'translate',pmid:'123'})}),apiEnv);assert.equal(success.status,200);assert((await success.json()).tr.abstract_zh.includes('2015年9月'));assert(stores.has('tr:v2:pmid:123'));
+ // Anonymous POST cache hit still returns 200 without auth or D1 spend.
+ const anonHit=await c.worker.fetch(new Request('https://site.test/api/ai',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({task:'translate',pmid:'123'})}),apiEnv);
+ assert.equal(anonHit.status,200);assert.equal((await anonHit.json()).cached,true);
+ // Anonymous status returns authRequired:true and canGenerate:false without leaking allowlist.
+ const anonStatus=await (await c.worker.fetch(new Request('https://site.test/api/ai?task=status'),apiEnv)).json();
+ assert.equal(anonStatus.authRequired,true);assert.equal(anonStatus.canGenerate,false);assert(!JSON.stringify(anonStatus).includes('reader@example.com'));
  calls=0;c.fetch=async()=>{calls++;return Response.json({choices:[{finish_reason:'network_error',message:{content:'{}'}}]});};
  await assert.rejects(()=>c.withRetry(apiEnv,'system','user',x=>x),/model_provider_network/);assert.equal(calls,1);
  let diagnostic=JSON.parse(stores.get('ai:runtime:last-diagnostic:v1'));assert.equal(diagnostic.code,'provider_network_error');assert.equal(diagnostic.phase,'provider_response');assert.equal(diagnostic.httpStatus,200);
@@ -87,5 +114,6 @@ c.stripTags=vm.runInContext('stripTags',c);
  await assert.rejects(()=>c.chat({...apiEnv,QL_KV:{get:async()=>{throw Error('synthetic-secret');},put:async()=>{}}},'system','user'),/model_attempt_accounting/);assert.equal(calls,0);
  assert.equal(c.safeModelError(Error('model_attempt_accounting')),'budget_unavailable');
  let staticCalls=0;const res=await c.worker.fetch(new Request('https://site.test/'),{ASSETS:{fetch:()=>{staticCalls++;return new Response('fixture')}}});assert.equal(staticCalls,1);assert.equal(await res.text(),'fixture');
+ await require('./test_ai_access_budget.cjs').runSuite();
  console.log('Edge offline boundaries passed: identity, evidence, provider retry, redirect, missing config, static assets.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

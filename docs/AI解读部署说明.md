@@ -11,11 +11,27 @@
    - `LLM_ENDPOINT` = 例如 `https://open.bigmodel.cn/api/paas/v4/chat/completions`（须 https）
    - `LLM_MODEL` = 例如 `glm-5.3-flash`（示例不是运行时核验证据）
    - `LLM_API_KEY` = 你的 key，类型选 **Secret**（加密，不会出现在网页或公开包里）
-   - 可选：`DAILY_CAP`（全站每日读者生成请求计数阈值，默认 150）、`IP_CAP`（每访客每日计数阈值，默认 20）、`MODEL_CALL_CAP`（实际提供商尝试软阈值，默认 300，按 UTC 日），`AI_ENABLED` 设为 `off` 关闭生成（已存解读仍可读）
+   - Cloudflare Access 身份校验变量（缺一或允许列表为空时，生成接口按 fail-closed 拒绝）：
+     - `ACCESS_TEAM_DOMAIN`：Zero Trust 团队域名（例如 `<team>.cloudflareaccess.com` 或 `https://<team>.cloudflareaccess.com`，仅接受合法 HTTPS 域名，不跟随跳转）
+     - `ACCESS_AUD`：Cloudflare Access 应用的 Application Audience (AUD) Tag
+     - `ACCESS_ALLOWED_EMAILS`：允许触发生成的邮箱白名单（逗号、分号或空白分隔，大小写不敏感；留空或未设表示不允许任何人触发生成）
+   - D1 预算硬上限（需独立 D1 绑定与建表，参见 [上线清单-AI权限与预算](上线清单-AI权限与预算.md)）：
+     - D1 绑定变量名 **`AI_BUDGET_DB`**（先手工执行 `d1/ai_budget.sql` 建 `ai_budget_ledger` 与 `ai_budget_reservations` 表；可指向与 `LIBRARY_DB` 相同的 D1 库，表名独立）
+     - 可选整数美分上限：`AI_BUDGET_DAILY_CENTS`（UTC 日上限，默认 `200`，即 $2.00/UTC 日）、`AI_BUDGET_MONTHLY_CENTS`（UTC 月上限，默认 `3000`，即 $30.00/UTC 月）
+     - **必填正整数单价变量（无默认值，上线前须对照当前 `LLM_MODEL` 实际费率核价并显式配置；缺失、为 `0` 或非法时 fail-closed 返回 `503 budget_unavailable`）**：`AI_MODEL_INPUT_CENTS_PER_M`（美分/1M input tokens）、`AI_MODEL_OUTPUT_CENTS_PER_M`（美分/1M output tokens）
+   - 可选 KV 辅助限流：`DAILY_CAP`（全站每日读者生成请求计数阈值，默认 150）、`IP_CAP`（每访客每日计数阈值，默认 20）、`MODEL_CALL_CAP`（实际提供商尝试软阈值，默认 300，按 UTC 日），`AI_ENABLED` 设为 `off` 关闭生成（已存解读仍可读）
 4. **重新部署**：使用 daily.yml 的同一六文件发布流程；不要用旧版本 ZIP 覆盖新页面和 Worker。
 5. 先检查平台只读配置与 GET 缓存/可生成状态；真正生成会调用付费模型，仅在已授权内容工作中验证。
 
-没配好时：网站照常使用，按钮自动隐藏（后端返回未配置）。
+没配好时：网站照常使用，已有缓存正常只读展示；触发生成的 `POST /api/ql` 与 `POST /api/ai` 对匿名或未配置状态均返回 403/503（fail-closed），不调用模型也不写缓存。
+
+## 实名鉴权与 D1 预算硬上限（Access + D1）
+
+- **读写分离**：所有 `GET` 缓存查询、已存 `POST` 缓存命中（含 `compare` 单篇缓存组装 `cache-assembly`）继续保持匿名可访问且不消耗预算；仅当即将调用摘要/模型生成时才检查身份与预算。
+- **Access JWT 验签**：Worker 只读取请求头 `cf-access-jwt-assertion`（不信任 `cf-access-authenticated-user-email` 单独头、`xz_maintainer` Cookie、`?maintainer=1` 或任何查询参数），从 `https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`（禁止重定向、8 秒超时、64 KiB 与 20 密钥上限、5 分钟内存缓存）获取公钥验证 `RS256` 签名，校验 `iss`、`aud`、`exp`、`nbf`，并在验签通过后核对 `email` 是否在 `ACCESS_ALLOWED_EMAILS` 中。未登录/配置缺失/验签失败返回 403 `login_required`；已验签但不在白名单返回 403 `access_denied`。
+- **D1 原子预算账本**：`gate()` 先验 Access 再只读检查 `AI_BUDGET_DB`（耗尽返回 429 `budget_exhausted`，未绑定、单价未配置或异常返回 503 `budget_unavailable`，绝不退回 KV），再走原有 KV 锁与 `DAILY_CAP` / `IP_CAP` 作为辅助限流。`requestModel()` 强制校验 `body.max_tokens` 为正整数且请求体不超过 512 KiB UTF-8 字节，在 `reserveModelAttempt` 之后、真实调用上游模型之前生成唯一 `reservation_id`，在单个 D1 `batch()` 事务内按可验证费用上界（完整请求 JSON UTF-8 字节数 + 64 帧开销，加上 `body.max_tokens`）同时预占 UTC 日/月双窗口（触发 `CHECK` 约束即全事务回滚）；调用完成后按 `reservation_id` 一次性从 `reserved` 结算到 `settled`（若实际 `usage` 超过预占额则按预占额封顶记账并计入异常计数；若结算结果未知则保留预留并返回 503 `budget_settlement_unknown`，禁止重试二次调用，等待人工离线核销）。
+- **状态端点**：`GET /api/ai?task=status` 只读返回 `authRequired: true`、`accessConfigured`、`budgetConfigured`、`authenticated`、`budgetExhausted` 与针对当前请求的 `canGenerate`（未登录、未配置或预算耗尽时为 `false`），不返回任何邮箱、AUD、域名、密钥或金额数字。
+- **批处理边界**：GitHub Actions 批处理（`week_precompute.py`、`translate_titles.py`、`daily_fulltext.py`）使用仓库独立凭据与 state 账本运行，不受上述 Worker 在线预算限制。
 
 ## 安全与成本
 - key 只在 Cloudflare 的加密变量里；前端只调用同域 `/api/ql`。
