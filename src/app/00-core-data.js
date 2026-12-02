@@ -918,7 +918,7 @@
     if (SUPPLEMENTAL_LIBRARY.promise) return SUPPLEMENTAL_LIBRARY.promise;
     if (refresh) {
       SUPPLEMENTAL_LIBRARY.cursor = ''; SUPPLEMENTAL_LIBRARY.more = false; SUPPLEMENTAL_LIBRARY.loadedCount = 0;
-      ADDED_LIBRARY.state = 'idle'; ADDED_LIBRARY.cursor = ''; ADDED_LIBRARY.more = false; ADDED_LIBRARY.rank = new Map(); ADDED_LIBRARY.indexComplete = false;
+      if (typeof ADDED_LIBRARY !== 'undefined') { ADDED_LIBRARY.state = 'idle'; ADDED_LIBRARY.cursor = ''; ADDED_LIBRARY.more = false; ADDED_LIBRARY.rank = new Map(); ADDED_LIBRARY.indexComplete = false; }
     }
     SUPPLEMENTAL_LIBRARY.state = 'loading';
     const seenDois = new Set();
