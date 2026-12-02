@@ -42,6 +42,7 @@ def build(output, now):
         row['date'] = (today - dt.timedelta(days=index % 5)).isoformat()
         papers.append({
             **{key: row[key] for key in ('id', 'pmid', 'doi', 'title', 'date')},
+            'titleZh': row.get('titleZh') or f'离线浏览器测试文献 {index}',
             'datePrecision': 'day', 'dateBasis': 'Europe PMC firstPublicationDate',
             'journal': 'Journal of the American Heart Association',
             'url': row['abstractSourceUrl'], 'summary': row['abstract'],
@@ -61,6 +62,7 @@ def build(output, now):
         papers.append({
             'id': f'browser-fixture-{index}', 'doi': doi, 'journal': journal,
             'title': ('AI-ECG' if index % 7 == 1 else 'Cardiology') + f' browser fixture {index}: {design}',
+            'titleZh': f'离线浏览器测试文献 {index}',
             'date': (today - dt.timedelta(days=index % 6)).isoformat(),
             'datePrecision': 'day', 'dateBasis': 'Crossref published-online',
             'url': 'https://example.invalid/' + doi,

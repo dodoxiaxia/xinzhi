@@ -88,9 +88,14 @@ class TextHygieneTests(unittest.TestCase):
         with patch.object(archive_details, 'get', return_value={'message': {'abstract': '<jats:p>JosÃ© &amp;ge;4</jats:p>'}}):
             self.assertEqual(archive_details.crossref_abs('10.1000/example'), 'José ≥4')
 
+    def title_row(self, key, title, date='2026-06-01'):
+        # collect() yields (key, title, date, paper); the paper is what the unusable-title filter reads.
+        return (key, title, date, {'title': title})
+
     def test_translation_dry_run_counts_invalid_cache_without_writing(self):
         cache = {'pmid:123': '心脏�病', 'pmid:456': '阈值 &ge; 4', 'pmid:789': None}
-        titles = [('pmid:123', 'Heart disease'), ('pmid:456', 'Threshold'), ('pmid:321', 'New title')]
+        titles = [self.title_row('pmid:123', 'Heart disease'), self.title_row('pmid:456', 'Threshold'),
+                  self.title_row('pmid:321', 'New title')]
         with patch.object(translate_titles, 'rj', return_value=cache), patch.object(
             translate_titles, 'collect', return_value=titles
         ), patch.object(translate_titles, 'call') as call, patch.object(
@@ -98,17 +103,18 @@ class TextHygieneTests(unittest.TestCase):
         ) as save, patch.object(sys, 'argv', ['translate_titles.py']), patch('builtins.print') as log:
             translate_titles.main()
         self.assertEqual(json.loads(log.call_args.args[0]), {
-            'cached': 1, 'invalid_cached': 2, 'missing': 2, 'calls_needed': 1,
+            'cached': 1, 'invalid_cached': 2, 'missing': 2, 'skipped_unusable': 0, 'calls_needed': 1,
         })
         call.assert_not_called()
         save.assert_not_called()
 
     def test_translation_invalid_and_new_titles_share_one_batch_limit(self):
-        invalid_titles = [(f'pmid:{n}', f'Invalid cached title {n}') for n in range(500)]
-        valid_titles = [('pmid:500', 'Valid title'), ('pmid:501', 'Threshold')]
-        cache = dict.fromkeys((key for key, _ in invalid_titles), '心脏�病')
+        invalid_titles = [self.title_row(f'pmid:{n}', f'Invalid cached title {n}') for n in range(500)]
+        valid_titles = [self.title_row('pmid:500', 'Valid title'), self.title_row('pmid:501', 'Threshold')]
+        cache = dict.fromkeys((key for key, _, _, _ in invalid_titles), '心脏�病')
         cache.update({'pmid:500': '有效标题', 'pmid:501': '阈值 &ge; 4'})
-        titles = valid_titles + [('pmid:502', 'New title')] + invalid_titles
+        # Oldest date puts the new title at the front of the shared batch; invalid rows then follow by key.
+        titles = valid_titles + [self.title_row('pmid:502', 'New title', '2020-01-01')] + invalid_titles
         env = {'XINZHI_LLM_ENDPOINT': 'https://example.invalid', 'XINZHI_LLM_API_KEY': 'test-only', 'XINZHI_LLM_MODEL': 'test-model'}
         args = ['translate_titles.py', '--run', '--limit', '1']
         with patch.object(translate_titles, 'rj', side_effect=[cache.copy(), {}]), patch.object(
@@ -121,10 +127,14 @@ class TextHygieneTests(unittest.TestCase):
             translate_titles.main()
 
         self.assertEqual(call.call_count, 1)
-        self.assertEqual(call.call_args.args[1], ['New title'] + [title for _, title in invalid_titles[:29]])
+        pending = [row for row in titles if row[0] not in ('pmid:500', 'pmid:501')]
+        ordered = sorted(pending, key=lambda row: (row[2] or '9999', row[0]))
+        self.assertEqual(call.call_args.args[1], [row[1] for row in ordered[:30]])
+        self.assertIn('New title', call.call_args.args[1])
+        self.assertEqual(call.call_args.args[1][0], 'New title')
         save.assert_called_once_with(cache | {'pmid:0': '心脏—疾病', 'pmid:502': '新标题'})
         self.assertEqual(json.loads(log.call_args.args[0]), {
-            'translated': 2, 'cached': 4, 'invalid_cached': 499, 'missing': 499,
+            'translated': 2, 'cached': 4, 'invalid_cached': 499, 'skipped_unusable': 0, 'missing': 499,
         })
 
     def test_translation_failed_batch_leaves_old_cache_file_untouched(self):
@@ -133,7 +143,7 @@ class TextHygieneTests(unittest.TestCase):
             original = json.dumps({'pmid:123': '心脏�病', 'pmid:456': '有效标题'}, indent=2).encode('utf-8')
             out.write_bytes(original)
             env = {'XINZHI_LLM_ENDPOINT': 'https://example.invalid', 'XINZHI_LLM_API_KEY': 'test-only', 'XINZHI_LLM_MODEL': 'test-model'}
-            titles = [('pmid:123', 'Heart disease'), ('pmid:456', 'Valid title')]
+            titles = [self.title_row('pmid:123', 'Heart disease'), self.title_row('pmid:456', 'Valid title')]
             args = ['translate_titles.py', '--run', '--limit', '1']
             with patch.object(translate_titles, 'OUT', out), patch.object(
                 translate_titles, 'collect', return_value=titles

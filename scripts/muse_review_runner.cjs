@@ -17,6 +17,7 @@ function reviewLimit(env) {
 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const RELEASE_METHOD = 'dual_parser_title_manual_release', FULL_METHOD = 'dual_parser_all_pages_title_doi';
+const PDF_VERSIONS = ['published', 'accepted', 'proof', 'preprint'];
 function validRelease(release, sha256) {
   return !!release && typeof release === 'object' && !Array.isArray(release) && release.sha256 === sha256
     && typeof release.by === 'string' && Number.isSafeInteger(release.at) && typeof release.reason === 'string'
@@ -86,10 +87,12 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
     catch { proof = {verified:false,pages:0,sha256:task.sha256,bytes:task.bytes,method:task.release ? RELEASE_METHOD : FULL_METHOD}; }
     // The method must match how the verifier was called; a verified manual release must name the one check it skipped, nothing else may.
     const skippedOk = task.release && proof && proof.verified ? JSON.stringify(proof.skipped) === JSON.stringify(['doi_in_fulltext']) : !proof || !Object.hasOwn(proof,'skipped');
+    const version = proof && PDF_VERSIONS.includes(proof.version) ? proof.version : '';
     if (!proof || proof.sha256 !== task.sha256 || proof.bytes !== task.bytes || proof.method !== (task.release ? RELEASE_METHOD : FULL_METHOD) || !skippedOk
-        || typeof proof.verified !== 'boolean' || !Number.isInteger(proof.pages) || proof.pages < 0 || proof.pages > 200 || (proof.verified && proof.pages < 1)) throw new Error('invalid_verification');
+        || typeof proof.verified !== 'boolean' || !Number.isInteger(proof.pages) || proof.pages < 0 || proof.pages > 200 || (proof.verified && proof.pages < 1)
+        || (Object.hasOwn(proof, 'version') && !version)) throw new Error('invalid_verification');
     const reason = !proof.verified && ['invalid_pdf','invalid_identity','identity_mismatch'].includes(proof.reason) ? proof.reason : '';
-    const input = {action:'complete',...identity,result:proof.verified ? 'verified' : 'rejected',sha256:proof.sha256,bytes:proof.bytes,pages:proof.pages,method:proof.method,...(task.release && proof.verified ? {skipped:proof.skipped} : {}),...(reason ? {reason} : {})};
+    const input = {action:'complete',...identity,result:proof.verified ? 'verified' : 'rejected',sha256:proof.sha256,bytes:proof.bytes,pages:proof.pages,method:proof.method,...(version ? {version} : {}),...(task.release && proof.verified ? {skipped:proof.skipped} : {}),...(reason ? {reason} : {})};
     let done;
     for (let retry = 0; retry < 3; retry++) {
       try { done = await call(input); break; }
@@ -97,7 +100,7 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
     }
     if (done.job?.doi !== task.doi || done.job.id !== task.taskId || done.job.state !== (proof.verified ? 'available' : 'review') || done.archive?.complete !== false) throw new Error('invalid_verification');
     processed++;
-    log(JSON.stringify({doi:task.doi,status:done.job.state,pages:proof.pages,archiveComplete:false,...(reason ? {reason} : {})}));
+    log(JSON.stringify({doi:task.doi,status:done.job.state,pages:proof.pages,archiveComplete:false,...(version ? {version} : {}),...(reason ? {reason} : {})}));
   }
   log(JSON.stringify({processed,limit,...(outOfTime ? {stopped:'time_budget'} : {}),scope:'uploaded_originals_only'}));
   return processed;

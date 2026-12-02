@@ -32,7 +32,7 @@ async function helpers() {
   const names = ['safeGet', 'safeSet', 'safeRemove', 'normalizeRequestDoi', 'sanitizeBrowserRequest', 'loadBrowserRequests', 'saveBrowserRequests', 'recordConfirmedRequest', 'syncExistingBrowserRequest', 'exactDoi', 'hamburgFulltextUrl', 'doiTitleKey', 'sameDoiTitle', 'normalizePaper', 'paperText', 'laneOf', 'isCrossAI', 'supplementalPaper',
     'mergeSupplementalPaper', 'exactDoiPapers', 'fulltextConflict', 'acquireDoiUrl', 'doiJobActive', 'mergeDoiJob', 'watchDoiJob', 'ftMaintainerMode', 'fulltextState', 'safeSourceUrl', 'officialArticleUrl', 'fulltextView', 'fulltextStatusHtml', 'fulltextFilterBucket', 'pdfDownloadUrl', 'pdfDownloadLink', 'doiStatusBlock',
     'libraryJson', 'lookupSupplementalDoi', 'loadSupplementalLibrary', 'getFilteredArticles'];
-  vm.runInContext([constant('BROWSER_REQ_KEY'), constant('BROWSER_REQ_MAX'), constant('BROWSER_REQ_MAX_BYTES'), constant('BROWSER_REQ_STATUSES'), constant('FT_STEPS'), constant('FT_FILTERS'), constant('KIND_MAP'), constant('MINOR_RE'), constant('CARDIO_TIERS'), constant('AI_RE'), constant('CARDIO_RE'), ...names.map(fn)].join('\n'), c);
+  vm.runInContext([constant('BROWSER_REQ_KEY'), constant('BROWSER_REQ_MAX'), constant('BROWSER_REQ_MAX_BYTES'), constant('BROWSER_REQ_STATUSES'), constant('FT_STEPS'), constant('FT_VERSION_LABEL'), constant('FT_FILTERS'), constant('KIND_MAP'), constant('MINOR_RE'), constant('CARDIO_TIERS'), constant('AI_RE'), constant('CARDIO_RE'), ...names.map(fn)].join('\n'), c);
   for (const value of ['10.1234/Keep', ' DOI: 10.1234/Keep ', 'https://doi.org/10.1234/Keep', 'https://DX.DOI.ORG/10.1234%2FKeep']) assert.equal(c.exactDoi(value), '10.1234/keep');
   for (const value of ['Kept clinical title', 'article 10.1234/keep', '10.1234', 'https://example.org/10.1234/keep', 'https://doi.org/10.1234/keep?token=x', '10.1234/x script']) assert.equal(c.exactDoi(value), '');
   assert.equal(c.hamburgFulltextUrl('https://doi.org/10.1056/AIe2600236'), 'https://dx-1doi-1org-10039f8q70087.emedien3.sub.uni-hamburg.de/10.1056/aie2600236');
@@ -99,6 +99,28 @@ async function helpers() {
   assert.equal(c.fulltextFilterBucket(releasedPaper), 'ready');
   for (const other of [verifiedPaper, forgedPaper, oddPaper]) assert(!c.pdfDownloadLink(other).includes('人工放行') && !c.fulltextStatusHtml(other, true).includes('人工放行'), other.doi + ' is not labelled');
   assert(c.pdfDownloadLink(verifiedPaper).includes('可下载') && c.fulltextStatusHtml(verifiedPaper, true).includes('全文已核验，可以下载'));
+  assert(!c.pdfDownloadLink(verifiedPaper).includes('ft-version'), 'a verified paper without a version has no label');
+  c.mergeSupplementalPaper({ ...apiPaper('10.1234/proof', 'Proof clinical title', 'available'), fulltextVersion: 'proof' });
+  c.mergeSupplementalPaper({ ...apiPaper('10.1234/accepted', 'Accepted clinical title', 'available'), fulltextVersion: 'accepted' });
+  c.mergeSupplementalPaper({ ...apiPaper('10.1234/preprint', 'Preprint clinical title', 'available'), fulltextVersion: 'preprint' });
+  c.mergeSupplementalPaper({ ...apiPaper('10.1234/vor', 'Published clinical title', 'available'), fulltextVersion: 'published' });
+  c.mergeSupplementalPaper({ ...apiPaper('10.1234/pending-proof', 'Pending proof title', 'pending'), fulltextVersion: 'proof' });
+  const proofPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/proof');
+  const acceptedPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/accepted');
+  const preprintPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/preprint');
+  const vorPaper = c.LIBRARY.papers.find(p => p.doi === '10.1234/vor');
+  const pendingProof = c.LIBRARY.papers.find(p => p.doi === '10.1234/pending-proof');
+  assert.equal(proofPaper.fulltextVersion, 'proof');
+  assert.equal(acceptedPaper.fulltextVersion, 'accepted');
+  assert.equal(preprintPaper.fulltextVersion, 'preprint');
+  assert.equal(vorPaper.fulltextVersion, '', 'the official version is stored without a label');
+  assert.equal(pendingProof.fulltextVersion, '', 'a version label requires a downloadable PDF');
+  for (const html of [c.pdfDownloadLink(proofPaper), c.fulltextStatusHtml(proofPaper, true), c.fulltextStatusHtml(proofPaper, true, true)]) {
+    assert(html.includes('ft-version') && html.includes('校样') && html.includes('下载 PDF'), html);
+  }
+  assert(c.pdfDownloadLink(acceptedPaper).includes('接收稿'));
+  assert(c.fulltextStatusHtml(preprintPaper, true).includes('预印本'));
+  assert(!c.pdfDownloadLink(vorPaper).includes('ft-version') && !c.fulltextStatusHtml(vorPaper, true).includes('正式版'));
   assert.equal(forgedPaper.fulltextVerification, ''); assert.equal(oddPaper.fulltextVerification, '');
   c.mergeDoiJob(pending.doi, { ...job, state: 'queued', stage: 'queued' });
   assert.equal(c.fulltextFilterBucket(pending), 'queued');

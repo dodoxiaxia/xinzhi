@@ -385,6 +385,7 @@
       fulltextStatus: ['available', 'pending', 'review', 'manual_needed'].includes(raw.fulltextStatus) ? raw.fulltextStatus : 'pending',
       // Set only by the server for a paper released through manual hold-review (the DOI-in-full-text check was skipped).
       fulltextVerification: raw.fulltextStatus === 'available' && raw.fulltextVerification === 'manual_release' ? 'manual_release' : '',
+      fulltextVersion: raw.fulltextStatus === 'available' && ['accepted', 'proof', 'preprint'].includes(raw.fulltextVersion) ? raw.fulltextVersion : '',
       basis: '官方题录 · 非全文精读', tags: rawTags, studyDesign: '研究类型待核验', quantitativeMetrics: {}
     };
     normalizePaper(p);

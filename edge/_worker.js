@@ -684,7 +684,7 @@ function libraryPaper(record, expectedDoi = '') {
     url:'https://doi.org/' + encodeURIComponent(input.doi).replace(/%2F/gi, '/'), authors:(Array.isArray(input.authors) ? input.authors : []).map(name => libraryText(name, 200)).filter(Boolean).slice(0, 30),
     date:/^\d{4}(?:-\d{2})?(?:-\d{2})?$/.test(input.date || '') ? input.date : '', datePrecision:['day','month','year'].includes(input.datePrecision) ? input.datePrecision : '',
     dateBasis:libraryText(input.dateBasis || '', 100), ingestedAt:typeof input.ingestedAt === 'string' && !isNaN(Date.parse(input.ingestedAt)) ? input.ingestedAt : '',
-    metadataStatus:LIBRARY_METADATA_STATUSES.includes(input.metadataStatus) ? input.metadataStatus : 'external_bibliography_checked', fulltextStatus:input.fulltextStatus, ...(input.fulltextStatus === 'pending' && input.fulltextReason === 'temporary' ? { fulltextReason:'temporary' } : {}), ...(input.fulltextStatus === 'available' && input.fulltextVerification === 'manual_release' ? { fulltextVerification:'manual_release' } : {}), basis:'官方题录来源关联 · 未做医学全文审阅' };
+    metadataStatus:LIBRARY_METADATA_STATUSES.includes(input.metadataStatus) ? input.metadataStatus : 'external_bibliography_checked', fulltextStatus:input.fulltextStatus, ...(input.fulltextStatus === 'pending' && input.fulltextReason === 'temporary' ? { fulltextReason:'temporary' } : {}), ...(input.fulltextStatus === 'available' && input.fulltextVerification === 'manual_release' ? { fulltextVerification:'manual_release' } : {}), ...(input.fulltextStatus === 'available' && ['accepted','proof','preprint'].includes(input.fulltextVersion) ? { fulltextVersion:input.fulltextVersion } : {}), basis:'官方题录来源关联 · 未做医学全文审阅' };
   return paper;
 }
 async function libraryGet(kv, key) {
@@ -2911,9 +2911,10 @@ async function handleMuseReview(request, env) {
       }
       return json({ok:true,task:null});
     }
-    museTaskInput(input,['action','taskId','doi','leaseId','sha256','bytes','result','pages','method','reason','skipped']);
+    museTaskInput(input,['action','taskId','doi','leaseId','sha256','bytes','result','pages','method','reason','skipped','version']);
     if (!['bytes','complete'].includes(input.action) || (input.action === 'bytes' && Object.keys(input).some(k => !['action','taskId','doi','leaseId'].includes(k)))) libraryFail('muse_bad_request',400);
     if (input.action === 'complete' && Object.hasOwn(input,'reason') && (input.result !== 'rejected' || !['invalid_pdf','invalid_identity','identity_mismatch'].includes(input.reason))) libraryFail('muse_bad_request',400);
+    if (input.action === 'complete' && Object.hasOwn(input,'version') && !['published','accepted','proof','preprint'].includes(input.version)) libraryFail('muse_bad_request',400);
     const job = museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + input.doi),input.doi);
     if (!job || job.id !== input.taskId || job.reviewOwner !== owner || job.reviewLeaseId !== input.leaseId || job.reviewLeaseUntil < Date.now()) libraryFail('muse_stale',409);
     // Only a hold-review release may use the manual-release method, and then a verified result must say exactly which check was skipped.
@@ -2961,8 +2962,13 @@ async function handleMuseReview(request, env) {
     // Only a replacement queued by machineReplaceDecision may overwrite the original that is stored now, and only that exact one.
     const replacing = !!(job.replace && paper && record.pdf && record.pdf.sha256 === job.replace.oldSha256 && paper.fulltextStatus === 'available');
     if (!paper || paper.fulltextStatus === 'review' || (record.pdf && record.pdf.sha256 !== job.sha256 && !replacing)) libraryFail('library_identity',409);
-    if (replacing) await machineReplacePdf(env.QL_KV,record,bytes,'muse_verified');
-    else await librarySave(env.QL_KV,{...paper,fulltextStatus:'available',...(release ? {fulltextVerification:'manual_release'} : {})},{bytes,source:'muse_verified'},'');
+    const labeled = ['accepted','proof','preprint'].includes(input.version);
+    const versioned = Object.hasOwn(input,'version')
+      ? {...paper, ...(labeled ? {fulltextVersion:input.version} : {})}
+      : paper;
+    if (Object.hasOwn(input,'version') && !labeled) delete versioned.fulltextVersion;
+    if (replacing) await machineReplacePdf(env.QL_KV,record,bytes,'muse_verified', Object.hasOwn(input,'version') ? {fulltextVersion:labeled ? input.version : ''} : null);
+    else await librarySave(env.QL_KV,{...versioned,fulltextStatus:'available',...(release ? {fulltextVerification:'manual_release'} : {})},{bytes,source:'muse_verified'},'');
     const saved = await libraryGet(env.QL_KV,LIBRARY_PREFIX + job.doi);
     if (!libraryPaper(saved,job.doi) || saved.pdf?.sha256 !== job.sha256) libraryFail('muse_sync_pending',503);
     await libraryStoredPdf(env.QL_KV,saved);
@@ -2970,6 +2976,7 @@ async function handleMuseReview(request, env) {
     if (job.driveFileId) await libraryPut(env.QL_KV,DRIVE_ARCHIVE_PREFIX + job.sha256,JSON.stringify({version:1,doi:job.doi,sha256:job.sha256,driveFileId:job.driveFileId,source:'muse',archivedAt:Date.now()}));
     const {replace:replaced, supersedes:_supersedes, ...kept} = job;
     const done = {...kept,state:'available',updatedAt:Date.now(),verification:{method:input.method,pages:input.pages,sha256:job.sha256,bytes:job.bytes,
+        ...(input.version ? {version:input.version} : {}),
         ...(release ? {manualRelease:{by:release.by,at:release.at,reason:release.reason,skipped:[...release.skipped]}} : {})},
       ...(replaced ? {replacedFrom:{by:replaced.by,at:replaced.at,oldSha256:replaced.oldSha256,newSha256:replaced.newSha256,verifiedAt:Date.now()}} : {})};
     // The superseded archive was written at museIntake, before this job overwrote library:muse-job:{doi}.
@@ -5383,8 +5390,13 @@ function machineReplaceDecision(job, paper, record, sha256, caller) {
   return {type:'accept',oldSha:record.pdf.sha256};
 }
 // A verified replacement overwrites the stored original; the old blob key stays in KV and the Drive archive keeps the old sha.
-async function machineReplacePdf(kv, record, bytes, source) {
-  const paper = libraryPaper(record, record.paper.doi), checksum = await pdfDigest('SHA-256', bytes), blobKey = 'library:pdf:' + checksum;
+async function machineReplacePdf(kv, record, bytes, source, paperFields = null) {
+  const paper = libraryPaper(record, record.paper.doi);
+  if (paperFields && Object.hasOwn(paperFields, 'fulltextVersion')) {
+    if (paperFields.fulltextVersion) paper.fulltextVersion = paperFields.fulltextVersion;
+    else delete paper.fulltextVersion;
+  }
+  const checksum = await pdfDigest('SHA-256', bytes), blobKey = 'library:pdf:' + checksum;
   await libraryPut(kv, blobKey, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   pdfArchiveQueueBytes(checksum, bytes); // optional R2 copy, written after the response; off unless bound and switched on
   await libraryPut(kv, DRIVE_PENDING_PREFIX + checksum, JSON.stringify({doi:paper.doi}));
