@@ -30,6 +30,16 @@
   const BJ_FMT = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
   let _bj = { t: 0, v: '' };
   function beijingToday() { const n = Date.now(); if (n - _bj.t > 30000) _bj = { t: n, v: BJ_FMT.format(new Date(n)) }; return _bj.v; }
+  function listSort() { return state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort; }
+  // Only /api/library records carry times: when the DOI's full-text job last became available, else when the DOI was catalogued.
+  // Static snapshot papers have neither unless the same DOI and title also come back from /api/library.
+  function libraryAddedAt(p) {
+    const rec = p && DOI_FULLTEXT.get(exactDoi(p.doi));
+    if (!rec || (rec !== p && !sameDoiTitle(p.title, rec.title))) return '';
+    const job = DOI_JOBS.get(rec.doi);
+    return (rec.fulltextStatus === 'available' && job && job.state === 'available' && job.updatedAt) || rec.ingestedAt || '';
+  }
+  function libraryAddedDay(p) { const t = libraryAddedAt(p); return t ? BJ_FMT.format(new Date(t)) : ''; }
   function safeSourceUrl(p) {
     const val=p.url || (p.doi?'https://doi.org/'+p.doi:'');
     try { const u=new URL(val); return ['https:','http:'].includes(u.protocol)?u.href:''; } catch(e){return '';}
@@ -398,7 +408,7 @@
       }
       set('tagmode', !topicUncat && state.tagMode === 'all' ? 'all' : '', '');
       set('lane', usesLane() ? state.lane : '', 'core');
-      set('sort', state.sort, 'date-desc');
+      set('sort', listSort(), 'date-desc');
       set('range', state.range, defaultRange(state.mode));
       set('minor', state.minor ? '1' : '', '');
       set('reading', usesLane()?state.reading:'', '');
@@ -711,17 +721,23 @@
     // The comparator runs O(n log n) times; rank each paper once.
     const ranks = new Map();
     const rank = p => { let r = ranks.get(p); if (r === undefined) ranks.set(p, r = richRank(p)); return r; };
+    const sort = listSort();
     let jLatest = null;
-    if (!curated && state.sort === 'journal-date') {
+    if (!curated && sort === 'journal-date') {
       jLatest = new Map();
       arr.forEach(p => { const j = jn(p); if ((p.date || '') > (jLatest.get(j) || '')) jLatest.set(j, p.date || ''); });
     }
+    const added = sort === 'added-desc' ? new Map(arr.map(p => [p, Date.parse(libraryAddedAt(p)) || 0])) : null;
     return arr.sort((a, b) => {
       if (curated) {
         const c = publishedDate(b).localeCompare(publishedDate(a));
         if (c) return c;
       }
-      if (state.sort === 'smart') {
+      if (added) {
+        const d = added.get(b) - added.get(a);
+        if (d) return d;
+      }
+      if (sort === 'smart') {
         const d = rank(b) - rank(a);
         if (d) return d;
       }
@@ -731,7 +747,7 @@
       }
       const da = (a.date || '').slice(0, 10), db = (b.date || '').slice(0, 10);
       if (!da || !db) return da ? -1 : db ? 1 : 0;
-      if (state.sort === 'date-asc') return da.localeCompare(db) || rank(b) - rank(a);
+      if (sort === 'date-asc') return da.localeCompare(db) || rank(b) - rank(a);
       return db.localeCompare(da) || rank(b) - rank(a);
     });
   }

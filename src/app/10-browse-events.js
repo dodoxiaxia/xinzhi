@@ -333,7 +333,7 @@
   // Sort Selector
   const sortSelect = $('#sortSelector');
   if (sortSelect) {
-    sortSelect.value = state.sort;
+    sortSelect.value = listSort();
     sortSelect.addEventListener('change', e => {
       state.sort = e.target.value; state.page=1;
       renderStream();
@@ -791,7 +791,7 @@
     URL_STATE_KEYS.forEach(k => { state[k] = next[k]; });
     if (typeof entry.journalTierLegacy === 'boolean') state.journalTierLegacy = entry.journalTierLegacy;
     if (searchInput) searchInput.value = state.search;
-    if (sortSelect) sortSelect.value = state.sort;
+    if (sortSelect) sortSelect.value = listSort();
     $('#viewCardsBtn')?.classList.toggle('active', state.viewMode === 'cards');
     $('#viewCompactBtn')?.classList.toggle('active', state.viewMode === 'compact');
     syncSearchPanel();

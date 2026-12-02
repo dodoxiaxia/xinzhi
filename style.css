@@ -1053,7 +1053,7 @@ html { scroll-padding-top: calc(var(--sticky-header-h, var(--header-h)) + var(--
 html[data-style="a"] .article-card .btn-sm.btn-primary { background: transparent; color: var(--accent); border-color: var(--accent); }
 html[data-style="a"] .article-card .btn-sm.btn-primary:hover { background: var(--accent); color: var(--on-accent); }
 .drawer-body details[data-journal-metrics-details], .drawer-body .journal-metric-details { margin-bottom: 8px; }
-.radar-archive-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--text-secondary); background: var(--bg-secondary); border-radius: 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.radar-archive-note, .added-sort-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--text-secondary); background: var(--bg-secondary); border-radius: 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 @media (max-width: 1000px) {
   /* The header tabs already name each column; topics become one swipeable row. */
   .stream-rail .home-intro { display: none; }
@@ -1565,6 +1565,7 @@ body:has(aside.sidebar.open) { overflow: hidden; }
 .list-head { gap: 0 8px; }
 .list-head .stream-controls, .list-head .stream-controls .ai-digest { gap: 0; }
 .list-head .sort-select { padding: 0 14px 0 2px; background-position: right 2px center; background-size: 10px; text-overflow: clip; }
+.list-head .sort-select:has(option[value="added-desc"]:checked) { max-width: 10em; }
 .list-head .view-toggle-btn { padding: 0 5px; }
 @media (max-width: 720px) { .list-head .view-toggle-btn { min-width: 40px; } .list-head .stream-controls .ai-digest.digest-idle .btn-sm { padding: 0 2px !important; } }
 .panel-group[hidden] { display: none; }

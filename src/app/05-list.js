@@ -112,6 +112,12 @@
     }
     return '';
   }
+  function addedSortNotice() {
+    if (state.mode !== 'library' || listSort() !== 'added-desc' || exactDoi(state.search)) return '';
+    const pending = SUPPLEMENTAL_LIBRARY.state === 'loading' || (SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete');
+    return '<p class="added-sort-note" role="status">按全文最近一次变为可下载的时间排序，尚不可下载的按题录入库时间；公开题录快照中没有入库时间记录的文献排在最后。'
+      + (pending ? `正在加载全部补录文献以完成排序（已加载 ${SUPPLEMENTAL_LIBRARY.loadedCount || 0} 条）…` : '') + '</p>';
+  }
   function renderDoiStream(doi, streamEl, loadMoreBtn) {
     if (DEFERRED && !partsReady('feeds', 'library', 'quicklooks', 'radar')) {
       ['#aiDigest', '#modeNote', '#laneBar', '#rangeBar', '#ftBar', '#curatedDayBar', '#sortSelector'].forEach(selector => { const el = $(selector); if (el) el.hidden = true; });
@@ -191,7 +197,14 @@
     syncToolRowVisibility();
     renderCuratedDayBar();
     renderMoreFilters();
-    { const ss = $('#sortSelector'); if (ss) { ss.hidden = state.mode === 'curated'; ss.value = state.sort; } }
+    { const ss = $('#sortSelector'); if (ss) {
+      const added = ss.querySelector('option[value="added-desc"]');
+      if (added) added.hidden = added.disabled = state.mode !== 'library';
+      ss.hidden = state.mode === 'curated'; ss.value = listSort();
+    } }
+    const addedSort = listSort() === 'added-desc';
+    // The catalogue API pages by DOI, not by time, so this order is only complete once every page is in.
+    if (addedSort && SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete' && !SUPPLEMENTAL_LIBRARY.promise) loadSupplementalLibrary();
     syncUrl();
 
     if (filtered.length === 0) {
@@ -204,13 +217,15 @@
     const pageLen = state.viewMode === 'compact' ? 50 : state.pageSize;
     const visibleItems = filtered.slice(0, state.page * pageLen);
 
-    const groupBy = state.mode === 'curated' ? null : (state.sort === 'journal-date' ? 'journal' : (state.sort === 'date-asc' || state.sort === 'date-desc') ? 'date' : null);
+    const sort = listSort();
+    const groupBy = state.mode === 'curated' ? null : (sort === 'journal-date' ? 'journal' : addedSort ? 'added' : (sort === 'date-asc' || sort === 'date-desc') ? 'date' : null);
     if (groupBy && state.mode !== 'curated') {
       const maxD = maxDate();
       const recentCut = maxD ? (() => { const d = new Date(maxD.slice(0, 10) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 45); return d.toISOString().slice(0, 10); })() : '';
       const currentMonth = beijingToday().slice(0, 7);
       const keyOf = p => {
         if (groupBy === 'journal') return p.cleanJournal || p.journal || '未标注期刊';
+        if (groupBy === 'added') { const day = libraryAddedDay(p); return day ? day + ' 可下载/入库' : '入库时间未记录'; }
         const month = (p.date || '').slice(0, 7);
         if (datePrecision(p) === 'month') {
           return month > currentMonth ? `即将出版 · ${month} 刊期` : `${month} · 刊期（日未核验）`;
@@ -254,7 +269,7 @@
     }
 
     if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
-    { const note = radarArchiveNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
+    { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;
     }

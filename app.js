@@ -380,7 +380,7 @@
       date: typeof raw.date === 'string' && /^\d{4}(?:-\d{2})?(?:-\d{2})?$/.test(raw.date) ? raw.date : '',
       dateBasis: typeof raw.dateBasis === 'string' ? raw.dateBasis.slice(0, 160) : '发表日期未知',
       datePrecision: ['day', 'month', 'year'].includes(raw.datePrecision) ? raw.datePrecision : 'unknown',
-      url: 'https://doi.org/' + doi, ingestedAt: typeof raw.ingestedAt === 'string' ? raw.ingestedAt.slice(0, 60) : '',
+      url: 'https://doi.org/' + doi, ingestedAt: typeof raw.ingestedAt === 'string' && raw.ingestedAt.length <= 60 && Number.isFinite(Date.parse(raw.ingestedAt)) ? raw.ingestedAt : '',
       metadataStatus: 'external_bibliography_checked',
       fulltextStatus: ['available', 'pending', 'review', 'manual_needed'].includes(raw.fulltextStatus) ? raw.fulltextStatus : 'pending',
       // Set only by the server for a paper released through manual hold-review (the DOI-in-full-text check was skipped).
@@ -459,7 +459,7 @@
     DOI_JOBS.set(doi, { id: raw.id, doi, state: raw.state, stage,
       message: typeof raw.message === 'string' ? raw.message.slice(0, 500) : '',
       verificationMode: ['immediate', 'hourly'].includes(raw.verificationMode) ? raw.verificationMode : '',
-      verificationExpectedAt: iso(raw.verificationExpectedAt), nextVerificationAt: iso(raw.nextVerificationAt),
+      verificationExpectedAt: iso(raw.verificationExpectedAt), nextVerificationAt: iso(raw.nextVerificationAt), updatedAt: iso(raw.updatedAt),
       sourceKind: ['reader_upload', 'open_access', 'download'].includes(raw.sourceKind) ? raw.sourceKind : '',
       reason: typeof raw.reason === 'string' && /^[a-z_]{1,40}$/.test(raw.reason) ? raw.reason : '',
       nextCheckSeconds: Number.isInteger(raw.nextCheckSeconds) && raw.nextCheckSeconds >= 15 && raw.nextCheckSeconds <= 120 ? raw.nextCheckSeconds : 15 });
@@ -1646,7 +1646,7 @@
       topicUnclassified: topicState.topicUnclassified,
       tagMode: normalizeTagMode(topicState.topicUnclassified ? null : params.get('tagmode')),
       lane: params.get('lane') || 'core',
-      sort: ['smart', 'date-desc', 'date-asc', 'journal-date'].includes(params.get('sort')) ? params.get('sort') : 'date-desc',
+      sort: ['smart', 'date-desc', 'date-asc', 'journal-date', 'added-desc'].includes(params.get('sort')) ? params.get('sort') : 'date-desc',
       range: ['7', '14', '30', '90', '365', 'all'].includes(params.get('range')) ? params.get('range') : defaultRange(mode),
       minor: params.get('minor') === '1',
       reading: ['abstract', 'guide', 'quicklook'].includes(params.get('reading')) ? params.get('reading') : '',
@@ -2441,6 +2441,16 @@
   const BJ_FMT = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
   let _bj = { t: 0, v: '' };
   function beijingToday() { const n = Date.now(); if (n - _bj.t > 30000) _bj = { t: n, v: BJ_FMT.format(new Date(n)) }; return _bj.v; }
+  function listSort() { return state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort; }
+  // Only /api/library records carry times: when the DOI's full-text job last became available, else when the DOI was catalogued.
+  // Static snapshot papers have neither unless the same DOI and title also come back from /api/library.
+  function libraryAddedAt(p) {
+    const rec = p && DOI_FULLTEXT.get(exactDoi(p.doi));
+    if (!rec || (rec !== p && !sameDoiTitle(p.title, rec.title))) return '';
+    const job = DOI_JOBS.get(rec.doi);
+    return (rec.fulltextStatus === 'available' && job && job.state === 'available' && job.updatedAt) || rec.ingestedAt || '';
+  }
+  function libraryAddedDay(p) { const t = libraryAddedAt(p); return t ? BJ_FMT.format(new Date(t)) : ''; }
   function safeSourceUrl(p) {
     const val=p.url || (p.doi?'https://doi.org/'+p.doi:'');
     try { const u=new URL(val); return ['https:','http:'].includes(u.protocol)?u.href:''; } catch(e){return '';}
@@ -2809,7 +2819,7 @@
       }
       set('tagmode', !topicUncat && state.tagMode === 'all' ? 'all' : '', '');
       set('lane', usesLane() ? state.lane : '', 'core');
-      set('sort', state.sort, 'date-desc');
+      set('sort', listSort(), 'date-desc');
       set('range', state.range, defaultRange(state.mode));
       set('minor', state.minor ? '1' : '', '');
       set('reading', usesLane()?state.reading:'', '');
@@ -3122,17 +3132,23 @@
     // The comparator runs O(n log n) times; rank each paper once.
     const ranks = new Map();
     const rank = p => { let r = ranks.get(p); if (r === undefined) ranks.set(p, r = richRank(p)); return r; };
+    const sort = listSort();
     let jLatest = null;
-    if (!curated && state.sort === 'journal-date') {
+    if (!curated && sort === 'journal-date') {
       jLatest = new Map();
       arr.forEach(p => { const j = jn(p); if ((p.date || '') > (jLatest.get(j) || '')) jLatest.set(j, p.date || ''); });
     }
+    const added = sort === 'added-desc' ? new Map(arr.map(p => [p, Date.parse(libraryAddedAt(p)) || 0])) : null;
     return arr.sort((a, b) => {
       if (curated) {
         const c = publishedDate(b).localeCompare(publishedDate(a));
         if (c) return c;
       }
-      if (state.sort === 'smart') {
+      if (added) {
+        const d = added.get(b) - added.get(a);
+        if (d) return d;
+      }
+      if (sort === 'smart') {
         const d = rank(b) - rank(a);
         if (d) return d;
       }
@@ -3142,7 +3158,7 @@
       }
       const da = (a.date || '').slice(0, 10), db = (b.date || '').slice(0, 10);
       if (!da || !db) return da ? -1 : db ? 1 : 0;
-      if (state.sort === 'date-asc') return da.localeCompare(db) || rank(b) - rank(a);
+      if (sort === 'date-asc') return da.localeCompare(db) || rank(b) - rank(a);
       return db.localeCompare(da) || rank(b) - rank(a);
     });
   }
@@ -3511,6 +3527,12 @@
     }
     return '';
   }
+  function addedSortNotice() {
+    if (state.mode !== 'library' || listSort() !== 'added-desc' || exactDoi(state.search)) return '';
+    const pending = SUPPLEMENTAL_LIBRARY.state === 'loading' || (SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete');
+    return '<p class="added-sort-note" role="status">按全文最近一次变为可下载的时间排序，尚不可下载的按题录入库时间；公开题录快照中没有入库时间记录的文献排在最后。'
+      + (pending ? `正在加载全部补录文献以完成排序（已加载 ${SUPPLEMENTAL_LIBRARY.loadedCount || 0} 条）…` : '') + '</p>';
+  }
   function renderDoiStream(doi, streamEl, loadMoreBtn) {
     if (DEFERRED && !partsReady('feeds', 'library', 'quicklooks', 'radar')) {
       ['#aiDigest', '#modeNote', '#laneBar', '#rangeBar', '#ftBar', '#curatedDayBar', '#sortSelector'].forEach(selector => { const el = $(selector); if (el) el.hidden = true; });
@@ -3590,7 +3612,14 @@
     syncToolRowVisibility();
     renderCuratedDayBar();
     renderMoreFilters();
-    { const ss = $('#sortSelector'); if (ss) { ss.hidden = state.mode === 'curated'; ss.value = state.sort; } }
+    { const ss = $('#sortSelector'); if (ss) {
+      const added = ss.querySelector('option[value="added-desc"]');
+      if (added) added.hidden = added.disabled = state.mode !== 'library';
+      ss.hidden = state.mode === 'curated'; ss.value = listSort();
+    } }
+    const addedSort = listSort() === 'added-desc';
+    // The catalogue API pages by DOI, not by time, so this order is only complete once every page is in.
+    if (addedSort && SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete' && !SUPPLEMENTAL_LIBRARY.promise) loadSupplementalLibrary();
     syncUrl();
 
     if (filtered.length === 0) {
@@ -3603,13 +3632,15 @@
     const pageLen = state.viewMode === 'compact' ? 50 : state.pageSize;
     const visibleItems = filtered.slice(0, state.page * pageLen);
 
-    const groupBy = state.mode === 'curated' ? null : (state.sort === 'journal-date' ? 'journal' : (state.sort === 'date-asc' || state.sort === 'date-desc') ? 'date' : null);
+    const sort = listSort();
+    const groupBy = state.mode === 'curated' ? null : (sort === 'journal-date' ? 'journal' : addedSort ? 'added' : (sort === 'date-asc' || sort === 'date-desc') ? 'date' : null);
     if (groupBy && state.mode !== 'curated') {
       const maxD = maxDate();
       const recentCut = maxD ? (() => { const d = new Date(maxD.slice(0, 10) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 45); return d.toISOString().slice(0, 10); })() : '';
       const currentMonth = beijingToday().slice(0, 7);
       const keyOf = p => {
         if (groupBy === 'journal') return p.cleanJournal || p.journal || '未标注期刊';
+        if (groupBy === 'added') { const day = libraryAddedDay(p); return day ? day + ' 可下载/入库' : '入库时间未记录'; }
         const month = (p.date || '').slice(0, 7);
         if (datePrecision(p) === 'month') {
           return month > currentMonth ? `即将出版 · ${month} 刊期` : `${month} · 刊期（日未核验）`;
@@ -3653,7 +3684,7 @@
     }
 
     if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
-    { const note = radarArchiveNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
+    { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;
     }
@@ -7048,7 +7079,7 @@
   // Sort Selector
   const sortSelect = $('#sortSelector');
   if (sortSelect) {
-    sortSelect.value = state.sort;
+    sortSelect.value = listSort();
     sortSelect.addEventListener('change', e => {
       state.sort = e.target.value; state.page=1;
       renderStream();
@@ -7506,7 +7537,7 @@
     URL_STATE_KEYS.forEach(k => { state[k] = next[k]; });
     if (typeof entry.journalTierLegacy === 'boolean') state.journalTierLegacy = entry.journalTierLegacy;
     if (searchInput) searchInput.value = state.search;
-    if (sortSelect) sortSelect.value = state.sort;
+    if (sortSelect) sortSelect.value = listSort();
     $('#viewCardsBtn')?.classList.toggle('active', state.viewMode === 'cards');
     $('#viewCompactBtn')?.classList.toggle('active', state.viewMode === 'compact');
     syncSearchPanel();

@@ -42,7 +42,8 @@
 
 <details><summary>入口操作与备注</summary>
 
-- **curated-card**：`[]`；重复卡片检查首张；随数据更新
+- **curated-card**：`[]`；重复卡片检查首张；随数据更新；列表题名最多两行省略，不设单独展开控件
+- **curated-read**：`[]`；打开阅读面板查看完整题名
 - **curated-reset-empty**：`[{"goto":"/?mode=curated&q=feature-map-no-match-zzzz"}]`
 
 </details>
@@ -100,11 +101,12 @@
 
 <details><summary>入口操作与备注</summary>
 
+- **weekly-board**：`[]`；周榜标题最多两行省略，打开阅读面板查看完整题名
 - **reading-pane-small**：`[{"click":"#weeklyPaneReadingTab"}]`；桌面并列展示；窄屏切换页签
 - **daily-reading-small**：`[{"click":"#weeklyPaneReadingTab"}]`；桌面并列展示；窄屏切换页签
 - **reading-demo-small**：`[{"click":"#weeklyPaneReadingTab"}]`；桌面并列展示；窄屏切换页签
 - **deepreader-small**：`[{"click":"#weeklyPaneReadingTab"},{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
-- **deepreadertitle-small**：`[{"click":"#weeklyPaneReadingTab"},{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
+- **deepreadertitle-small**：`[{"click":"#weeklyPaneReadingTab"},{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`；完整显示题名并允许换行
 - **deepreaderbody-small**：`[{"click":"#weeklyPaneReadingTab"},{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
 - **deepreadertoc-small**：`[{"click":"#weeklyPaneReadingTab"},{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
 - **deepreaderclose-small**：`[{"click":"#weeklyPaneReadingTab"},{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
@@ -113,7 +115,7 @@
 - **daily-reading-wide**：`[]`；桌面并列展示；窄屏切换页签
 - **reading-demo-wide**：`[]`；桌面并列展示；窄屏切换页签
 - **deepreader-wide**：`[{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
-- **deepreadertitle-wide**：`[{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
+- **deepreadertitle-wide**：`[{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`；完整显示题名并允许换行
 - **deepreaderbody-wide**：`[{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
 - **deepreadertoc-wide**：`[{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
 - **deepreaderclose-wide**：`[{"click":"[data-reading-id=\"demo-tailored-af\"]"},{"wait":"#deepReaderToc [data-toc-target]"}]`
@@ -185,7 +187,8 @@
 
 <details><summary>入口操作与备注</summary>
 
-- **candidates-card**：`[]`；重复卡片检查首张；随数据更新
+- **candidates-card**：`[]`；重复卡片检查首张；随数据更新；列表题名最多两行省略，不设单独展开控件
+- **candidates-read**：`[]`；打开阅读面板查看完整题名
 - **candidates-clear-empty-source**：`[{"goto":"/?mode=candidates&pub=AHA%20(Circulation)&q=feature-map-no-match-zzzz"}]`；清除来源等筛选条件，保留搜索关键词。
 - **candidates-reset-empty**：`[{"goto":"/?mode=candidates&q=feature-map-no-match-zzzz"}]`
 - **candidates-topic-badge**：`[{"goto":"/?mode=candidates&lane=all&view=cards&tag=%23%E6%88%BF%E9%A2%A4%2F%E7%94%B5%E7%94%9F%E7%90%86"}]`；与文献库、每日精选共用。点徽标切换主题；已选高亮，无标签时不显示
@@ -261,6 +264,7 @@
 | library-sort-date-asc | 最早在前 | `#sortSelector option[value="date-asc"]` | attached | [{"select":["#sortSelector","date-asc"]}] |
 | library-sort-journal-date | 按期刊分组 | `#sortSelector option[value="journal-date"]` | attached | [{"select":["#sortSelector","journal-date"]}] |
 | library-sort-smart | 导读与摘要优先 | `#sortSelector option[value="smart"]` | attached | [{"select":["#sortSelector","smart"]}] |
+| library-sort-added-desc | 最近可下载/入库 | `.added-sort-note` | visible | [{"select":["#sortSelector","added-desc"]}] |
 | library-compact | 紧凑列表 | `.compact-row` | visible | [{"click":"#viewCompactBtn"}] |
 | library-cards | 详细卡片 | `.article-card` | visible | [{"click":"#viewCompactBtn"},{"click":"#viewCardsBtn"}] |
 | library-empty | 没有匹配文献 | `.empty-state` | visible | [{"goto":"/?mode=library&q=feature-map-no-match-zzzz"}] |
@@ -276,7 +280,8 @@
 
 <details><summary>入口操作与备注</summary>
 
-- **library-card**：`[]`；重复卡片检查首张；随数据更新
+- **library-card**：`[]`；重复卡片检查首张；随数据更新；列表题名最多两行省略，不设单独展开控件
+- **library-read**：`[]`；打开阅读面板查看完整题名
 - **library-reset-empty**：`[{"goto":"/?mode=library&q=feature-map-no-match-zzzz"}]`
 - **library-topic-match**：`[{"click":"[data-qf=\"topic\"]"}]`；未分类时禁用
 - **library-topic-groups**：`[{"click":"[data-qf=\"topic\"]"}]`；临床亚专科、检查与手段、AI 与数字医学，额外标签列于其他
