@@ -130,5 +130,60 @@ const job = h => JSON.parse(h.values.get('library:muse-job:' + doi));
   lag = await lagging('schedule',1);
   assert.deepEqual([lag.processed,lag.waits.length],[0,0],'the scheduled run exits at once; it must never hold a runner');
 
+  // Batch size: 20 per run by default (MUSE_REVIEW_MAX_TASKS overrides, 1–50), and no new claim after the time budget,
+  // so the review loop plus the index audit stay inside the workflow's 20-minute timeout.
+  const crypto = require('crypto');
+  const batch = ({queued, event = 'schedule', extra = {}, verifyMs = 0, arrivals = null}) => {
+    let clock = 0, made = 0, claims = 0, polls = 0; const queue = [], logs = [];
+    const addTask = () => {
+      const bytes = Buffer.from('%PDF-1.7\nSynthetic batch ' + made + '\n' + 'x'.repeat(52000) + '\n%%EOF\n');
+      queue.push({taskId:crypto.randomUUID(),leaseId:crypto.randomUUID(),doi:'10.5555/batch.' + made++,title:'Synthetic batch paper',sha256:crypto.createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length,raw:bytes});
+    };
+    for (let i = 0; i < queued; i++) addTask();
+    const leased = new Map();
+    const http = async (url,init) => {
+      if (new URL(url).hostname === 'unit.actions.githubusercontent.com') return Response.json({value:'synthetic.oidc.token'});
+      if (init.method === 'GET') return Response.json({ok:false,error:'muse_bad_request',protocolVersion:3},{status:405});
+      const input = JSON.parse(init.body);
+      if (input.action === 'claim' || input.action === 'recheck') {
+        claims++;
+        const next = queue.shift(); if (!next) return Response.json({ok:true,task:null});
+        leased.set(next.taskId,next); const {raw,...task} = next; return Response.json({ok:true,task});
+      }
+      const task = leased.get(input.taskId);
+      if (input.action === 'bytes') return new Response(task.raw,{headers:{'content-type':'application/pdf'}});
+      return Response.json({ok:true,job:{doi:task.doi,id:task.taskId,state:'available'},archive:{complete:false}});
+    };
+    const env = {GITHUB_EVENT_NAME:event,ACTIONS_ID_TOKEN_REQUEST_URL:'https://unit.actions.githubusercontent.com/token',ACTIONS_ID_TOKEN_REQUEST_TOKEN:'synthetic-runtime-token',...extra};
+    const verify = async (bytes,t) => { clock += verifyMs; return {verified:true,pages:3,method:'dual_parser_all_pages_title_doi',sha256:t.sha256,bytes:t.bytes}; };
+    const wait = async ms => { clock += ms; if (ms === 15000 && arrivals && ++polls % arrivals === 0) addTask(); };
+    return runReview(env,http,verify,x => logs.push(x),wait,() => clock).then(processed => ({processed,claims,left:queue.length,clock,summary:JSON.parse(logs.at(-1))}));
+  };
+  let run = await batch({queued:30});
+  assert.deepEqual([run.processed,run.claims,run.left],[20,20,10],'a run takes 20 originals by default and leaves the rest for the next run');
+  assert.deepEqual(run.summary,{processed:20,limit:20,scope:'uploaded_originals_only'});
+  run = await batch({queued:12});
+  assert.deepEqual([run.processed,run.claims,run.left],[12,13,0],'a short backlog is drained and the run ends on the first empty claim');
+  run = await batch({queued:30,extra:{MUSE_REVIEW_MAX_TASKS:' 7 '}});
+  assert.deepEqual([run.processed,run.summary.limit,run.left],[7,7,23],'MUSE_REVIEW_MAX_TASKS sets the batch size');
+  run = await batch({queued:60,extra:{MUSE_REVIEW_MAX_TASKS:'50'}});
+  assert.equal(run.processed,50,'50 is the largest accepted batch');
+  run = await batch({queued:30,extra:{MUSE_REVIEW_MAX_TASKS:''}});
+  assert.equal(run.processed,20,'an empty value means the default');
+  for (const bad of ['0','51','100','-1','5.5','abc','1e1','20 papers'])
+    await assert.rejects(runReview({GITHUB_EVENT_NAME:'schedule',MUSE_REVIEW_MAX_TASKS:bad},async () => { throw new Error('unexpected network'); }),/invalid_review_limit/,bad);
+  // Slow originals: at 70 s each the 6-minute claim budget stops the run after 6, not 20.
+  run = await batch({queued:30,verifyMs:70000});
+  assert.deepEqual([run.processed,run.claims,run.summary.stopped],[6,6,'time_budget'],'no new claim once the budget is spent');
+  assert(run.clock < 360000 + 70000,'the last claim started inside the budget');
+  // A dispatched run waits for follow-up uploads; uploads trickling in every few polls must not keep it past the budget.
+  run = await batch({queued:1,event:'workflow_dispatch',arrivals:4});
+  assert.equal(run.summary.stopped,'time_budget'); assert(run.processed > 1 && run.processed < 20); assert(run.clock <= 360000 + 15000,'the patient wait also ends at the budget');
+  run = await batch({queued:3,event:'workflow_dispatch'});
+  assert.deepEqual([run.processed,run.summary.stopped],[3,undefined],'without trickling uploads the patient wait still ends after nine idle polls');
+  // A single-DOI recheck stays a one-paper run whatever the batch setting.
+  run = await batch({queued:5,event:'workflow_dispatch',extra:{MUSE_REVIEW_MAX_TASKS:'50',MUSE_RECHECK_DOI:'10.5555/batch.0'}});
+  assert.deepEqual([run.processed,run.claims,run.summary.limit],[1,1,1]);
+
   console.log('Muse reader upload, open-access first and six-day queue window passed');
 })().catch(error => {console.error(error);process.exitCode = 1;}).then(() => { require('./test_oa_identity_guard.cjs'); require('./test_muse_legacy_switch.cjs'); require('./test_r2_archive.cjs'); require('./test_edge_metrics.cjs'); require('./test_d1_shadow.cjs'); require('./test_d1_backfill.cjs'); require('./test_download_notify.cjs'); }); // run after this file

@@ -24,7 +24,12 @@ class MuseWorkflowBoundaries(unittest.TestCase):
         self.assertIn('recheck_doi:', text)
         self.assertIn('MUSE_RECHECK_DOI:', text)
         self.assertIn("env.GITHUB_EVENT_NAME !== 'workflow_dispatch'", runner)
-        self.assertIn("recheckDoi ? 1 : 5", runner)
+        self.assertIn("const limit = recheckDoi ? 1 : reviewLimit(env)", runner)
+        self.assertIn("REVIEW_MAX_TASKS_DEFAULT = 20", runner)
+        self.assertIn("CLAIM_BUDGET_MS = 360000", runner)
+        timeout = int(re.search(r'timeout-minutes: (\d+)', text).group(1))
+        # Claim budget + one slow original (90 s verifier timeout) + the index audit (up to ~8 min observed) must fit the job.
+        self.assertLessEqual(360 + 90 + 8 * 60 + 60, timeout * 60)
         worker = (ROOT / 'edge/_worker.js').read_text()
         self.assertIn("events:['workflow_dispatch']", worker)
 

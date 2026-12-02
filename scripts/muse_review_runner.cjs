@@ -5,6 +5,15 @@ const fs = require('fs/promises'),path = require('path'),os = require('os'),cryp
 const {promisify} = require('util'),execFile = promisify(require('child_process').execFile);
 const ENDPOINT = 'https://learn.dryz.info/api/muse/review';
 const CLAIM_IDLE_POLLS = 9, CLAIM_IDLE_MS = 15000;
+// muse-review.yml gives the job 20 minutes and the index audit after this loop has needed up to ~8 of them.
+// No new claim starts after CLAIM_BUDGET_MS, whatever MUSE_REVIEW_MAX_TASKS says; an unfinished lease expires and the next run takes it.
+const REVIEW_MAX_TASKS_DEFAULT = 20, REVIEW_MAX_TASKS_CEILING = 50, CLAIM_BUDGET_MS = 360000;
+function reviewLimit(env) {
+  const raw = typeof env.MUSE_REVIEW_MAX_TASKS === 'string' ? env.MUSE_REVIEW_MAX_TASKS.trim() : '';
+  if (!raw) return REVIEW_MAX_TASKS_DEFAULT;
+  if (!/^\d{1,3}$/.test(raw) || Number(raw) < 1 || Number(raw) > REVIEW_MAX_TASKS_CEILING) throw new Error('invalid_review_limit');
+  return Number(raw);
+}
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const RELEASE_METHOD = 'dual_parser_title_manual_release', FULL_METHOD = 'dual_parser_all_pages_title_doi';
 function validRelease(release, sha256) {
@@ -24,11 +33,13 @@ async function verifyOriginal(bytes, task) {
     return JSON.parse(result.stdout);
   } finally { await fs.rm(directory,{recursive:true,force:true}); }
 }
-async function runReview(env = process.env, http = fetch, verify = verifyOriginal, log = console.log, wait = ms => new Promise(r => setTimeout(r,ms))) {
+async function runReview(env = process.env, http = fetch, verify = verifyOriginal, log = console.log, wait = ms => new Promise(r => setTimeout(r,ms)), now = Date.now) {
   const recheckDoi = typeof env.MUSE_RECHECK_DOI === 'string' ? env.MUSE_RECHECK_DOI.trim().toLowerCase() : '';
   if (env.MUSE_RECHECK_DOI && (typeof env.MUSE_RECHECK_DOI !== 'string' || env.GITHUB_EVENT_NAME !== 'workflow_dispatch'
       || !/^10\.\d{4,9}\/[\x21-\x7e]{1,200}$/.test(recheckDoi) || /[<>?#@\\]/.test(recheckDoi))) throw new Error('invalid_recheck');
+  const limit = recheckDoi ? 1 : reviewLimit(env);
   await ready(ENDPOINT,'muse_bad_request',http,wait);
+  const started = now();
   const call = async (input, binary = false) => {
     const token = await identityToken(env,http,ENDPOINT);
     const response = await http(ENDPOINT,{method:'POST',redirect:'error',signal:AbortSignal.timeout(90000),
@@ -46,14 +57,15 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
     if (binary) throw new Error('invalid_candidate');
     return body;
   };
-  let processed = 0, idle = 0;
+  let processed = 0, idle = 0, outOfTime = false;
   // A run the website dispatches right after an upload can start before Cloudflare KV shows the new
   // candidate (list and read are eventually consistent), so it used to find nothing and exit while
   // the upload waited for the late hourly schedule. A dispatched run therefore keeps asking for
   // about two minutes after the last candidate; the website coalesces dispatches inside 60 seconds,
   // so every upload falls inside some run's window. Scheduled and recheck runs never wait.
   const patient = !recheckDoi && env.GITHUB_EVENT_NAME === 'workflow_dispatch';
-  for (let n = 0; n < (recheckDoi ? 1 : 5); n++) {
+  for (let n = 0; n < limit; n++) {
+    if (now() - started >= CLAIM_BUDGET_MS) { outOfTime = true; break; }
     const claimed = await call(recheckDoi ? {action:'recheck',doi:recheckDoi} : {action:'claim'}), task = claimed.task;
     if (task === null) {
       if (patient && idle < CLAIM_IDLE_POLLS) { idle++; n--; await wait(CLAIM_IDLE_MS); continue; }
@@ -86,7 +98,7 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
     processed++;
     log(JSON.stringify({doi:task.doi,status:done.job.state,pages:proof.pages,archiveComplete:false,...(reason ? {reason} : {})}));
   }
-  log(JSON.stringify({processed,scope:'uploaded_originals_only'}));
+  log(JSON.stringify({processed,limit,...(outOfTime ? {stopped:'time_budget'} : {}),scope:'uploaded_originals_only'}));
   return processed;
 }
 // Compares the website's job records with its machine candidate index and repairs the gap (the website decides whether it may repair).
@@ -129,10 +141,10 @@ async function runIndexAudit(env = process.env, http = fetch, log = console.log)
   if (mismatch > 0 && totals.repaired < mismatch) { const error = new Error('index_mismatch'); error.counts = totals; throw error; }
   return summary.indexAudit;
 }
-module.exports = {runReview,verifyOriginal,runIndexAudit};
+module.exports = {runReview,verifyOriginal,runIndexAudit,reviewLimit,REVIEW_MAX_TASKS_DEFAULT,CLAIM_BUDGET_MS};
 if (require.main === module) (async () => {
   try { await runReview(); }
-  catch (error) { console.error(failureLog(error,['invalid_recheck','invalid_candidate','invalid_verification','review_sync_pending','website_not_ready','website_denied','oidc_unavailable','response_too_large','invalid_json_response'].includes(error.message) ? error.message : 'review_unavailable')); process.exitCode = 1; }
+  catch (error) { console.error(failureLog(error,['invalid_recheck','invalid_review_limit','invalid_candidate','invalid_verification','review_sync_pending','website_not_ready','website_denied','oidc_unavailable','response_too_large','invalid_json_response'].includes(error.message) ? error.message : 'review_unavailable')); process.exitCode = 1; }
   // The index comparison also runs when the review step failed; a single-DOI recheck is only about that DOI.
   if (process.env.MUSE_RECHECK_DOI) return;
   try { await runIndexAudit(); }
