@@ -176,6 +176,30 @@ const proof = task => ({action:'complete',...identity(task),sha256:task.sha256,b
     return {verified:true,pages:13,method:'dual_parser_all_pages_title_doi',sha256:t.sha256,bytes:t.bytes};
   },x => logs.push(x),async () => {}),1);
   assert.equal(JSON.parse(h.values.get('library:muse-job:' + doi)).state,'available');
+  h = await create(); await enqueue(h); const versionTask = await claim(h); await upload(h, versionTask);
+  const versionCandidate = (await (await review(h,{action:'claim'})).json()).task;
+  await error(await review(h,{...proof(versionCandidate), version:'draft'}),400,'muse_bad_request');
+  const proofDone = await review(h,{...proof(versionCandidate), version:'proof'});
+  assert.equal(proofDone.status,200);
+  assert.equal(JSON.parse(h.values.get('library:muse-job:' + doi)).verification.version,'proof');
+  assert.equal(JSON.parse(h.values.get('library:paper:' + doi)).paper.fulltextVersion,'proof');
+  assert.equal((await (await h.request('/api/library',{method:'GET'})).json()).paper.fulltextVersion,'proof');
+  h = await create(); await enqueue(h); const publishedTask = await claim(h); await upload(h, publishedTask);
+  const publishedCandidate = (await (await review(h,{action:'claim'})).json()).task;
+  assert.equal((await review(h,{...proof(publishedCandidate), version:'published'})).status,200);
+  assert.equal(JSON.parse(h.values.get('library:muse-job:' + doi)).verification.version,'published');
+  assert.equal(JSON.parse(h.values.get('library:paper:' + doi)).paper.fulltextVersion, undefined);
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  const runnerLogs = [];
+  const runnerHttp = async (url, init) => {
+    if (new URL(url).hostname === 'unit.actions.githubusercontent.com') return Response.json({value: await token(h, reviewUrl, 'muse-review.yml')});
+    return h.context.worker.fetch(new Request(url, init), h.env);
+  };
+  assert.equal(await runReview(env, runnerHttp, async (_bytes, t) => ({verified:true, pages:4, method:'dual_parser_all_pages_title_doi', sha256:t.sha256, bytes:t.bytes, version:'accepted'}), line => runnerLogs.push(line), async () => {}), 1);
+  assert(runnerLogs.some(line => line.includes('"version":"accepted"')));
+  assert.equal(JSON.parse(h.values.get('library:paper:' + doi)).paper.fulltextVersion, 'accepted');
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  await assert.rejects(runReview(env, runnerHttp, async (_bytes, t) => ({verified:true, pages:4, method:'dual_parser_all_pages_title_doi', sha256:t.sha256, bytes:t.bytes, version:'draft'}), () => {}, async () => {}), /invalid_verification/);
   for (const changes of [{aud:'https://learn.dryz.info/api/fulltext-import'},{event_name:'pull_request'},{repository_id:'2'},{workflow_ref:'dodoxiaxia/xinzhi/.github/workflows/fulltext.yml@refs/heads/main'}]) {
     h = await create(); await error(await review(h,{action:'claim'},{claims:changes}),401,'job_auth'); assert.equal(h.reads.length,0);
   }

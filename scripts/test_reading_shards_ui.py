@@ -3,6 +3,7 @@
 
 The fixture is synthetic. It does not use production data or call a model.
 """
+import datetime
 import json
 import os
 import shutil
@@ -42,7 +43,9 @@ def write_fixture(dest):
     (dest / 'data').mkdir()
     paper = {
         'id': 'paper-af', 'title': 'Atrial fibrillation ablation outcomes', 'doi': '10.1000/af.1',
-        'date': '2026-11-10', 'datePrecision': 'day', 'journal': 'Test Heart Journal',
+        # Radar's default window is the last 14 Beijing days; a fixed November date falls out of it.
+        'date': (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date().isoformat(),
+        'datePrecision': 'day', 'journal': 'Test Heart Journal',
         'cleanJournal': 'Test Heart Journal', 'publisher': '其他学术刊物',
         'summary': 'Pulsed field ablation reduced recurrence.', 'tags': [],
         'studyDesign': '随机对照', 'url': 'https://doi.org/10.1000/af.1',

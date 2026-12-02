@@ -5980,6 +5980,19 @@
         "expect": "attached"
       },
       {
+        "id": "download-version",
+        "label": "PDF 版本标签",
+        "selector": ".ft-version",
+        "trigger": "文献页 PDF 旁的版本小标签（接收稿、校样、预印本）；正式版不显示",
+        "setup": [
+          {
+            "goto": "/?mode=library&lane=all"
+          }
+        ],
+        "expect": "attached",
+        "skip": "标签来自全文接口的 fulltextVersion，本地静态页没有这份字段"
+      },
+      {
         "id": "download-failed",
         "label": "全文未取得",
         "selector": ".ft-failed",

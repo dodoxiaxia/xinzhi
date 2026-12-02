@@ -55,6 +55,7 @@ class PublicSeoTests(unittest.TestCase):
         data['items'].append({
             'id': 'fixture-seo-canary',
             'title': 'fixture-seo-canary "><meta name="twitter:card" content="injected">&',
+            'titleZh': '检索金丝雀题名',
             'date': data['updatedAt'][:10],
         })
         candidates.write_text(json.dumps(data))

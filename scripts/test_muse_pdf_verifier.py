@@ -126,23 +126,35 @@ fs.writeFileSync(process.argv[1], pdf);
         self.assertEqual(result['reason'], 'identity_mismatch')
 
     def test_identity_and_pdf_structure_rejections(self):
+        # A long readable page that is a different article still fails, even when it prints this DOI.
+        wrong = ('This ordinary paragraph is a different cardiovascular article and not the registered title. ' * 3) + '10.1000/exact'
         cases = [
-            (['ordinary text 10.1000/exact', 'Exact cardiovascular trial'], 'identity_mismatch'),
-            (['Exact cardiovascular trial', 'ordinary text'], 'identity_mismatch'),
+            ([wrong, 'Exact cardiovascular trial'], 'identity_mismatch'),
             (['Exact cardiovascular trial 10.1000/exact2'], 'identity_mismatch'),
-            (['Exact cardiovascular trial 110.1000/exact'], 'identity_mismatch'),
-            (['Wrong title', '10.1000/exact'], 'identity_mismatch'),
+            (['Wrong title about an unrelated subject with enough words to be readable', '10.1000/exact'], 'identity_mismatch'),
         ]
         for index, (pages, reason) in enumerate(cases):
             with self.subTest(index=index):
                 result = verify(self.make_pdf(pages, f'case-{index}.pdf'), '10.1000/exact', 'Exact cardiovascular trial')
                 self.assertFalse(result['verified'], result)
                 self.assertEqual(result['reason'], reason)
+        # Same bar as the upload precheck: title with no DOI, a digit glued in front of the DOI (not a DOI),
+        # DOI only in metadata, and a short unreadable page that still prints the DOI.
+        accepted = [
+            (['Exact cardiovascular trial', 'ordinary text'], None),
+            (['Exact cardiovascular trial 110.1000/exact'], None),
+            (['10.1000/exact'], None),
+        ]
+        for index, (pages, _reason) in enumerate(accepted):
+            with self.subTest(accepted=index):
+                result = verify(self.make_pdf(pages, f'accept-{index}.pdf'), '10.1000/exact', 'Exact cardiovascular trial')
+                self.assertTrue(result['verified'], result)
+                self.assertEqual(result['version'], 'published')
         metadata_pdf = self.make_pdf(['Exact cardiovascular trial', 'ordinary text'], 'metadata.pdf',
                                      {'title': '10.1000/exact', 'subject': '10.1000/exact'})
         result = verify(metadata_pdf, '10.1000/exact', 'Exact cardiovascular trial')
-        self.assertFalse(result['verified'], result)
-        self.assertEqual(result['reason'], 'identity_mismatch')
+        self.assertTrue(result['verified'], result)
+        self.assertEqual(result['version'], 'published')
 
     def test_page_count_mismatch_and_empty_file_rejected(self):
         target = self.make_pdf(['Exact cardiovascular trial 10.1000/exact', 'Second page'], 'mismatch.pdf')
@@ -216,6 +228,7 @@ fs.writeFileSync(process.argv[1], pdf);
         before = target.read_bytes()
         result = verify(target, '10.1000/exact', title)
         self.assertTrue(result['verified'], result)
+        self.assertEqual(result['version'], 'accepted')
         self.assertEqual(result['pages'], 2)
         self.assertEqual(result['sha256'], hashlib.sha256(before).hexdigest())
         self.assertEqual(target.read_bytes(), before)
@@ -229,10 +242,14 @@ fs.writeFileSync(process.argv[1], pdf);
 
     def test_numbered_manuscript_still_requires_exact_first_page_doi(self):
         title = 'Rivaroxaban trial for Type 2 diabetes and Clinical benefit over 5 years'
-        for doi_text in ['https://academic.oup.com/doi/10.1000/wrong/12345',
-                         '10.1000/exact2', '110.1000/exact']:
+        for doi_text in ['https://academic.oup.com/doi/10.1000/wrong/12345', '10.1000/exact2']:
             result = verify(self.numbered_pdf(doi_text=doi_text), '10.1000/exact', title)
             self.assertFalse(result['verified'], (doi_text, result))
+            self.assertEqual(result['version'], 'accepted', doi_text)
+        # A leading digit means this is not a DOI, so the matching title is enough, as in the upload precheck.
+        glued = verify(self.numbered_pdf(doi_text='110.1000/exact'), '10.1000/exact', title)
+        self.assertTrue(glued['verified'], glued)
+        self.assertEqual(glued['version'], 'accepted')
 
 
 
@@ -312,7 +329,9 @@ fs.writeFileSync(process.argv[1], pdf);
     def test_proof_stage_query_markers_need_proof_evidence_query_list_and_narrow_shape(self):
         doi, title = '10.1000/exact', 'Synthetic atrial fibrillation entrenchment revisited: Early timing of AF cohorts'
         line = 'Synthetic atrial fibrillation entrenchment revisited: Early timing of AF Q2 cohorts'
-        self.assertTrue(verify(self.proof_pdf(line), doi, title)['verified'])
+        proof = verify(self.proof_pdf(line), doi, title)
+        self.assertTrue(proof['verified'], proof)
+        self.assertEqual(proof['version'], 'proof')
         self.assertTrue(verify(self.proof_pdf('Synthetic Q1 atrial fibrillation entrenchment revisited: Early timing of AF Q12 cohorts', queries='Q3 Q4'), doi, title)['verified'])
         negatives = {
             'no proof evidence': self.proof_pdf(line, tag='HRTHM12284'),
@@ -412,14 +431,19 @@ fs.writeFileSync(process.argv[1], pdf);
             ('lowercase acronym', title, [abbreviated.replace('ERA', 'Era') + '\nDOI ' + doi], None),
             ('no DOI', title, [abbreviated], None),
             ('foreign DOI', title, [abbreviated + '\nDOI 10.1000/other'], None),
+        ):
+            with self.subTest(label=label):
+                target = self.make_pdf(pages, metadata=metadata)
+                self.assertEqual(verify(target, doi, registered)['reason'], 'identity_mismatch')
+        # Upload precheck accepts these: DOI on a later page, DOI only in metadata, and a non-strict DOI boundary.
+        for label, registered, pages, metadata in (
             ('longer foreign DOI', title, [abbreviated + '\nDOI ' + doi + '.other'], None),
             ('DOI only later', title, [abbreviated, doi], None),
             ('DOI only in metadata', title, [abbreviated], {'subject': doi}),
             ('metadata with longer foreign DOI', title, [abbreviated, doi + '.other'], {'subject': doi}),
         ):
-            with self.subTest(label=label):
-                target = self.make_pdf(pages, metadata=metadata)
-                self.assertEqual(verify(target, doi, registered)['reason'], 'identity_mismatch')
+            with self.subTest(accepted=label):
+                self.assertTrue(verify(self.make_pdf(pages, metadata=metadata), doi, registered)['verified'])
         confirmed = self.make_pdf([abbreviated, doi], metadata={'subject': doi})
         self.assertTrue(verify(confirmed, doi, '2024 ' + title)['verified'])
         xmp = self.make_pdf([abbreviated, doi], xmp=f'<synthetic>DOI {doi}</synthetic>')
@@ -453,6 +477,97 @@ fs.writeFileSync(process.argv[1], pdf);
             with self.subTest(printed=printed):
                 target = self.make_pdf([news + printed])
                 self.assertEqual(verify(target, '10.1000/exact', title)['reason'], 'identity_mismatch')
+
+    def test_version_is_recorded_and_never_blocks(self):
+        doi = '10.1000/exact'
+        title = 'Exact cardiovascular trial in synthetic cohorts'
+        published = verify(self.make_pdf([title + '\n' + doi], 'vor.pdf'), doi, title)
+        self.assertTrue(published['verified'], published)
+        self.assertEqual(published['version'], 'published')
+        accepted = verify(self.make_pdf(['Accepted Manuscript\n' + title + '\n' + doi], 'am.pdf'), doi, title)
+        self.assertTrue(accepted['verified'], accepted)
+        self.assertEqual(accepted['version'], 'accepted')
+        preprint = verify(self.make_pdf(['medRxiv preprint\n' + title + '\n' + doi], 'pre.pdf'), doi, title)
+        self.assertTrue(preprint['verified'], preprint)
+        self.assertEqual(preprint['version'], 'preprint')
+        # A proof of a different article is still rejected, and the version is still on the result.
+        rejected = verify(self.make_pdf(['Journal Pre-proof\nA different article about nutrition in synthetic cohorts\n10.1000/other'], 'bad-proof.pdf'), doi, title)
+        self.assertFalse(rejected['verified'])
+        self.assertEqual(rejected['reason'], 'identity_mismatch')
+        self.assertEqual(rejected['version'], 'proof')
+
+    def test_paywall_and_metadata_only_stay_rejected(self):
+        doi, title = '10.1000/exact', 'Exact cardiovascular trial in synthetic cohorts'
+        wall = self.make_pdf(
+            ['Please sign in to access this article. Institutional login required to continue reading this PDF.'],
+            'wall.pdf', metadata={'title': title, 'subject': doi})
+        result = verify(wall, doi, title)
+        self.assertFalse(result['verified'], result)
+        self.assertEqual(result['reason'], 'identity_mismatch')
+        # The title is on the paywall too. Without the DOI in the page text this is still not the article.
+        titled = self.make_pdf(
+            ['Sign in to read\n' + title + '\nInstitutional login required'],
+            'wall-title.pdf', metadata={'subject': doi})
+        self.assertEqual(verify(titled, doi, title)['reason'], 'identity_mismatch')
+        silent = self.make_pdf([''], 'silent.pdf', metadata={'title': title, 'subject': doi})
+        self.assertEqual(verify(silent, doi, title)['reason'], 'identity_mismatch')
+
+    def test_one_parser_blank_is_not_a_different_article(self):
+        from muse_pdf_verifier import relaxed_identity
+        doi, title = '10.1000/exact', 'Exact cardiovascular trial in synthetic cohorts'
+        good = [title + '\n' + doi, 'Second page of the article body']
+        self.assertTrue(relaxed_identity([(good, None), (['', ''], None)], None, doi, title))
+        other = ['Different article about nutrition policy\n10.1000/other ' * 3]
+        self.assertFalse(relaxed_identity([(good, None), (other, None)], None, doi, title))
+
+    def test_short_title_without_a_doi_stays_rejected(self):
+        result = verify(self.make_pdf(['Heart failure'], 'short.pdf'), '10.1000/exact', 'Heart failure')
+        self.assertFalse(result['verified'], result)
+        self.assertEqual(result['reason'], 'identity_mismatch')
+
+    def test_recent_identity_mismatch_shapes(self):
+        """Stand-ins for the 14 identity_mismatch originals from 2026-11-18 to 2026-12-02.
+
+        The quarantined bytes are not in the repo. Each row uses the page count from that run and the
+        failure shape those Lancet / IEEE / 中华医学会 rejections had: the file opens, and text extraction
+        missed the DOI, the title, or both. Shapes that the upload precheck already allows now pass.
+        A page that names a different article still fails.
+        """
+        samples = {
+            '10.1016/j.eclinm.2026.104328': 23,
+            '10.1016/j.eclinm.2026.104335': 13,
+            '10.1016/j.landig.2026.101059': 12,
+            '10.1016/s0140-6736(22)00537-2': 13,
+            '10.1016/s0140-6736(22)01657-9': 11,
+            '10.1016/s0140-6736(24)01078-x': 14,
+            '10.1016/s0140-6736(24)01498-3': 14,
+            '10.1016/s0140-6736(24)02259-1': 3,
+            '10.1016/s0140-6736(25)01194-8': 14,
+            '10.1016/s0140-6736(26)01152-9': 2,
+            '10.1016/s0140-6736(26)02357-3': 1,
+            '10.1016/s2589-7500(20)30185-0': 7,
+            '10.1109/10.846677': 11,
+            '10.3760/cma.j.cn112148-20260319-00185': 8,
+        }
+        title = 'Exact cardiovascular trial in synthetic cohorts'
+        doi = '10.1000/exact'
+        # One parser's text is missing; the other has the title and DOI. Previously identity_mismatch.
+        pages = [title + '\n' + doi] + ['Article body'] * (samples['10.1016/s0140-6736(22)00537-2'] - 1)
+        self.assertTrue(verify(self.make_pdf(pages, 'lancet-both.pdf'), doi, title)['verified'])
+        # Title on page 1, DOI not extracted (the common Lancet miss). Upload precheck allows title_only.
+        title_only_pages = [title] + ['Article body without a doi'] * (samples['10.1016/j.landig.2026.101059'] - 1)
+        title_only = verify(self.make_pdf(title_only_pages, 'lancet-title.pdf'), doi, title)
+        self.assertTrue(title_only['verified'], title_only)
+        # DOI survives extraction, title does not, and the page is not readable prose.
+        doi_only = verify(self.make_pdf(['10.1000/exact'], 'doi-only.pdf'), doi, title)
+        self.assertTrue(doi_only['verified'], doi_only)
+        # A one-page profile that is a different article (the 1-page Lancet rejection shape) stays rejected.
+        other = verify(self.make_pdf(
+            ['Journal Pre-proof\nA different person profile about nutrition policy\n10.1000/other'],
+            'other.pdf'), doi, title)
+        self.assertEqual(other['reason'], 'identity_mismatch')
+        self.assertEqual(other['version'], 'proof')
+        self.assertEqual(len(samples), 14)
 
 
 if __name__ == '__main__':

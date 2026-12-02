@@ -482,8 +482,13 @@ function machineReplaceDecision(job, paper, record, sha256, caller) {
   return {type:'accept',oldSha:record.pdf.sha256};
 }
 // A verified replacement overwrites the stored original; the old blob key stays in KV and the Drive archive keeps the old sha.
-async function machineReplacePdf(kv, record, bytes, source) {
-  const paper = libraryPaper(record, record.paper.doi), checksum = await pdfDigest('SHA-256', bytes), blobKey = 'library:pdf:' + checksum;
+async function machineReplacePdf(kv, record, bytes, source, paperFields = null) {
+  const paper = libraryPaper(record, record.paper.doi);
+  if (paperFields && Object.hasOwn(paperFields, 'fulltextVersion')) {
+    if (paperFields.fulltextVersion) paper.fulltextVersion = paperFields.fulltextVersion;
+    else delete paper.fulltextVersion;
+  }
+  const checksum = await pdfDigest('SHA-256', bytes), blobKey = 'library:pdf:' + checksum;
   await libraryPut(kv, blobKey, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   pdfArchiveQueueBytes(checksum, bytes); // optional R2 copy, written after the response; off unless bound and switched on
   await libraryPut(kv, DRIVE_PENDING_PREFIX + checksum, JSON.stringify({doi:paper.doi}));
