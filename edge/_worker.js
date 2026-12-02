@@ -2403,6 +2403,23 @@ const MACHINE_INDEX_AUDIT_OPS = 300;
 // DOI creates the task. At most MACHINE_AUDIT_ORPHAN_LIST DOIs are listed per request; orphans is always the exact count.
 const MACHINE_AUDIT_PAPER_PHASE = 'p:';
 const MACHINE_AUDIT_ORPHAN_LIST = 20;
+// The records of one listed page are read MACHINE_INDEX_AUDIT_PARALLEL at a time: a cold KV read takes about 140 ms, and one at a
+// time a full audit spent five to eight minutes waiting. Six is what the platform keeps open per request (it queues the rest).
+// Results come back in key order, so counts, repairs and the orphan list are the same as with one read at a time; the KV
+// operation budget is counted the same way. After one read fails no new read starts and the request fails as before.
+const MACHINE_INDEX_AUDIT_PARALLEL = 6;
+async function museIndexAuditReadAll(items, read) {
+  const results = new Array(items.length);
+  let next = 0, failed = false;
+  const lane = async () => {
+    while (!failed && next < items.length) {
+      const n = next++;
+      try { results[n] = await read(items[n]); } catch (error) { failed = true; throw error; }
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(MACHINE_INDEX_AUDIT_PARALLEL, items.length)}, lane));
+  return results;
+}
 async function museIndexAuditChunk(env, cursor, repair) {
   if (cursor.startsWith(MACHINE_AUDIT_PAPER_PHASE)) return museIndexAuditOrphans(env, cursor.slice(MACHINE_AUDIT_PAPER_PHASE.length), repair);
   const doc = await museIndexRead(env);
@@ -2415,10 +2432,11 @@ async function museIndexAuditChunk(env, cursor, repair) {
   while (ops < MACHINE_INDEX_AUDIT_OPS) {
     const listing = await machineListKeys(env, MUSE_JOB_PREFIX, cursor, 100);
     ops++;
-    for (const listed of listing.keys) {
-      if (typeof listed.name !== 'string' || !listed.name.startsWith(MUSE_JOB_PREFIX)) continue;
-      const doi = listed.name.slice(MUSE_JOB_PREFIX.length);
-      const job = museRecord(await libraryGet(env.QL_KV, listed.name), doi);
+    const names = listing.keys.map(listed => listed.name).filter(name => typeof name === 'string' && name.startsWith(MUSE_JOB_PREFIX));
+    const records = await museIndexAuditReadAll(names, name => libraryGet(env.QL_KV, name));
+    for (const [n, name] of names.entries()) {
+      const doi = name.slice(MUSE_JOB_PREFIX.length);
+      const job = museRecord(records[n], doi);
       ops++; scanned++;
       const entry = museIndexEntry(job), old = doc.entries[doi];
       if (entry) {
@@ -2538,16 +2556,22 @@ async function museIndexAuditOrphans(env, cursor, repair) {
   while (ops < MACHINE_INDEX_AUDIT_OPS) {
     const listing = await machineListKeys(env, LIBRARY_PREFIX, cursor, 100);
     ops++;
-    for (const listed of listing.keys) {
-      if (typeof listed.name !== 'string' || !listed.name.startsWith(LIBRARY_PREFIX)) continue;
-      const doi = listed.name.slice(LIBRARY_PREFIX.length);
-      const record = await libraryGet(env.QL_KV, listed.name);
+    const names = listing.keys.map(listed => listed.name).filter(name => typeof name === 'string' && name.startsWith(LIBRARY_PREFIX));
+    const checked = await museIndexAuditReadAll(names, async name => {
+      const doi = name.slice(LIBRARY_PREFIX.length);
+      const record = await libraryGet(env.QL_KV, name);
+      if (!libraryDoi(doi) || libraryDoi(doi) !== doi || !machineOrphanPaper(record, libraryPaper(record, doi))) return {doi,candidate:false};
+      const linked = await libraryGet(env.QL_KV, MUSE_JOB_PREFIX + doi) || await libraryGet(env.QL_KV, MACHINE_REGISTER_PREFIX + doi)
+        || await libraryGet(env.QL_KV, FULLTEXT_JOB_PREFIX + doi) || await libraryGet(env.QL_KV, GROK_JOB_PREFIX + doi);
+      return {doi,candidate:true,orphan:!linked};
+    });
+    for (const item of checked) {
       ops++; papers++;
-      if (!libraryDoi(doi) || libraryDoi(doi) !== doi || !machineOrphanPaper(record, libraryPaper(record, doi))) continue;
-      if (await libraryGet(env.QL_KV, MUSE_JOB_PREFIX + doi) || await libraryGet(env.QL_KV, MACHINE_REGISTER_PREFIX + doi)
-          || await libraryGet(env.QL_KV, FULLTEXT_JOB_PREFIX + doi) || await libraryGet(env.QL_KV, GROK_JOB_PREFIX + doi)) { ops += 4; continue; }
-      ops += 4; orphans++;
-      if (orphanDois.length < MACHINE_AUDIT_ORPHAN_LIST) orphanDois.push(doi);
+      if (!item.candidate) continue;
+      ops += 4;
+      if (!item.orphan) continue;
+      orphans++;
+      if (orphanDois.length < MACHINE_AUDIT_ORPHAN_LIST) orphanDois.push(item.doi);
     }
     if (listing.list_complete || typeof listing.cursor !== 'string' || !listing.cursor) { done = true; cursor = ''; break; }
     cursor = listing.cursor;

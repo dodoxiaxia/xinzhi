@@ -5,7 +5,8 @@ const fs = require('fs/promises'),path = require('path'),os = require('os'),cryp
 const {promisify} = require('util'),execFile = promisify(require('child_process').execFile);
 const ENDPOINT = 'https://learn.dryz.info/api/muse/review';
 const CLAIM_IDLE_POLLS = 9, CLAIM_IDLE_MS = 15000;
-// muse-review.yml gives the job 20 minutes and the index audit after this loop has needed up to ~8 of them.
+// muse-review.yml gives the job 20 minutes. The index audit after this loop needs up to ~4 of them against a website that reads its
+// records one at a time, about one when the website reads them in parallel.
 // No new claim starts after CLAIM_BUDGET_MS, whatever MUSE_REVIEW_MAX_TASKS says; an unfinished lease expires and the next run takes it.
 const REVIEW_MAX_TASKS_DEFAULT = 20, REVIEW_MAX_TASKS_CEILING = 50, CLAIM_BUDGET_MS = 360000;
 function reviewLimit(env) {
@@ -105,31 +106,45 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
 // Run after the review loop, with the same OIDC identity; no machine token. A mismatch is a warning annotation; one that is still there
 // after the website's repair (or when repair is off) fails the run so the red job is the alert. An older website that does not know the
 // action answers 400 muse_bad_request: that is a warning only, because a push run can start before the new code is deployed.
+// The audit is two independent scans: the job records (from no cursor) and the paper records, which the website starts at the cursor
+// AUDIT_PAPER_CURSOR, where the job scan hands over. Both run side by side; the job scan stops at that hand-over so no paper is counted
+// twice. AUDIT_REQUEST_CAP counts the requests of both scans together.
+const AUDIT_PAPER_CURSOR = 'p:', AUDIT_REQUEST_CAP = 40;
 async function runIndexAudit(env = process.env, http = fetch, log = console.log) {
   const totals = {scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0};
   const orphanDois = [];
-  let cursor = '', chunks = 0, indexed = null, building = false, repair = true, orphans = 0, papers = 0, finished = false;
-  for (; chunks < 40; ) {
-    const token = await identityToken(env,http,ENDPOINT);
-    const response = await http(ENDPOINT,{method:'POST',redirect:'error',signal:AbortSignal.timeout(90000),
-      headers:{authorization:'Bearer ' + token,'content-type':'application/json','user-agent':'XinZhiMuseVerifier/1.0'},body:JSON.stringify(cursor ? {action:'index-audit',cursor} : {action:'index-audit'})});
-    const body = await readJson(response);
-    if (response.status === 400 && body.error === 'muse_bad_request') { log('::warning::索引核对：网站尚未部署 index-audit，本次跳过'); return {skipped:true}; }
-    if (!response.ok || body.ok !== true) throw serviceError('index_audit_unavailable',response,body,token,ENDPOINT,'muse-review.yml');
-    chunks++;
-    for (const key of Object.keys(totals)) if (!Number.isSafeInteger(body[key]) || body[key] < 0) throw new Error('invalid_index_audit'); else totals[key] += body[key];
-    // Orphans: papers a cut-off registration left without a task. Reported only; the website never creates the task from here.
-    if (!Number.isSafeInteger(body.orphans) || body.orphans < 0 || !Number.isSafeInteger(body.papers) || body.papers < 0
-        || !Array.isArray(body.orphanDois) || body.orphanDois.length > 20 || body.orphanDois.some(doi => typeof doi !== 'string' || !/^10\.\d{4,9}\/[\x21-\x7e]{1,200}$/.test(doi))) throw new Error('invalid_index_audit');
-    orphans += body.orphans; papers += body.papers;
-    for (const doi of body.orphanDois) if (orphanDois.length < 20) orphanDois.push(doi);
-    if (indexed === null) indexed = body.indexed;
-    repair = body.repair === true;
-    if (body.ready === false) { building = true; finished = true; break; }
-    if (body.done === true) { finished = true; break; }
-    if (typeof body.cursor !== 'string' || !body.cursor || body.cursor.length > 512) throw new Error('invalid_index_audit');
-    cursor = body.cursor;
-  }
+  let chunks = 0, indexed = null, building = false, repair = true, orphans = 0, papers = 0, skipped = false, stop = false;
+  const scan = async (cursor, jobs) => {
+    while (chunks < AUDIT_REQUEST_CAP && !stop) {
+      chunks++;
+      const token = await identityToken(env,http,ENDPOINT);
+      const response = await http(ENDPOINT,{method:'POST',redirect:'error',signal:AbortSignal.timeout(90000),
+        headers:{authorization:'Bearer ' + token,'content-type':'application/json','user-agent':'XinZhiMuseVerifier/1.0'},body:JSON.stringify(cursor ? {action:'index-audit',cursor} : {action:'index-audit'})});
+      const body = await readJson(response);
+      if (response.status === 400 && body.error === 'muse_bad_request') { skipped = stop = true; return true; }
+      if (!response.ok || body.ok !== true) throw serviceError('index_audit_unavailable',response,body,token,ENDPOINT,'muse-review.yml');
+      for (const key of Object.keys(totals)) if (!Number.isSafeInteger(body[key]) || body[key] < 0) throw new Error('invalid_index_audit');
+      // Orphans: papers a cut-off registration left without a task. Reported only; the website never creates the task from here.
+      if (!Number.isSafeInteger(body.orphans) || body.orphans < 0 || !Number.isSafeInteger(body.papers) || body.papers < 0
+          || !Array.isArray(body.orphanDois) || body.orphanDois.length > 20 || body.orphanDois.some(doi => typeof doi !== 'string' || !/^10\.\d{4,9}\/[\x21-\x7e]{1,200}$/.test(doi))) throw new Error('invalid_index_audit');
+      for (const key of Object.keys(totals)) totals[key] += body[key];
+      orphans += body.orphans; papers += body.papers;
+      for (const doi of body.orphanDois) if (orphanDois.length < 20) orphanDois.push(doi);
+      if (jobs) { if (indexed === null) indexed = body.indexed; repair = body.repair === true; }
+      if (body.ready === false) { building = true; return true; }
+      if (body.done === true) return true;
+      if (typeof body.cursor !== 'string' || !body.cursor || body.cursor.length > 512) throw new Error('invalid_index_audit');
+      if (jobs && body.cursor === AUDIT_PAPER_CURSOR) return true;
+      cursor = body.cursor;
+    }
+    return skipped;
+  };
+  const halt = error => { stop = true; throw error; };
+  const scans = await Promise.allSettled([scan('',true).catch(halt),scan(AUDIT_PAPER_CURSOR,false).catch(halt)]);
+  const failure = scans.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  if (skipped) { log('::warning::索引核对：网站尚未部署 index-audit，本次跳过'); return {skipped:true}; }
+  const finished = scans.every(result => result.value === true);
   const mismatch = totals.missing + totals.stale + totals.extra;
   const summary = {indexAudit:{...totals,indexedBefore:indexed,requests:chunks,repair,...(building ? {building:true} : {}),mismatch,papers,orphans,orphanDois}};
   log(JSON.stringify(summary));
