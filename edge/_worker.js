@@ -1744,9 +1744,12 @@ async function handleLibraryAddedBackfill(request, env) {
             writes += 1;
           } else target = latest || paper;
         }
-        await libraryPut(env.QL_KV, libraryAddedKey(doi, libraryAddedTime(target)), '1');
-        writes += 1;
-        result = found && target.firstAvailableAt === found.at ? 'set_first_available' : 'indexed';
+        const ms = libraryAddedTime(target);
+        if (ms) {
+          await libraryPut(env.QL_KV, libraryAddedKey(doi, ms), '1');
+          writes += 1;
+          result = found && target.firstAvailableAt === found.at ? 'set_first_available' : 'indexed';
+        }
       }
       if (!libraryAddedTime(target)) result = 'no_time';
       results.push({ doi, result, firstAvailableAt:target.firstAvailableAt || '', ingestedAt:paper.ingestedAt, ...(found ? { source:found.source } : {}) });
