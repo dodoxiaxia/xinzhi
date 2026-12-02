@@ -408,7 +408,7 @@
       }
       set('tagmode', !topicUncat && state.tagMode === 'all' ? 'all' : '', '');
       set('lane', usesLane() ? state.lane : '', 'core');
-      set('sort', listSort(), 'date-desc');
+      set('sort', state.sort === 'added-desc' && state.mode !== 'library' ? '' : state.sort, 'date-desc');
       set('range', state.range, defaultRange(state.mode));
       set('minor', state.minor ? '1' : '', '');
       set('reading', usesLane()?state.reading:'', '');
@@ -721,7 +721,7 @@
     // The comparator runs O(n log n) times; rank each paper once.
     const ranks = new Map();
     const rank = p => { let r = ranks.get(p); if (r === undefined) ranks.set(p, r = richRank(p)); return r; };
-    const sort = listSort();
+    const sort = state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort;
     let jLatest = null;
     if (!curated && sort === 'journal-date') {
       jLatest = new Map();
