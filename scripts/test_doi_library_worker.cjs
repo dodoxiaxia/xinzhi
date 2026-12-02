@@ -107,7 +107,10 @@ if(require.main===module)(async()=>{
   const result=await res.json();assert.equal(result.paper.fulltextStatus,'available');assert.equal(result.paper.metadataStatus,'external_bibliography_checked');assert(result.downloadUrl.startsWith('/api/fulltext?doi='));
   const stored=JSON.parse(fixture.values.get(key));assert.equal(stored.pdf.source,'github');assert.equal(stored.pdf.key,'library:pdf:'+hash(pdf));
   assert.equal(fixture.writes.filter(w=>w.key===key).length,1);assert.equal(fixture.writes.filter(w=>w.key.startsWith('library:pdf:')).length,1);
-  assert.deepEqual(fixture.writes.map(w=>w.key).sort(),harnessSuccessKeys);
+  // The added-time index key embeds the save time, so two successful saves do not share that one key.
+  const indexKeys=keys=>keys.map(name=>name.replace(/^library:added:\d{13}:/,'library:added:*:')).sort();
+  assert.deepEqual(indexKeys(fixture.writes.map(w=>w.key)),indexKeys(harnessSuccessKeys));
+  assert.equal(fixture.values.get('library:added:'+String(9999999999999-Date.parse(stored.paper.firstAvailableAt)).padStart(13,'0')+':'+doi),'1');
   const writesBefore=fixture.writes.length,callsBefore=fixture.calls.length;
   const download=await fixture.request('/api/fulltext');assert.equal(download.status,200);assert.equal(download.headers.get('content-type'),'application/pdf');assert(download.headers.get('content-disposition').startsWith('attachment;'));assert.deepEqual(Buffer.from(await download.arrayBuffer()),pdf);
   assert.equal(fixture.writes.length,writesBefore);assert.equal(fixture.calls.length,callsBefore);

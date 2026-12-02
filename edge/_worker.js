@@ -684,7 +684,7 @@ function libraryPaper(record, expectedDoi = '') {
     url:'https://doi.org/' + encodeURIComponent(input.doi).replace(/%2F/gi, '/'), authors:(Array.isArray(input.authors) ? input.authors : []).map(name => libraryText(name, 200)).filter(Boolean).slice(0, 30),
     date:/^\d{4}(?:-\d{2})?(?:-\d{2})?$/.test(input.date || '') ? input.date : '', datePrecision:['day','month','year'].includes(input.datePrecision) ? input.datePrecision : '',
     dateBasis:libraryText(input.dateBasis || '', 100), ingestedAt:typeof input.ingestedAt === 'string' && !isNaN(Date.parse(input.ingestedAt)) ? input.ingestedAt : '',
-    metadataStatus:LIBRARY_METADATA_STATUSES.includes(input.metadataStatus) ? input.metadataStatus : 'external_bibliography_checked', fulltextStatus:input.fulltextStatus, ...(input.fulltextStatus === 'pending' && input.fulltextReason === 'temporary' ? { fulltextReason:'temporary' } : {}), ...(input.fulltextStatus === 'available' && input.fulltextVerification === 'manual_release' ? { fulltextVerification:'manual_release' } : {}), ...(input.fulltextStatus === 'available' && ['accepted','proof','preprint'].includes(input.fulltextVersion) ? { fulltextVersion:input.fulltextVersion } : {}), basis:'官方题录来源关联 · 未做医学全文审阅' };
+    metadataStatus:LIBRARY_METADATA_STATUSES.includes(input.metadataStatus) ? input.metadataStatus : 'external_bibliography_checked', fulltextStatus:input.fulltextStatus, ...(input.fulltextStatus === 'pending' && input.fulltextReason === 'temporary' ? { fulltextReason:'temporary' } : {}), ...(input.fulltextStatus === 'available' && input.fulltextVerification === 'manual_release' ? { fulltextVerification:'manual_release' } : {}), ...(input.fulltextStatus === 'available' && ['accepted','proof','preprint'].includes(input.fulltextVersion) ? { fulltextVersion:input.fulltextVersion } : {}), ...(input.fulltextStatus === 'available' && typeof input.firstAvailableAt === 'string' && input.firstAvailableAt.length <= 40 && Number.isFinite(Date.parse(input.firstAvailableAt)) ? { firstAvailableAt:input.firstAvailableAt } : {}), basis:'官方题录来源关联 · 未做医学全文审阅' };
   return paper;
 }
 async function libraryGet(kv, key) {
@@ -1114,7 +1114,11 @@ async function librarySave(kv, paper, fetched, error, sourceRetryAfter = 0, { ma
   }
   const latestRecord = await libraryGet(kv, key), latest = libraryPaper(latestRecord, paper.doi);
   if (latest && latest.fulltextStatus === 'available') { await libraryStoredPdf(kv, latestRecord); return { paper:latest }; }
+  // Set once, the first time the full text becomes downloadable. A later save keeps the earlier value.
+  if (paper.fulltextStatus === 'available' && !paper.firstAvailableAt) paper = { ...paper, firstAvailableAt:(latest && latest.firstAvailableAt) || new Date().toISOString() };
   await libraryPut(kv, key, JSON.stringify({ version:1, paper, ...(pdf ? { pdf } : {}), ...(machineRegistration ? { machineRegistration:true } : {}) }));
+  const savedPaper = libraryPaper({ version:1, paper, ...(pdf ? { pdf } : {}) }, paper.doi);
+  if (savedPaper) await libraryAddedIndex(kv, latest, savedPaper);
   libraryCatalogCache.clear();
   const retryAfter = paper.fulltextStatus === 'pending' ? sourceRetryAfter || Date.now() + LIBRARY_RETRY_SECONDS * 1000 : 0;
   const priorAttempt = paper.fulltextStatus !== 'available' ? await libraryGet(kv, 'library:attempt:' + paper.doi) : null;
@@ -1140,9 +1144,19 @@ async function handleLibrary(request, env) {
       if (paper) { const observed = libraryObservedPaper(paper, attempt, job); return json({ ok:true, found:true, paper:observed, status:observed.fulltextStatus, ...(!inProgress && observed.fulltextStatus === 'pending' && attempt && !attempt.paused ? libraryRetryInfo(attempt.retryAfter) : {}), ...publicAttempt, ...(job ? { job } : {}) }); }
       return json({ ok:true, found:false, ...publicAttempt, ...(!inProgress && attempt && attempt.status === 'pending' && !attempt.paused ? libraryRetryInfo(attempt.retryAfter) : {}), ...(job ? { job } : {}), ...(!inProgress && attempt && ['pending','review'].includes(attempt.status) ? { status:attempt.status } : {}) });
     }
-    if ([...url.searchParams.keys()].some(key => !['cursor','limit'].includes(key)) || url.searchParams.getAll('cursor').length > 1 || url.searchParams.getAll('limit').length > 1) libraryFail('library_bad_doi', 400);
+    const sortValues = url.searchParams.getAll('sort');
+    if ([...url.searchParams.keys()].some(key => !['cursor','limit','sort'].includes(key)) || url.searchParams.getAll('cursor').length > 1 || url.searchParams.getAll('limit').length > 1 || sortValues.length > 1 || (sortValues.length && sortValues[0] !== 'added-desc')) libraryFail('library_bad_doi', 400);
     const cursor = url.searchParams.get('cursor') || '', rawLimit = url.searchParams.get('limit') || '20';
     if (cursor.length > 2000 || /[\x00-\x1f]/.test(cursor) || !/^\d{1,2}$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 20) libraryFail('library_bad_doi', 400);
+    if (sortValues[0] === 'added-desc') {
+      const addedKey = 'added:' + rawLimit + ':' + cursor, addedCached = libraryCatalogCache.get(addedKey);
+      if (addedCached && addedCached.kv === env.QL_KV && addedCached.until > Date.now()) return json(addedCached.payload);
+      const page = await libraryAddedPage(env, Number(rawLimit), cursor);
+      const addedPayload = { ok:true, papers:page.papers, sort:'added-desc', indexComplete:page.indexComplete, ...(page.more && typeof page.cursor === 'string' ? { cursor:page.cursor } : {}) };
+      if (libraryCatalogCache.size >= 50) libraryCatalogCache.clear();
+      libraryCatalogCache.set(addedKey, { payload:addedPayload, kv:env.QL_KV, until:Date.now() + 30000 });
+      return json(addedPayload);
+    }
     const cacheKey = rawLimit + ':' + cursor, cachedPage = libraryCatalogCache.get(cacheKey);
     if (cachedPage && cachedPage.kv === env.QL_KV && cachedPage.until > Date.now()) return json(cachedPage.payload);
     let listing; try { listing = await env.QL_KV.list({ prefix:LIBRARY_PREFIX, limit:Number(rawLimit), ...(cursor ? { cursor } : {}) }); } catch { libraryFail('library_storage', 503); }
@@ -1644,6 +1658,110 @@ async function handleLibraryMetadataBackfill(request, env) {
 // ==== edge/src/01b-scope-keeps.js · Manual force-keep DOIs (synced with config/public_library_scope_keeps.json) ====
 // Manual force-keep overrides all automated scopeDecision() rules (including not_article).
 const SCOPE_FORCE_KEEP_DOIS = new Set([]);
+// ==== edge/src/01c-library-added.js · Catalogue index ordered by first-available / catalogued time ====
+// Keys are library:added:<9999999999999 - ms, 13 digits>:<doi>. KV lists keys in ascending order, so the newest comes first.
+// A record's time is firstAvailableAt (written once, when its full text first becomes downloadable), else ingestedAt.
+// The paper record stays authoritative: listing drops index keys whose time no longer matches the record.
+const LIBRARY_ADDED_PREFIX = 'library:added:';
+const LIBRARY_ADDED_META_KEY = 'library:added-index:meta';
+const LIBRARY_ADDED_MAX_MS = 9999999999999;
+
+function libraryAddedTime(paper) {
+  const ms = Date.parse(paper && (paper.firstAvailableAt || paper.ingestedAt) || '');
+  return Number.isSafeInteger(ms) && ms > 0 && ms < LIBRARY_ADDED_MAX_MS ? ms : 0;
+}
+function libraryAddedKey(doi, ms) {
+  return LIBRARY_ADDED_PREFIX + String(LIBRARY_ADDED_MAX_MS - ms).padStart(13, '0') + ':' + doi;
+}
+function libraryAddedParse(name) {
+  const match = typeof name === 'string' && /^library:added:(\d{13}):(.+)$/.exec(name);
+  const ms = match ? LIBRARY_ADDED_MAX_MS - Number(match[1]) : 0;
+  return match && ms > 0 && libraryDoi(match[2]) === match[2] ? { doi:match[2], ms } : null;
+}
+// A failed index write must not fail a save whose record is already written; the backfill re-creates missing keys.
+async function libraryAddedIndex(kv, previous, paper) {
+  const ms = libraryAddedTime(paper), before = libraryAddedTime(previous);
+  try {
+    if (ms) await kv.put(libraryAddedKey(paper.doi, ms), '1');
+    if (before && before !== ms) await kv.delete(libraryAddedKey(paper.doi, before));
+  } catch (error) { console.warn('library added index: write skipped'); }
+}
+async function libraryAddedPage(env, limit, cursor) {
+  let listing; try { listing = await env.QL_KV.list({ prefix:LIBRARY_ADDED_PREFIX, limit, ...(cursor ? { cursor } : {}) }); } catch { libraryFail('library_storage', 503); }
+  if (!listing || !Array.isArray(listing.keys) || listing.keys.length > 20) libraryFail('library_storage', 503);
+  const entries = listing.keys.map(key => libraryAddedParse(key && key.name)).filter(Boolean);
+  const papers = (await Promise.all(entries.map(async entry => {
+    const paper = await libraryPublicPaper(env, LIBRARY_PREFIX + entry.doi, entry.doi);
+    return paper && libraryAddedTime(paper) === entry.ms ? paper : null;
+  }))).filter(Boolean);
+  const meta = await libraryGet(env.QL_KV, LIBRARY_ADDED_META_KEY);
+  const more = !listing.list_complete && typeof listing.cursor === 'string';
+  return { papers, more, cursor:listing.cursor, indexComplete:!!(meta && meta.version === 1 && meta.completedAt) };
+}
+async function libraryAddedJobTime(kv, doi) {
+  let reads = 0;
+  for (const [prefix, source] of [[MUSE_JOB_PREFIX, 'muse_job'], [GROK_JOB_PREFIX, 'grok_job'], [FULLTEXT_JOB_PREFIX, 'fulltext_job']]) {
+    reads += 1;
+    const job = await libraryGet(kv, prefix + doi);
+    if (job && job.doi === doi && job.state === 'available' && Number.isSafeInteger(job.updatedAt) && job.updatedAt > 0 && job.updatedAt < LIBRARY_ADDED_MAX_MS) {
+      return { at:new Date(job.updatedAt).toISOString(), source, reads };
+    }
+  }
+  return { reads };
+}
+// Backfill for records written before the index existed. Dry run unless apply:true; one call handles one KV list page of 20.
+// For a downloadable record without firstAvailableAt, the time comes from the full-text job's last update while it was
+// available; this equals the first availability unless the PDF was later replaced.
+async function handleLibraryAddedBackfill(request, env) {
+  try {
+    if (request.method !== 'POST' || new URL(request.url).search) libraryFail('machine_bad_request', 405);
+    await machineAuthorize(request, env, 'metadata-backfill');
+    const input = await fulltextReadJson(request, 4096, 'machine_bad_request');
+    if (Object.keys(input).some(key => !['cursor','apply'].includes(key)) || (Object.hasOwn(input, 'apply') && typeof input.apply !== 'boolean')
+        || (Object.hasOwn(input, 'cursor') && (typeof input.cursor !== 'string' || !input.cursor || input.cursor.length > 2000 || /[\x00-\x1f]/.test(input.cursor)))) libraryFail('machine_bad_request', 400);
+    const apply = input.apply === true;
+    let listing; try { listing = await env.QL_KV.list({ prefix:LIBRARY_PREFIX, limit:20, ...(input.cursor ? { cursor:input.cursor } : {}) }); } catch { libraryFail('library_storage', 503); }
+    if (!listing || !Array.isArray(listing.keys) || listing.keys.length > 20) libraryFail('library_storage', 503);
+    const results = [];
+    let reads = 1, writes = 0;
+    for (const entry of listing.keys) {
+      const doi = typeof entry.name === 'string' && entry.name.startsWith(LIBRARY_PREFIX) ? entry.name.slice(LIBRARY_PREFIX.length) : '';
+      if (!doi) continue;
+      const key = LIBRARY_PREFIX + doi, record = await libraryGet(env.QL_KV, key), paper = libraryPaper(record, doi);
+      reads += 1;
+      if (!paper) { results.push({ doi, result:'invalid_record' }); continue; }
+      const looked = !paper.firstAvailableAt && paper.fulltextStatus === 'available' ? await libraryAddedJobTime(env.QL_KV, doi) : null;
+      if (looked) reads += looked.reads;
+      const found = looked && looked.at ? looked : null;
+      let target = found ? { ...paper, firstAvailableAt:found.at } : paper, result = found ? 'would_set_first_available' : 'would_index';
+      if (apply && libraryAddedTime(target)) {
+        if (found) {
+          // Re-read so a save that happened since the first read keeps its own firstAvailableAt and PDF.
+          const latestRecord = await libraryGet(env.QL_KV, key), latest = libraryPaper(latestRecord, doi);
+          reads += 1;
+          if (latest && !latest.firstAvailableAt && latest.fulltextStatus === 'available' && latestRecord.pdf.sha256 === record.pdf.sha256) {
+            await libraryPut(env.QL_KV, key, JSON.stringify({ ...latestRecord, paper:{ ...latestRecord.paper, firstAvailableAt:found.at } }));
+            writes += 1;
+          } else target = latest || paper;
+        }
+        const ms = libraryAddedTime(target);
+        if (ms) {
+          await libraryPut(env.QL_KV, libraryAddedKey(doi, ms), '1');
+          writes += 1;
+          result = found && target.firstAvailableAt === found.at ? 'set_first_available' : 'indexed';
+        }
+      }
+      if (!libraryAddedTime(target)) result = 'no_time';
+      results.push({ doi, result, firstAvailableAt:target.firstAvailableAt || '', ingestedAt:paper.ingestedAt, ...(found ? { source:found.source } : {}) });
+    }
+    const complete = !!listing.list_complete || typeof listing.cursor !== 'string';
+    if (apply) {
+      if (complete) { await libraryPut(env.QL_KV, LIBRARY_ADDED_META_KEY, JSON.stringify({ version:1, completedAt:new Date().toISOString() })); writes += 1; }
+      libraryCatalogCache.clear();
+    }
+    return json({ ok:true, apply, results, reads, writes, complete, ...(!complete ? { cursor:listing.cursor } : {}) });
+  } catch (error) { return machineError(error); }
+}
 // ==== edge/src/02-acquire-import.js · Acquisition bot queue (Grok) and owner import ====
 // The existing Bot remains the only acquisition owner. No cookies or credentials
 // travel in task bodies. KV dedup is soft; the Bot must also claim the original ledger.
@@ -5400,7 +5518,10 @@ async function machineReplacePdf(kv, record, bytes, source, paperFields = null) 
   await libraryPut(kv, blobKey, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   pdfArchiveQueueBytes(checksum, bytes); // optional R2 copy, written after the response; off unless bound and switched on
   await libraryPut(kv, DRIVE_PENDING_PREFIX + checksum, JSON.stringify({doi:paper.doi}));
-  await libraryPut(kv, LIBRARY_PREFIX + paper.doi, JSON.stringify({version:1, paper:{...paper,fulltextStatus:'available'}, pdf:{key:blobKey,sha256:checksum,size:bytes.length,source,replacedSha256:record.pdf.sha256}}));
+  // A replacement keeps firstAvailableAt from the verified original; it records when the full text first became downloadable.
+  const replaced = {...paper,fulltextStatus:'available'};
+  await libraryPut(kv, LIBRARY_PREFIX + paper.doi, JSON.stringify({version:1, paper:replaced, pdf:{key:blobKey,sha256:checksum,size:bytes.length,source,replacedSha256:record.pdf.sha256}}));
+  await libraryAddedIndex(kv, paper, replaced);
   libraryCatalogCache.clear();
 }
 function handleMachineProtocol(request, env) {
@@ -6208,7 +6329,7 @@ async function machineRegisterOne(env, caller, item, changes, lookup) {
     await libraryPut(env.QL_KV, job.queueKey, JSON.stringify({doi:item.doi,id}), {expirationTtl:604800});
     await libraryPut(env.QL_KV, MACHINE_REGISTER_PREFIX + item.doi, JSON.stringify({version:1,doi:item.doi,title:item.title,paperTitle:named.title,...titleNote,source:item.source,section:item.section,registeredBy:caller.id,registeredAt:now,taskId:id}));
   } catch (error) {
-    for (const key of [MUSE_JOB_PREFIX + item.doi, job.queueKey, MACHINE_REGISTER_PREFIX + item.doi, LIBRARY_PREFIX + item.doi, 'library:attempt:' + item.doi]) {
+    for (const key of [MUSE_JOB_PREFIX + item.doi, job.queueKey, MACHINE_REGISTER_PREFIX + item.doi, LIBRARY_PREFIX + item.doi, libraryAddedKey(item.doi, now), 'library:attempt:' + item.doi]) {
       try { await env.QL_KV.delete(key); } catch {}
     }
     libraryCatalogCache.clear();
@@ -7335,7 +7456,7 @@ const METRICS_SWITCH_KEY = 'cfg:metrics_enabled', METRICS_SWITCH_TTL_MS = 60000,
 const METRICS_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS']);
 const METRICS_ROUTES = new Set([
   '/api/machine/d1-backfill',
-  '/api/library', '/api/machine/metadata-backfill', '/api/fulltext-worker', '/api/fulltext-import', '/api/muse/protocol', '/api/muse/request', '/api/muse/retry',
+  '/api/library', '/api/machine/metadata-backfill', '/api/machine/added-backfill', '/api/fulltext-worker', '/api/fulltext-import', '/api/muse/protocol', '/api/muse/request', '/api/muse/retry',
   '/api/muse/claim', '/api/muse/receipt', '/api/muse/upload', '/api/muse/reader-upload', '/api/muse/review',
   '/api/machine/protocol', '/api/machine/upload', '/api/machine/status', '/api/machine/tasks', '/api/machine/scope-uncertain', '/api/machine/abandoned',
   '/api/machine/claim', '/api/machine/renew', '/api/machine/return', '/api/machine/requeue', '/api/machine/register', '/api/machine/hold-review',
@@ -8014,6 +8135,7 @@ async function routeRequest(request, env, ctx) {
     museReviewInstant = museReviewConfigured(env);
     if (url.pathname === '/api/library') return handleLibrary(request, env);
     if (url.pathname === '/api/machine/metadata-backfill') return handleLibraryMetadataBackfill(request, env);
+    if (url.pathname === '/api/machine/added-backfill') return handleLibraryAddedBackfill(request, env);
     if (url.pathname === '/api/fulltext-worker') return handleFulltextWorker(request, env);
     if (url.pathname === '/api/fulltext-import') return handleFulltextImport(request, env);
     if (url.pathname === '/api/muse/protocol') return handleMuseProtocol(request, env);

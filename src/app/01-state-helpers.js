@@ -270,7 +270,7 @@
       topicUnclassified: topicState.topicUnclassified,
       tagMode: normalizeTagMode(topicState.topicUnclassified ? null : params.get('tagmode')),
       lane: params.get('lane') || 'core',
-      sort: ['smart', 'date-desc', 'date-asc', 'journal-date'].includes(params.get('sort')) ? params.get('sort') : 'date-desc',
+      sort: ['smart', 'date-desc', 'date-asc', 'journal-date', 'added-desc'].includes(params.get('sort')) ? params.get('sort') : 'date-desc',
       range: ['7', '14', '30', '90', '365', 'all'].includes(params.get('range')) ? params.get('range') : defaultRange(mode),
       minor: params.get('minor') === '1',
       reading: ['abstract', 'guide', 'quicklook'].includes(params.get('reading')) ? params.get('reading') : '',

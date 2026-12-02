@@ -112,6 +112,16 @@
     }
     return '';
   }
+  function addedSortNotice() {
+    if (state.mode !== 'library' || listSort() !== 'added-desc' || exactDoi(state.search)) return '';
+    const loading = ADDED_LIBRARY.state === 'loading' || ADDED_LIBRARY.state === 'idle';
+    const action = ADDED_LIBRARY.state === 'error' ? '<button type="button" class="btn-sm" data-action="load-added-library">重试</button>'
+      : ADDED_LIBRARY.more ? '<button type="button" class="btn-sm" data-action="load-added-library">继续加载更早的</button>' : '';
+    const gap = !loading && ADDED_LIBRARY.state !== 'error' && !ADDED_LIBRARY.indexComplete ? '时间索引尚未回填，目前只列出本功能上线后新入库或新变为可下载的文献。' : '';
+    return '<p class="added-sort-note" role="status">按全文首次变为可下载的时间排序，尚不可下载的按题录入库时间。'
+      + (ADDED_LIBRARY.more ? '没有入库时间的公开题录要等前面的分页加载完才出现。' : '没有入库时间的公开题录排在最后。')
+      + gap + (loading ? '正在加载这一页…' : '') + action + '</p>';
+  }
   function renderDoiStream(doi, streamEl, loadMoreBtn) {
     if (DEFERRED && !partsReady('feeds', 'library', 'quicklooks', 'radar')) {
       ['#aiDigest', '#modeNote', '#laneBar', '#rangeBar', '#ftBar', '#curatedDayBar', '#sortSelector'].forEach(selector => { const el = $(selector); if (el) el.hidden = true; });
@@ -185,18 +195,25 @@
       return;
     }
 
+    if (state.mode === 'library' && listSort() === 'added-desc' && ADDED_LIBRARY.state === 'idle') loadAddedLibrary();
     const filtered = getFilteredArticles();
     renderDigestBar(filtered);
     renderActiveFilterChips(filtered.length);
     syncToolRowVisibility();
     renderCuratedDayBar();
     renderMoreFilters();
-    { const ss = $('#sortSelector'); if (ss) { ss.hidden = state.mode === 'curated'; ss.value = state.sort; } }
+    { const ss = $('#sortSelector'); if (ss) {
+      const added = ss.querySelector('option[value="added-desc"]');
+      if (added) added.hidden = added.disabled = state.mode !== 'library';
+      ss.hidden = state.mode === 'curated'; ss.value = listSort();
+    } }
+    const addedSort = listSort() === 'added-desc';
     syncUrl();
 
     if (filtered.length === 0) {
-      streamEl.innerHTML = radarArchiveNotice() + renderEmptyFilters();
-      if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
+      streamEl.innerHTML = radarArchiveNotice() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
+      if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
+      streamEl.innerHTML += addedSortNotice();
         if (loadMoreBtn) loadMoreBtn.hidden = true;
       return;
     }
@@ -204,13 +221,15 @@
     const pageLen = state.viewMode === 'compact' ? 50 : state.pageSize;
     const visibleItems = filtered.slice(0, state.page * pageLen);
 
-    const groupBy = state.mode === 'curated' ? null : (state.sort === 'journal-date' ? 'journal' : (state.sort === 'date-asc' || state.sort === 'date-desc') ? 'date' : null);
+    const sort = listSort();
+    const groupBy = state.mode === 'curated' ? null : (sort === 'journal-date' ? 'journal' : addedSort ? 'added' : (sort === 'date-asc' || sort === 'date-desc') ? 'date' : null);
     if (groupBy && state.mode !== 'curated') {
       const maxD = maxDate();
       const recentCut = maxD ? (() => { const d = new Date(maxD.slice(0, 10) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 45); return d.toISOString().slice(0, 10); })() : '';
       const currentMonth = beijingToday().slice(0, 7);
       const keyOf = p => {
         if (groupBy === 'journal') return p.cleanJournal || p.journal || '未标注期刊';
+        if (groupBy === 'added') { const day = libraryAddedDay(p); return day ? day + ' 可下载/入库' : '入库时间未记录'; }
         const month = (p.date || '').slice(0, 7);
         if (datePrecision(p) === 'month') {
           return month > currentMonth ? `即将出版 · ${month} 刊期` : `${month} · 刊期（日未核验）`;
@@ -253,8 +272,8 @@
       streamEl.innerHTML = visibleItems.map(renderArticleCard).join('');
     }
 
-    if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
-    { const note = radarArchiveNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
+    if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
+    { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;
     }

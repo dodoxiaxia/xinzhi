@@ -492,7 +492,10 @@ async function machineReplacePdf(kv, record, bytes, source, paperFields = null) 
   await libraryPut(kv, blobKey, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   pdfArchiveQueueBytes(checksum, bytes); // optional R2 copy, written after the response; off unless bound and switched on
   await libraryPut(kv, DRIVE_PENDING_PREFIX + checksum, JSON.stringify({doi:paper.doi}));
-  await libraryPut(kv, LIBRARY_PREFIX + paper.doi, JSON.stringify({version:1, paper:{...paper,fulltextStatus:'available'}, pdf:{key:blobKey,sha256:checksum,size:bytes.length,source,replacedSha256:record.pdf.sha256}}));
+  // A replacement keeps firstAvailableAt from the verified original; it records when the full text first became downloadable.
+  const replaced = {...paper,fulltextStatus:'available'};
+  await libraryPut(kv, LIBRARY_PREFIX + paper.doi, JSON.stringify({version:1, paper:replaced, pdf:{key:blobKey,sha256:checksum,size:bytes.length,source,replacedSha256:record.pdf.sha256}}));
+  await libraryAddedIndex(kv, paper, replaced);
   libraryCatalogCache.clear();
 }
 function handleMachineProtocol(request, env) {
@@ -1300,7 +1303,7 @@ async function machineRegisterOne(env, caller, item, changes, lookup) {
     await libraryPut(env.QL_KV, job.queueKey, JSON.stringify({doi:item.doi,id}), {expirationTtl:604800});
     await libraryPut(env.QL_KV, MACHINE_REGISTER_PREFIX + item.doi, JSON.stringify({version:1,doi:item.doi,title:item.title,paperTitle:named.title,...titleNote,source:item.source,section:item.section,registeredBy:caller.id,registeredAt:now,taskId:id}));
   } catch (error) {
-    for (const key of [MUSE_JOB_PREFIX + item.doi, job.queueKey, MACHINE_REGISTER_PREFIX + item.doi, LIBRARY_PREFIX + item.doi, 'library:attempt:' + item.doi]) {
+    for (const key of [MUSE_JOB_PREFIX + item.doi, job.queueKey, MACHINE_REGISTER_PREFIX + item.doi, LIBRARY_PREFIX + item.doi, libraryAddedKey(item.doi, now), 'library:attempt:' + item.doi]) {
       try { await env.QL_KV.delete(key); } catch {}
     }
     libraryCatalogCache.clear();

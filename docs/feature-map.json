@@ -2813,6 +2813,22 @@
           "expect": "attached"
         },
         {
+          "id": "library-sort-added-desc",
+          "label": "最近可下载/入库",
+          "selector": ".added-sort-note",
+          "trigger": "按 setup 的顺序操作",
+          "setup": [
+            {
+              "select": [
+                "#sortSelector",
+                "added-desc"
+              ]
+            }
+          ],
+          "expect": "visible",
+          "screenshot": true
+        },
+        {
           "id": "library-compact",
           "label": "紧凑列表",
           "selector": ".compact-row",

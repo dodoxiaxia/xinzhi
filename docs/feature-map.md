@@ -264,6 +264,7 @@
 | library-sort-date-asc | 最早在前 | `#sortSelector option[value="date-asc"]` | attached | [{"select":["#sortSelector","date-asc"]}] |
 | library-sort-journal-date | 按期刊分组 | `#sortSelector option[value="journal-date"]` | attached | [{"select":["#sortSelector","journal-date"]}] |
 | library-sort-smart | 导读与摘要优先 | `#sortSelector option[value="smart"]` | attached | [{"select":["#sortSelector","smart"]}] |
+| library-sort-added-desc | 最近可下载/入库 | `.added-sort-note` | visible | [{"select":["#sortSelector","added-desc"]}] |
 | library-compact | 紧凑列表 | `.compact-row` | visible | [{"click":"#viewCompactBtn"}] |
 | library-cards | 详细卡片 | `.article-card` | visible | [{"click":"#viewCompactBtn"},{"click":"#viewCardsBtn"}] |
 | library-empty | 没有匹配文献 | `.empty-state` | visible | [{"goto":"/?mode=library&q=feature-map-no-match-zzzz"}] |

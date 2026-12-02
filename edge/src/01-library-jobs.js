@@ -57,7 +57,7 @@ function libraryPaper(record, expectedDoi = '') {
     url:'https://doi.org/' + encodeURIComponent(input.doi).replace(/%2F/gi, '/'), authors:(Array.isArray(input.authors) ? input.authors : []).map(name => libraryText(name, 200)).filter(Boolean).slice(0, 30),
     date:/^\d{4}(?:-\d{2})?(?:-\d{2})?$/.test(input.date || '') ? input.date : '', datePrecision:['day','month','year'].includes(input.datePrecision) ? input.datePrecision : '',
     dateBasis:libraryText(input.dateBasis || '', 100), ingestedAt:typeof input.ingestedAt === 'string' && !isNaN(Date.parse(input.ingestedAt)) ? input.ingestedAt : '',
-    metadataStatus:LIBRARY_METADATA_STATUSES.includes(input.metadataStatus) ? input.metadataStatus : 'external_bibliography_checked', fulltextStatus:input.fulltextStatus, ...(input.fulltextStatus === 'pending' && input.fulltextReason === 'temporary' ? { fulltextReason:'temporary' } : {}), ...(input.fulltextStatus === 'available' && input.fulltextVerification === 'manual_release' ? { fulltextVerification:'manual_release' } : {}), ...(input.fulltextStatus === 'available' && ['accepted','proof','preprint'].includes(input.fulltextVersion) ? { fulltextVersion:input.fulltextVersion } : {}), basis:'官方题录来源关联 · 未做医学全文审阅' };
+    metadataStatus:LIBRARY_METADATA_STATUSES.includes(input.metadataStatus) ? input.metadataStatus : 'external_bibliography_checked', fulltextStatus:input.fulltextStatus, ...(input.fulltextStatus === 'pending' && input.fulltextReason === 'temporary' ? { fulltextReason:'temporary' } : {}), ...(input.fulltextStatus === 'available' && input.fulltextVerification === 'manual_release' ? { fulltextVerification:'manual_release' } : {}), ...(input.fulltextStatus === 'available' && ['accepted','proof','preprint'].includes(input.fulltextVersion) ? { fulltextVersion:input.fulltextVersion } : {}), ...(input.fulltextStatus === 'available' && typeof input.firstAvailableAt === 'string' && input.firstAvailableAt.length <= 40 && Number.isFinite(Date.parse(input.firstAvailableAt)) ? { firstAvailableAt:input.firstAvailableAt } : {}), basis:'官方题录来源关联 · 未做医学全文审阅' };
   return paper;
 }
 async function libraryGet(kv, key) {
@@ -487,7 +487,11 @@ async function librarySave(kv, paper, fetched, error, sourceRetryAfter = 0, { ma
   }
   const latestRecord = await libraryGet(kv, key), latest = libraryPaper(latestRecord, paper.doi);
   if (latest && latest.fulltextStatus === 'available') { await libraryStoredPdf(kv, latestRecord); return { paper:latest }; }
+  // Set once, the first time the full text becomes downloadable. A later save keeps the earlier value.
+  if (paper.fulltextStatus === 'available' && !paper.firstAvailableAt) paper = { ...paper, firstAvailableAt:(latest && latest.firstAvailableAt) || new Date().toISOString() };
   await libraryPut(kv, key, JSON.stringify({ version:1, paper, ...(pdf ? { pdf } : {}), ...(machineRegistration ? { machineRegistration:true } : {}) }));
+  const savedPaper = libraryPaper({ version:1, paper, ...(pdf ? { pdf } : {}) }, paper.doi);
+  if (savedPaper) await libraryAddedIndex(kv, latest, savedPaper);
   libraryCatalogCache.clear();
   const retryAfter = paper.fulltextStatus === 'pending' ? sourceRetryAfter || Date.now() + LIBRARY_RETRY_SECONDS * 1000 : 0;
   const priorAttempt = paper.fulltextStatus !== 'available' ? await libraryGet(kv, 'library:attempt:' + paper.doi) : null;
@@ -513,9 +517,19 @@ async function handleLibrary(request, env) {
       if (paper) { const observed = libraryObservedPaper(paper, attempt, job); return json({ ok:true, found:true, paper:observed, status:observed.fulltextStatus, ...(!inProgress && observed.fulltextStatus === 'pending' && attempt && !attempt.paused ? libraryRetryInfo(attempt.retryAfter) : {}), ...publicAttempt, ...(job ? { job } : {}) }); }
       return json({ ok:true, found:false, ...publicAttempt, ...(!inProgress && attempt && attempt.status === 'pending' && !attempt.paused ? libraryRetryInfo(attempt.retryAfter) : {}), ...(job ? { job } : {}), ...(!inProgress && attempt && ['pending','review'].includes(attempt.status) ? { status:attempt.status } : {}) });
     }
-    if ([...url.searchParams.keys()].some(key => !['cursor','limit'].includes(key)) || url.searchParams.getAll('cursor').length > 1 || url.searchParams.getAll('limit').length > 1) libraryFail('library_bad_doi', 400);
+    const sortValues = url.searchParams.getAll('sort');
+    if ([...url.searchParams.keys()].some(key => !['cursor','limit','sort'].includes(key)) || url.searchParams.getAll('cursor').length > 1 || url.searchParams.getAll('limit').length > 1 || sortValues.length > 1 || (sortValues.length && sortValues[0] !== 'added-desc')) libraryFail('library_bad_doi', 400);
     const cursor = url.searchParams.get('cursor') || '', rawLimit = url.searchParams.get('limit') || '20';
     if (cursor.length > 2000 || /[\x00-\x1f]/.test(cursor) || !/^\d{1,2}$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 20) libraryFail('library_bad_doi', 400);
+    if (sortValues[0] === 'added-desc') {
+      const addedKey = 'added:' + rawLimit + ':' + cursor, addedCached = libraryCatalogCache.get(addedKey);
+      if (addedCached && addedCached.kv === env.QL_KV && addedCached.until > Date.now()) return json(addedCached.payload);
+      const page = await libraryAddedPage(env, Number(rawLimit), cursor);
+      const addedPayload = { ok:true, papers:page.papers, sort:'added-desc', indexComplete:page.indexComplete, ...(page.more && typeof page.cursor === 'string' ? { cursor:page.cursor } : {}) };
+      if (libraryCatalogCache.size >= 50) libraryCatalogCache.clear();
+      libraryCatalogCache.set(addedKey, { payload:addedPayload, kv:env.QL_KV, until:Date.now() + 30000 });
+      return json(addedPayload);
+    }
     const cacheKey = rawLimit + ':' + cursor, cachedPage = libraryCatalogCache.get(cacheKey);
     if (cachedPage && cachedPage.kv === env.QL_KV && cachedPage.until > Date.now()) return json(cachedPage.payload);
     let listing; try { listing = await env.QL_KV.list({ prefix:LIBRARY_PREFIX, limit:Number(rawLimit), ...(cursor ? { cursor } : {}) }); } catch { libraryFail('library_storage', 503); }

@@ -614,6 +614,7 @@ run_suite() {
   run_python_browser 'test_topic_multitag_ui' yes python3 scripts/test_topic_multitag_ui.py
   run_python_browser 'test_radar_filter_followup_ui' yes python3 scripts/test_radar_filter_followup_ui.py
   run_python_browser 'test_library_more_filters_ui' yes python3 scripts/test_library_more_filters_ui.py
+  run_python_browser 'test_library_added_sort_ui' yes python3 scripts/test_library_added_sort_ui.py
   run_python_browser 'test_search_zh_expansion_ui' yes python3 scripts/test_search_zh_expansion_ui.py
 
   echo '== Browser tests (Python + Playwright)'
