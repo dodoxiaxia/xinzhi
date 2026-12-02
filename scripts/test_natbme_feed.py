@@ -235,6 +235,11 @@ class NatBMEFeedTests(unittest.TestCase):
                 self.assertEqual(item['journal'], NATBME_NAME)
                 self.assertEqual(item['date'], window[item['doi']]['date'])
                 self.assertTrue(item['url'].startswith('https://'))
+            # A qualified Chinese title keeps the fixture on the public list; the hold
+            # removes English-only rows before the bundle is written.
+            for item in merged['items']:
+                item['titleZh'] = item.get('titleZh') or '合成中文题名'
+            (root / 'data' / 'candidates.json').write_text(json.dumps(merged, ensure_ascii=False))
 
             dest = root / 'public'
             with patch.object(builder, 'ROOT', root), \

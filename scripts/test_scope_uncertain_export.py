@@ -253,6 +253,7 @@ class ScopeUncertainExportTests(unittest.TestCase):
                     {
                         'id': 'cand-uncertain-1',
                         'title': 'Hospital resource utilization in general medicine',
+                        'titleZh': '综合医学住院资源使用',
                         'doi': '10.1000/cand-unc-1',
                         'journal': 'JAMA',
                         'url': 'https://doi.org/10.1000/cand-unc-1',
@@ -262,6 +263,7 @@ class ScopeUncertainExportTests(unittest.TestCase):
                     {
                         'id': 'cand-hidden-mirror',
                         'title': 'Clinical perspectives on general care',
+                        'titleZh': '综合照护临床观点',
                         'doi': hidden_rec['doi'],
                         'journal': 'JAMA',
                         'url': 'https://doi.org/' + hidden_rec['doi'],
@@ -271,6 +273,7 @@ class ScopeUncertainExportTests(unittest.TestCase):
                     {
                         'id': 'cand-cv-keep',
                         'title': 'Catheter ablation for atrial fibrillation',
+                        'titleZh': '房颤导管消融',
                         'doi': '10.1000/cand-cv-keep',
                         'journal': 'Heart',
                         'url': 'https://doi.org/10.1000/cand-cv-keep',
@@ -355,6 +358,7 @@ class ScopeUncertainExportTests(unittest.TestCase):
                     {
                         'id': 'cand-unc-1',
                         'title': 'Hospital resource utilization in general medicine',
+                        'titleZh': '综合医学住院资源使用',
                         'doi': '10.1000/paper-unc-1',
                         'journal': 'JAMA',
                         'url': 'https://doi.org/10.1000/paper-unc-1',
@@ -364,6 +368,7 @@ class ScopeUncertainExportTests(unittest.TestCase):
                     {
                         'id': 'cand-unc-2',
                         'title': 'General inpatient safety coordination review',
+                        'titleZh': '住院安全协调综述',
                         'doi': '',
                         'journal': 'BMJ',
                         'date': '2026-11-11',

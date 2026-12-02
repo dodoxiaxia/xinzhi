@@ -474,6 +474,7 @@
 | download-running | 正在获取全文 | `.ft-running` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | download-verifying | 核验中 | `.ft-verifying` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | download-ready | 全文可下载 | `.ft-badge-ready` | attached | [{"goto":"/?mode=library&lane=all&ft=ready"}] |
+| download-version | PDF 版本标签 | `.ft-version` | attached | SKIP: 标签来自全文接口的 fulltextVersion，本地静态页没有这份字段 |
 | download-failed | 全文未取得 | `.ft-failed` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | download-review | 核验未通过 | `.ft-review` | visible | SKIP: 需要远程任务状态或服务开关；本地静态服务不提供 API，不伪造结果 |
 | legacy-filter-sheet | 旧筛选面板节点保留，入口已隐藏 | `#appSidebar` | attached | [{"goto":"/?mode=library&lane=all"}] |

@@ -585,7 +585,18 @@ class BrowserChecks:
                     ':is(.title-open, .article-title-en, .weekly-auto-en):visible').all_text_contents(), mode + ' titles')
                 gist_count = clean_text(gists.all_text_contents(), mode + ' gists')
                 evidence.append(f'{mode}: {title_count} titles, {gist_count} gists')
-        library_path = self.site.http.base + '/' + self.site.parts['library']
+            library_path = self.site.http.base + '/' + self.site.parts['library']
+            # The library script is requested when that column renders. Its response can
+            # land after the titles are already on the page, so wait for that response.
+            if library_path not in loaded:
+                try:
+                    page.wait_for_event(
+                        'response',
+                        lambda response: response.url == library_path and response.status == 200,
+                        timeout=2000,
+                    )
+                except Exception:
+                    pass
         require(library_path in loaded, 'browser-loaded library data', 'asset was not read')
         library = self.site.part('library')
         require(library['papers'], 'nonempty public library payload', '0 papers')

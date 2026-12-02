@@ -388,6 +388,7 @@
       fulltextStatus: ['available', 'pending', 'review', 'manual_needed'].includes(raw.fulltextStatus) ? raw.fulltextStatus : 'pending',
       // Set only by the server for a paper released through manual hold-review (the DOI-in-full-text check was skipped).
       fulltextVerification: raw.fulltextStatus === 'available' && raw.fulltextVerification === 'manual_release' ? 'manual_release' : '',
+      fulltextVersion: raw.fulltextStatus === 'available' && ['accepted', 'proof', 'preprint'].includes(raw.fulltextVersion) ? raw.fulltextVersion : '',
       basis: '官方题录 · 非全文精读', tags: rawTags, studyDesign: '研究类型待核验', quantitativeMetrics: {}
     };
     normalizePaper(p);
@@ -2500,6 +2501,7 @@
   // One status description per paper for the whole page. The card, the DOI search view and the empty state all
   // render it, so the same task never shows different words in two places (see docs/使用说明.md "全文状态").
   const FT_STEPS = ['排队下载', '核验中', '可阅读'];
+  const FT_VERSION_LABEL = { accepted: '接收稿', proof: '校样', preprint: '预印本' };
   function ftMaintainerMode() { return typeof MAINTAINER !== 'undefined' && MAINTAINER === true; }
   function fulltextView(p) {
     const view = fulltextState(p);
@@ -2578,6 +2580,8 @@
       if (label) view.short = view.headline = label;
     }
     const job = doi && DOI_JOBS.get(doi), safeDoi = esc(doi || '');
+    const versionName = view.action === 'download' && doi ? FT_VERSION_LABEL[DOI_FULLTEXT.get(doi) && DOI_FULLTEXT.get(doi).fulltextVersion] : '';
+    const versionHtml = versionName ? '<span class="ft-version" title="这份 PDF 的出版版本">' + esc(versionName) + '</span>' : '';
     const upload = doi && view.upload ? '<a class="ft-link" href="/api/muse/reader-upload?doi=' + encodeURIComponent(doi) + '" target="_blank" rel="noopener">已有 PDF？直接上传</a>' : '';
     const officialUrl = officialArticleUrl(p);
     const official = officialUrl ? '<a class="ft-link" href="' + esc(officialUrl) + '" target="_blank" rel="noopener">官网原文 ↗</a>' : '';
@@ -2594,7 +2598,7 @@
     if (!full) {
       const badgeTitle = view.headline + (view.eta ? '。' + view.eta : '');
       const badgeAria = view.short + '：' + badgeTitle;
-      if (view.action === 'download') return '<span class="ft-badge ft-badge-ready" role="status" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>' + primary + form;
+      if (view.action === 'download') return '<span class="ft-badge ft-badge-ready" role="status" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>' + primary + form + versionHtml;
       const compactBadge = view.kind === 'none' ? '' : '<span class="ft-badge ft-badge-' + view.kind + '" title="' + esc(badgeTitle) + '" aria-label="' + esc(badgeAria) + '">' + esc(view.short) + '</span>';
       const compactPrimary = view.kind === 'none' ? primary.replace(/^(<(?:button|a)\b)/, '$1 title="' + esc(badgeTitle) + '"') : primary;
       return '<span class="ft-status ft-compact ft-' + view.kind + '" role="status" data-ft-doi="' + safeDoi + '">' + compactBadge + '<span class="ft-summary">' + esc(badgeTitle) + '</span>' + compactPrimary + '</span>' + form;
@@ -2610,7 +2614,7 @@
       return '<div class="ft-status ft-full ft-' + view.kind + '" data-ft-doi="' + safeDoi + '">'
         + '<div class="ft-head">' + fullBadge
         + '<p class="ft-line" role="status"><b title="' + esc(view.headline) + '">' + esc(view.headline) + '</b></p>'
-        + '<span class="ft-head-action" data-drawer-ft-primary>' + (view.action === 'download' ? '' : primary) + '</span></div>'
+        + '<span class="ft-head-action" data-drawer-ft-primary>' + (view.action === 'download' ? '' : primary) + '</span>' + (view.action === 'download' ? versionHtml : '') + '</div>'
         + (view.action === 'download' ? '<div class="ft-dl-slot" data-drawer-ft-form-slot></div>' : form)
         + (view.kind === 'ready' ? '' : '<ol class="ft-steps">' + steps + '</ol>')
         + (secondary ? '<div class="ft-sub">' + secondary + '</div>' : '')
@@ -2618,7 +2622,7 @@
     }
     return '<div class="ft-status ft-full ft-' + view.kind + '" data-ft-doi="' + safeDoi + '">' + fullBadge + (view.kind === 'ready' ? '' : '<ol class="ft-steps">' + steps + '</ol>')
       + '<p class="ft-line" role="status"><b>' + esc(view.headline) + '</b>' + (view.eta ? '<span class="ft-eta">' + esc(view.eta) + '</span>' : '') + '</p>'
-      + '<div class="ft-actions">' + primary + (view.action === 'official' ? '' : official) + upload + '</div>' + form + maint + '</div>';
+      + '<div class="ft-actions">' + primary + versionHtml + (view.action === 'official' ? '' : official) + upload + '</div>' + form + maint + '</div>';
   }
   function pdfDownloadLink(p) {
     // In the DOI search view the card carries the full status block instead, so it is never repeated.

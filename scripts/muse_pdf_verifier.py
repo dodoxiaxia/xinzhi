@@ -147,21 +147,171 @@ def repository_cover_title(text):
     return None
 
 
-def metadata_has_doi(reader, pattern):
-    # Same Info fields and XMP text as the upload check. The DOI-in-document checks still run for both parsers.
+def metadata_text(reader):
+    # Same Info fields and XMP text as the upload check. Unreadable metadata is empty, not an error.
     try:
         info = reader.metadata or {}
-        if any(page_has_doi(info[key], pattern) for key in
-               ('/Subject', '/Keywords', '/Title', '/Author', '/doi', '/DOI') if isinstance(info.get(key), str)):
-            return True
+        parts = [info[key] for key in ('/Subject', '/Keywords', '/Title', '/Author', '/doi', '/DOI')
+                 if isinstance(info.get(key), str)]
         packet = reader.trailer['/Root'].get('/Metadata')
         if packet is not None:
             xml = packet.get_object().get_data()[:400000].decode('utf-8', errors='replace')
-            return page_has_doi(html.unescape(re.sub(r'<[^>]*>', ' ', xml)), pattern)
+            parts.append(html.unescape(re.sub(r'<[^>]*>', ' ', xml)))
+        return '\n'.join(parts)
     except Exception:
-        # Optional fallback evidence. Ignore unreadable metadata.
-        pass
+        return ''
+
+
+def metadata_has_doi(reader, pattern):
+    return page_has_doi(metadata_text(reader), pattern)
+
+
+# Version is recorded and never used as a reason to reject. Official articles stay "published" (no reader-facing label).
+VERSION_PREPRINT = re.compile(r'(?:medrxiv|biorxiv)\s+preprint|\bthis\s+(?:article\s+is\s+a\s+)?preprint\b', re.I)
+VERSION_PROOF_EXTRA = re.compile(r'\buncorrected\s+proof\b|\bauthors?\'?s?\s+proof\b', re.I)
+PAYWALL = re.compile(
+    r'(?:sign\s+in|log\s+in|login\s+to|subscribe\s+to\s+(?:access|read|this)|purchase\s+(?:this|access)|'
+    r'access\s+denied|institutional\s+(?:login|access)|buy\s+this\s+article|cookies?\s+(?:are\s+)?required)',
+    re.I)
+ANY_DOI = re.compile(r'(?<![0-9A-Za-z])10\.\d{4,9}\s*/\s*[^\s]')
+
+
+def publication_version(page_text):
+    """Watermarks on the first page only. A later mention of a preprint does not relabel the file."""
+    head = (page_text or '')[:800]
+    if PROOF_STAGE.search(head) or VERSION_PROOF_EXTRA.search(head):
+        return 'proof'
+    if VERSION_PREPRINT.search(head):
+        return 'preprint'
+    if 'accepted manuscript' in head.casefold():
+        return 'accepted'
+    return 'published'
+
+
+def claimed_pattern(doi, strict=False):
+    wrapped = r'\s*'.join(re.escape(c) for c in doi)
+    if strict:
+        return (r'''(?:^|(?<=[\s(:'"<\[{])|(?<=\bdoi\.org/))''' + wrapped
+                + r'''(?=$|\s|[.,;:)\]}'">]+(?=\s|$))''')
+    return r'(?<![a-z0-9])' + wrapped + r'(?![a-z0-9])'
+
+
+def readable_page(text):
+    shown = re.sub(r'\s+', '', text or '')
+    letters = len(re.sub(r'[^A-Za-z]', '', shown))
+    return letters >= 20 and letters * 2 >= len(shown)
+
+
+def direct_title_on_page(text, title, cleaned=None):
+    """Title as the upload check's direct match: exact text, a dropped section label, or ß read as fl. Not a spelling variant."""
+    if exact_title_matches(text, title, cleaned):
+        return True
+    plain = TITLE_MARKUP.sub('', title or '')
+    if '\u00df' in (text or '') and exact_title_matches(text.replace('\u00df', 'fl'), plain, None):
+        return True
+    stripped = SECTION_LABEL.sub('', plain)
+    if stripped != plain and len(normalized(stripped)) >= 5:
+        return exact_title_matches(text, stripped, cleaned) or (
+            '\u00df' in (text or '') and exact_title_matches(text.replace('\u00df', 'fl'), stripped, None))
     return False
+
+
+def title_signal(text, title, cleaned, doi_confirmed):
+    if direct_title_on_page(text, title, cleaned) or title_matches(text, title, cleaned):
+        return True
+    if not doi_confirmed or re.search(r'\bmedical\s+news\s+in\s+brief\b', text or '', re.I):
+        return False
+    plain = TITLE_MARKUP.sub('', title or '')
+    return any(catalog_title_variant(text, candidate) for candidate in (plain, SECTION_LABEL.sub('', plain)))
+
+
+def later_page_doi(texts, doi):
+    """Claimed DOI on a page after the first, skipping a references page that also carries several other DOIs."""
+    pattern = claimed_pattern(doi)
+    target = doi.lower()
+    for text in texts[1:]:
+        if not page_has_doi(text, pattern):
+            continue
+        others = set()
+        for match in re.finditer(r'10\.\d{4,9}/[^\s"<>()\[\],;]+', text, re.I):
+            token = match.group(0).lower().rstrip('.')
+            if not token or token.endswith('/') or target.startswith(token) or token.startswith(target):
+                continue
+            others.add(token)
+        if len(others) <= 1:
+            return True
+    return False
+
+
+def worker_level(texts, cleaned, reader, doi, title):
+    """Upload-precheck decision on one parser's text. Empty string means this reading is not enough to accept.
+    A different article's DOI is not accepted. DOI and title that exist only in file metadata are not enough."""
+    page = texts[0] if texts else ''
+    pattern = claimed_pattern(doi)
+    doi_page = page_has_doi(page, pattern)
+    doi_in_pages = doi_page or any(page_has_doi(text, pattern) for text in texts)
+    later = (not doi_page) and later_page_doi(texts, doi)
+    meta_blob = metadata_text(reader) if reader is not None else ''
+    meta = page_has_doi(meta_blob, pattern)
+    doi_confirmed = doi_in_pages or later or meta
+    title_direct = direct_title_on_page(page, title, cleaned)
+    title_ok = title_signal(page, title, cleaned, doi_confirmed)
+    page_foreign = ANY_DOI.search(page or '') and not doi_page and not any(page_has_doi(text, pattern) for text in texts)
+    meta_foreign = ANY_DOI.search(meta_blob) and not meta and not doi_in_pages
+    if page_foreign or (meta_foreign and title_ok):
+        return ''
+    # A login or paywall page may repeat the title and keep the DOI in metadata only. Without the DOI in the
+    # page text, that page is not the article.
+    if PAYWALL.search('\n'.join(texts[:3])) and not doi_in_pages:
+        return ''
+    if doi_page and title_ok:
+        return 'full'
+    if title_ok and meta and not doi_in_pages:
+        return 'metadata_doi'
+    if title_ok and later:
+        return 'doi_later_page'
+    if title_ok and doi_in_pages:
+        return 'full'
+    matched = TITLE_MARKUP.sub('', title or '')
+    stripped = SECTION_LABEL.sub('', matched)
+    matched_len = len(normalized(stripped if stripped != matched and direct_title_on_page(page, stripped, cleaned) else matched))
+    if title_direct and not doi_confirmed and not page_foreign and not ANY_DOI.search(meta_blob) and matched_len >= 20:
+        return 'title_only'
+    if not readable_page(page) and doi_page:
+        expected = normalized(title)
+        meta_title = False
+        for part in (meta_blob or '').split('\n'):
+            value = normalized(part)
+            if len(value) >= 10 and (expected in value or (value in expected and len(value) >= len(expected) * 0.8)):
+                meta_title = True
+                break
+        return 'metadata_title' if meta_title else 'doi_only'
+    return ''
+
+
+def clearly_other_article(texts, doi, title, cleaned):
+    """Readable first page of a different paper: its own DOI, not this title and not this DOI."""
+    page = texts[0] if texts else ''
+    if not readable_page(page):
+        return False
+    pattern = claimed_pattern(doi)
+    if any(page_has_doi(text, pattern) for text in texts):
+        return False
+    if direct_title_on_page(page, title, cleaned) or title_matches(page, title, cleaned):
+        return False
+    return bool(ANY_DOI.search(page))
+
+
+def relaxed_identity(pairs, reader, doi, title):
+    """Second-pass identity at the same bar as the upload precheck. One parser's reading is enough when the other
+    did not extract a different article. Both still have to open every page; that check happens before this."""
+    if any(repository_cover_title(texts[0] if texts else '') is not None for texts, _cleaned in pairs):
+        return False
+    if any(clearly_other_article(texts, doi, title, cleaned) for texts, cleaned in pairs):
+        return False
+    if any(document_identity_matches([(texts, cleaned)], reader, doi, title) for texts, cleaned in pairs):
+        return True
+    return any(worker_level(texts, cleaned, reader, doi, title) for texts, cleaned in pairs)
 
 
 CFF_FONT_BYTES = 256 * 1024
@@ -370,7 +520,10 @@ def verify(path, doi, title, release_sha256=None):
             if recovered and not any(value.strip() for value in pypdf_texts):
                 return result
             result['pages'] = pypdf_page_count
-        # Each parser must independently find the title and the claimed DOI in the document.
+            result['version'] = publication_version((pypdf_texts[0] if pypdf_texts else '') + '\n' + (fitz_texts[0] if fitz_texts else ''))
+        # Version is recorded above and is not an accept/reject input.
+        # Identity matches the upload precheck: either parser may carry the evidence when the other did not
+        # extract a different article. A file that is clearly another paper, or a login/paywall page, still fails.
         if released:
             if not (exact_title_matches(pypdf_texts[0], title, cleaned_pypdf)
                     and exact_title_matches(fitz_texts[0], title, cleaned_fitz)):
@@ -388,7 +541,10 @@ def verify(path, doi, title, release_sha256=None):
                     pass  # Optional font recovery fails closed.
                 if enhanced is not None:
                     enhanced.extend(pypdf_texts[identity_pages:])
-            if enhanced is None or not document_identity_matches([(enhanced, cleaned_pypdf), fitz_pages], reader, doi, title):
+            enhanced_pairs = [(enhanced, cleaned_pypdf), fitz_pages] if enhanced is not None else None
+            if enhanced_pairs is not None and document_identity_matches(enhanced_pairs, reader, doi, title):
+                pass
+            elif not relaxed_identity(enhanced_pairs or [(pypdf_texts, cleaned_pypdf), fitz_pages], reader, doi, title):
                 result['reason'] = 'identity_mismatch'
                 return result
         result.update(verified=True, reason='verified', **({'skipped': list(RELEASE_SKIPPED)} if released else {}))

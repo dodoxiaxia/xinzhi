@@ -187,11 +187,26 @@ async function run() {
   const endless = async url => new URL(url).hostname === 'unit.actions.githubusercontent.com' ? Response.json({value:'a.b.c'}) : (calls++, Response.json(body(false)));
   const lines = [];
   await assert.rejects(runIndexAudit(runEnv, endless, line => lines.push(line)), /index_audit_incomplete/);
-  assert.equal(calls, 40, 'it stopped at the cap');
+  assert.equal(calls, 40, 'it stopped at the cap (both scans together)');
   assert(lines.some(line => line.startsWith('::warning::') && line.includes('没扫完')));
   calls = 0;
-  const lastOne = async url => new URL(url).hostname === 'unit.actions.githubusercontent.com' ? Response.json({value:'a.b.c'}) : (calls++, Response.json(body(calls === 40)));
+  // the job scan hands over at once; the paper scan finishes on the 40th request of the run
+  const lastOne = async (url, init) => {
+    if (new URL(url).hostname === 'unit.actions.githubusercontent.com') return Response.json({value:'a.b.c'});
+    calls++;
+    if (!(JSON.parse(init.body).cursor || '').startsWith('p:')) return Response.json({...body(false),cursor:'p:'});
+    return Response.json({...body(calls === 40),phase:'papers',...(calls === 40 ? {} : {cursor:'p:next'})});
+  };
   assert.equal((await runIndexAudit(runEnv, lastOne, () => {})).requests, 40, 'finishing on the last allowed request is a pass');
+  // a paper scan that does not finish leaves the audit incomplete even when the job scan finished
+  calls = 0;
+  const papersEndless = async (url, init) => {
+    if (new URL(url).hostname === 'unit.actions.githubusercontent.com') return Response.json({value:'a.b.c'});
+    calls++;
+    return Response.json((JSON.parse(init.body).cursor || '').startsWith('p:') ? {...body(false),phase:'papers',cursor:'p:next'} : {...body(false),cursor:'p:'});
+  };
+  await assert.rejects(runIndexAudit(runEnv, papersEndless, () => {}), /index_audit_incomplete/);
+  assert.equal(calls, 40);
   // ---- 6. a change never rolls back an entry that is newer than the record it was based on (upsert and removal), and the audit agrees
   h = await create();
   assert.equal((await register(h, items('nw', 0, 3))).status, 200);
