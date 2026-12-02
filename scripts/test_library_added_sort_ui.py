@@ -27,7 +27,8 @@ def kv_row(n, title, status, ingested, date='', available_at=''):
     doi = '10.5555/added.%d' % n
     paper = dict(id='doi-%016x' % n, doi=doi, title=title, journal='Circulation', date=date,
                  datePrecision='day' if date else 'unknown', dateBasis='fixture' if date else '发表日期未知',
-                 ingestedAt=ingested, fulltextStatus=status, metadataStatus='external_bibliography_checked')
+                 ingestedAt=ingested, fulltextStatus=status, metadataStatus='external_bibliography_checked',
+                 **({'firstAvailableAt': available_at} if available_at else {}))
     job = None
     if available_at:
         job = dict(id='00000000-0000-4000-8000-%012d' % n, doi=doi, state='available', stage='available',
@@ -58,8 +59,8 @@ def added_at(paper_id):
     if paper_id == 's-old':
         return None
     kv_id = 'doi-%016x' % 4 if paper_id == 's-shared' else paper_id
-    paper, job = CATALOGUE[kv_id]
-    stamp = job['updatedAt'] if job and paper['fulltextStatus'] == 'available' else paper['ingestedAt']
+    paper, _job = CATALOGUE[kv_id]
+    stamp = paper.get('firstAvailableAt') or paper['ingestedAt']
     return datetime.fromisoformat(stamp.replace('Z', '+00:00'))
 
 
@@ -73,11 +74,26 @@ def heading_for(paper_id):
     return at.astimezone(BJ).date().isoformat() + ' 可下载/入库' if at else '入库时间未记录'
 
 
+REQUESTS = []
+
+
+def sorted_papers():
+    return sorted((paper for paper, _job in PAGES),
+                  key=lambda paper: datetime.fromisoformat((paper.get('firstAvailableAt') or paper['ingestedAt']).replace('Z', '+00:00')),
+                  reverse=True)
+
+
 def fulfill(route, scripts):
     url = route.request.url
     parsed = urlparse(url)
-    if parsed.path == '/api/library' and 'limit' in parse_qs(parsed.query):
-        cursor = parse_qs(parsed.query).get('cursor', [''])[0]
+    query = parse_qs(parsed.query)
+    if parsed.path == '/api/library':
+        REQUESTS.append(query)
+    if parsed.path == '/api/library' and query.get('sort') == ['added-desc']:
+        # One page, already in index order. No cursor, so the browser must not keep requesting pages.
+        return route.fulfill(json={'ok': True, 'papers': sorted_papers(), 'sort': 'added-desc', 'indexComplete': True})
+    if parsed.path == '/api/library' and 'limit' in query:
+        cursor = query.get('cursor', [''])[0]
         index = int(cursor[1:]) if cursor else 0
         paper, job = PAGES[index]
         body = {'ok': True, 'papers': [paper], **({'jobs': [job]} if job else {})}
@@ -110,6 +126,7 @@ def row_ids(page):
 
 
 def run_viewport(page, scripts, width, height, shot_dir):
+    REQUESTS.clear()
     page.set_viewport_size({'width': width, 'height': height})
     page.route('**/*', lambda route: fulfill(route, scripts))
     page.goto(ORIGIN + '/?mode=library&view=compact', wait_until='load')
@@ -118,14 +135,18 @@ def run_viewport(page, scripts, width, height, shot_dir):
     expect(sort).to_have_value('date-desc')
     expect(page.locator('.doi-library-notice')).to_contain_text('继续加载补录')
     assert LAST_PAGE_ID not in row_ids(page), 'the default sort must not pull every catalogue page'
+    assert not any(query.get('sort') == ['added-desc'] for query in REQUESTS)
     # Publication-date order leaves the undated, newly downloadable record at the bottom.
     ids = row_ids(page)
     assert ids.index(PAGES[0][0]['id']) > ids.index('s-old'), ids
 
     sort.select_option('added-desc')
-    expect(page.locator('.added-sort-note')).to_contain_text('按全文最近一次变为可下载的时间排序')
+    expect(page.locator('.added-sort-note')).to_contain_text('按全文首次变为可下载的时间排序')
     expect(page.locator('#articlesStream .compact-row[data-paper-id="%s"]' % LAST_PAGE_ID)).to_have_count(1)
     expect(page.locator('.added-sort-note')).not_to_contain_text('正在加载')
+    added_requests = [query for query in REQUESTS if query.get('sort') == ['added-desc']]
+    assert len(added_requests) == 1, added_requests
+    assert not any(query.get('cursor') == ['c5'] for query in REQUESTS), 'the time sort must not walk the DOI pages'
     assert row_ids(page) == EXPECTED, (row_ids(page), EXPECTED)
     assert parse_qs(urlparse(page.url).query).get('sort') == ['added-desc'], page.url
     headings = page.locator('#articlesStream .day-heading').evaluate_all(

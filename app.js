@@ -314,6 +314,8 @@
   // DOIs whose full-text page the reader opened in another tab; rechecked when they come back.
   const DOI_TOUCHED = new Set();
   const SUPPLEMENTAL_LIBRARY = { state: 'idle', cursor: '', more: false, loadedCount: 0, promise: null, refreshedAt: 0 };
+  // Pages of /api/library?sort=added-desc, newest first. rank maps a DOI to its position in the loaded pages.
+  const ADDED_LIBRARY = { state: 'idle', cursor: '', more: false, rank: new Map(), indexComplete: false, promise: null };
   const LIBRARY_REFRESH_TTL_MS = 60000;
 
   function exactDoi(value) {
@@ -381,6 +383,7 @@
       dateBasis: typeof raw.dateBasis === 'string' ? raw.dateBasis.slice(0, 160) : '发表日期未知',
       datePrecision: ['day', 'month', 'year'].includes(raw.datePrecision) ? raw.datePrecision : 'unknown',
       url: 'https://doi.org/' + doi, ingestedAt: typeof raw.ingestedAt === 'string' && raw.ingestedAt.length <= 60 && Number.isFinite(Date.parse(raw.ingestedAt)) ? raw.ingestedAt : '',
+      firstAvailableAt: raw.fulltextStatus === 'available' && typeof raw.firstAvailableAt === 'string' && raw.firstAvailableAt.length <= 40 && Number.isFinite(Date.parse(raw.firstAvailableAt)) ? raw.firstAvailableAt : '',
       metadataStatus: 'external_bibliography_checked',
       fulltextStatus: ['available', 'pending', 'review', 'manual_needed'].includes(raw.fulltextStatus) ? raw.fulltextStatus : 'pending',
       // Set only by the server for a paper released through manual hold-review (the DOI-in-full-text check was skipped).
@@ -913,7 +916,10 @@
   }
   function loadSupplementalLibrary(refresh = false) {
     if (SUPPLEMENTAL_LIBRARY.promise) return SUPPLEMENTAL_LIBRARY.promise;
-    if (refresh) { SUPPLEMENTAL_LIBRARY.cursor = ''; SUPPLEMENTAL_LIBRARY.more = false; SUPPLEMENTAL_LIBRARY.loadedCount = 0; }
+    if (refresh) {
+      SUPPLEMENTAL_LIBRARY.cursor = ''; SUPPLEMENTAL_LIBRARY.more = false; SUPPLEMENTAL_LIBRARY.loadedCount = 0;
+      ADDED_LIBRARY.state = 'idle'; ADDED_LIBRARY.cursor = ''; ADDED_LIBRARY.more = false; ADDED_LIBRARY.rank = new Map(); ADDED_LIBRARY.indexComplete = false;
+    }
     SUPPLEMENTAL_LIBRARY.state = 'loading';
     const seenDois = new Set();
     if (!refresh) DOI_FULLTEXT.forEach((_, k) => seenDois.add(k));
@@ -943,6 +949,31 @@
     };
     SUPPLEMENTAL_LIBRARY.promise = run();
     return SUPPLEMENTAL_LIBRARY.promise;
+  }
+  function loadAddedLibrary() {
+    if (ADDED_LIBRARY.promise) return ADDED_LIBRARY.promise;
+    if (ADDED_LIBRARY.state === 'complete' && !ADDED_LIBRARY.more) return Promise.resolve();
+    ADDED_LIBRARY.state = 'loading';
+    const run = (async () => {
+      try {
+        const cursor = ADDED_LIBRARY.cursor;
+        const result = await libraryJson('/api/library?sort=added-desc&limit=20' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+        if (result.sort !== 'added-desc' || !Array.isArray(result.papers) || result.papers.length > 20) throw new Error('library_unavailable');
+        result.papers.forEach(raw => {
+          const clean = exactDoi(raw && raw.doi);
+          if (clean && !ADDED_LIBRARY.rank.has(clean)) ADDED_LIBRARY.rank.set(clean, ADDED_LIBRARY.rank.size);
+          mergeSupplementalPaper(raw);
+        });
+        const next = typeof result.cursor === 'string' && result.cursor.length <= 2000 ? result.cursor : '';
+        if (next && next === cursor) throw new Error('library_unavailable');
+        ADDED_LIBRARY.cursor = next; ADDED_LIBRARY.more = !!next;
+        ADDED_LIBRARY.indexComplete = result.indexComplete === true;
+        ADDED_LIBRARY.state = 'complete';
+      } catch (e) { ADDED_LIBRARY.state = 'error'; }
+      finally { ADDED_LIBRARY.promise = null; refreshSupplementalView(); }
+    })();
+    ADDED_LIBRARY.promise = run;
+    return run;
   }
   // ==== src/app/00z-deferred-parts.js · Deferred data parts loader and in-place merger ====
   const DEFERRED = !!(window.XINZHI_PARTS && window.XINZHI_PARTS.parts);
@@ -2442,13 +2473,12 @@
   let _bj = { t: 0, v: '' };
   function beijingToday() { const n = Date.now(); if (n - _bj.t > 30000) _bj = { t: n, v: BJ_FMT.format(new Date(n)) }; return _bj.v; }
   function listSort() { return state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort; }
-  // Only /api/library records carry times: when the DOI's full-text job last became available, else when the DOI was catalogued.
+  // firstAvailableAt is written once, when the full text first becomes downloadable. Otherwise the catalogue time is ingestedAt.
   // Static snapshot papers have neither unless the same DOI and title also come back from /api/library.
   function libraryAddedAt(p) {
     const rec = p && DOI_FULLTEXT.get(exactDoi(p.doi));
     if (!rec || (rec !== p && !sameDoiTitle(p.title, rec.title))) return '';
-    const job = DOI_JOBS.get(rec.doi);
-    return (rec.fulltextStatus === 'available' && job && job.state === 'available' && job.updatedAt) || rec.ingestedAt || '';
+    return (rec.fulltextStatus === 'available' && rec.firstAvailableAt) || rec.ingestedAt || '';
   }
   function libraryAddedDay(p) { const t = libraryAddedAt(p); return t ? BJ_FMT.format(new Date(t)) : ''; }
   function safeSourceUrl(p) {
@@ -3133,6 +3163,8 @@
     const ranks = new Map();
     const rank = p => { let r = ranks.get(p); if (r === undefined) ranks.set(p, r = richRank(p)); return r; };
     const sort = state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort;
+    const addedIndex = sort === 'added-desc' && typeof ADDED_LIBRARY !== 'undefined' ? ADDED_LIBRARY : null;
+    if (addedIndex && addedIndex.rank) arr = arr.filter(p => addedIndex.rank.has(exactDoi(p.doi)) || (addedIndex.state === 'complete' && !addedIndex.more && !libraryAddedAt(p)));
     let jLatest = null;
     if (!curated && sort === 'journal-date') {
       jLatest = new Map();
@@ -3145,6 +3177,11 @@
         if (c) return c;
       }
       if (added) {
+        if (addedIndex && addedIndex.rank && addedIndex.rank.size) {
+          const ia = addedIndex.rank.has(exactDoi(a.doi)) ? addedIndex.rank.get(exactDoi(a.doi)) : 1e9;
+          const ib = addedIndex.rank.has(exactDoi(b.doi)) ? addedIndex.rank.get(exactDoi(b.doi)) : 1e9;
+          if (ia !== ib) return ia - ib;
+        }
         const d = added.get(b) - added.get(a);
         if (d) return d;
       }
@@ -3529,9 +3566,13 @@
   }
   function addedSortNotice() {
     if (state.mode !== 'library' || listSort() !== 'added-desc' || exactDoi(state.search)) return '';
-    const pending = SUPPLEMENTAL_LIBRARY.state === 'loading' || (SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete');
-    return '<p class="added-sort-note" role="status">按全文最近一次变为可下载的时间排序，尚不可下载的按题录入库时间；公开题录快照中没有入库时间记录的文献排在最后。'
-      + (pending ? `正在加载全部补录文献以完成排序（已加载 ${SUPPLEMENTAL_LIBRARY.loadedCount || 0} 条）…` : '') + '</p>';
+    const loading = ADDED_LIBRARY.state === 'loading' || ADDED_LIBRARY.state === 'idle';
+    const action = ADDED_LIBRARY.state === 'error' ? '<button type="button" class="btn-sm" data-action="load-added-library">重试</button>'
+      : ADDED_LIBRARY.more ? '<button type="button" class="btn-sm" data-action="load-added-library">继续加载更早的</button>' : '';
+    const gap = !loading && ADDED_LIBRARY.state !== 'error' && !ADDED_LIBRARY.indexComplete ? '时间索引尚未回填，目前只列出本功能上线后新入库或新变为可下载的文献。' : '';
+    return '<p class="added-sort-note" role="status">按全文首次变为可下载的时间排序，尚不可下载的按题录入库时间。'
+      + (ADDED_LIBRARY.more ? '没有入库时间的公开题录要等前面的分页加载完才出现。' : '没有入库时间的公开题录排在最后。')
+      + gap + (loading ? '正在加载这一页…' : '') + action + '</p>';
   }
   function renderDoiStream(doi, streamEl, loadMoreBtn) {
     if (DEFERRED && !partsReady('feeds', 'library', 'quicklooks', 'radar')) {
@@ -3606,6 +3647,7 @@
       return;
     }
 
+    if (state.mode === 'library' && listSort() === 'added-desc' && ADDED_LIBRARY.state === 'idle') loadAddedLibrary();
     const filtered = getFilteredArticles();
     renderDigestBar(filtered);
     renderActiveFilterChips(filtered.length);
@@ -3618,13 +3660,12 @@
       ss.hidden = state.mode === 'curated'; ss.value = listSort();
     } }
     const addedSort = listSort() === 'added-desc';
-    // The catalogue API pages by DOI, not by time, so this order is only complete once every page is in.
-    if (addedSort && SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete' && !SUPPLEMENTAL_LIBRARY.promise) loadSupplementalLibrary();
     syncUrl();
 
     if (filtered.length === 0) {
-      streamEl.innerHTML = radarArchiveNotice() + renderEmptyFilters();
-      if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
+      streamEl.innerHTML = radarArchiveNotice() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
+      if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
+      streamEl.innerHTML += addedSortNotice();
         if (loadMoreBtn) loadMoreBtn.hidden = true;
       return;
     }
@@ -3683,7 +3724,7 @@
       streamEl.innerHTML = visibleItems.map(renderArticleCard).join('');
     }
 
-    if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
+    if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
     { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;
@@ -7307,6 +7348,7 @@
     }
     if (e.target.closest('[data-action="refresh-doi-library"]')) { loadSupplementalLibrary(true); return; }
     if (e.target.closest('[data-action="load-doi-library"]')) { loadSupplementalLibrary(); return; }
+    if (e.target.closest('[data-action="load-added-library"]')) { loadAddedLibrary(); return; }
     const browseBtn = e.target.closest('[data-browse-only]');
     if (browseBtn) {
       changeSidebarFilter(browseBtn.dataset.browseOnly, browseBtn.dataset.browseValue, true, browseBtn);

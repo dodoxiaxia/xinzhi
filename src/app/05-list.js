@@ -114,9 +114,13 @@
   }
   function addedSortNotice() {
     if (state.mode !== 'library' || listSort() !== 'added-desc' || exactDoi(state.search)) return '';
-    const pending = SUPPLEMENTAL_LIBRARY.state === 'loading' || (SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete');
-    return '<p class="added-sort-note" role="status">按全文最近一次变为可下载的时间排序，尚不可下载的按题录入库时间；公开题录快照中没有入库时间记录的文献排在最后。'
-      + (pending ? `正在加载全部补录文献以完成排序（已加载 ${SUPPLEMENTAL_LIBRARY.loadedCount || 0} 条）…` : '') + '</p>';
+    const loading = ADDED_LIBRARY.state === 'loading' || ADDED_LIBRARY.state === 'idle';
+    const action = ADDED_LIBRARY.state === 'error' ? '<button type="button" class="btn-sm" data-action="load-added-library">重试</button>'
+      : ADDED_LIBRARY.more ? '<button type="button" class="btn-sm" data-action="load-added-library">继续加载更早的</button>' : '';
+    const gap = !loading && ADDED_LIBRARY.state !== 'error' && !ADDED_LIBRARY.indexComplete ? '时间索引尚未回填，目前只列出本功能上线后新入库或新变为可下载的文献。' : '';
+    return '<p class="added-sort-note" role="status">按全文首次变为可下载的时间排序，尚不可下载的按题录入库时间。'
+      + (ADDED_LIBRARY.more ? '没有入库时间的公开题录要等前面的分页加载完才出现。' : '没有入库时间的公开题录排在最后。')
+      + gap + (loading ? '正在加载这一页…' : '') + action + '</p>';
   }
   function renderDoiStream(doi, streamEl, loadMoreBtn) {
     if (DEFERRED && !partsReady('feeds', 'library', 'quicklooks', 'radar')) {
@@ -191,6 +195,7 @@
       return;
     }
 
+    if (state.mode === 'library' && listSort() === 'added-desc' && ADDED_LIBRARY.state === 'idle') loadAddedLibrary();
     const filtered = getFilteredArticles();
     renderDigestBar(filtered);
     renderActiveFilterChips(filtered.length);
@@ -203,13 +208,12 @@
       ss.hidden = state.mode === 'curated'; ss.value = listSort();
     } }
     const addedSort = listSort() === 'added-desc';
-    // The catalogue API pages by DOI, not by time, so this order is only complete once every page is in.
-    if (addedSort && SUPPLEMENTAL_LIBRARY.more && SUPPLEMENTAL_LIBRARY.state === 'complete' && !SUPPLEMENTAL_LIBRARY.promise) loadSupplementalLibrary();
     syncUrl();
 
     if (filtered.length === 0) {
-      streamEl.innerHTML = radarArchiveNotice() + renderEmptyFilters();
-      if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
+      streamEl.innerHTML = radarArchiveNotice() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
+      if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
+      streamEl.innerHTML += addedSortNotice();
         if (loadMoreBtn) loadMoreBtn.hidden = true;
       return;
     }
@@ -268,7 +272,7 @@
       streamEl.innerHTML = visibleItems.map(renderArticleCard).join('');
     }
 
-    if (state.mode === 'library') streamEl.innerHTML += supplementalLibraryNotice();
+    if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
     { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;

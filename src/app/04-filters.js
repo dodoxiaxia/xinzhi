@@ -31,13 +31,12 @@
   let _bj = { t: 0, v: '' };
   function beijingToday() { const n = Date.now(); if (n - _bj.t > 30000) _bj = { t: n, v: BJ_FMT.format(new Date(n)) }; return _bj.v; }
   function listSort() { return state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort; }
-  // Only /api/library records carry times: when the DOI's full-text job last became available, else when the DOI was catalogued.
+  // firstAvailableAt is written once, when the full text first becomes downloadable. Otherwise the catalogue time is ingestedAt.
   // Static snapshot papers have neither unless the same DOI and title also come back from /api/library.
   function libraryAddedAt(p) {
     const rec = p && DOI_FULLTEXT.get(exactDoi(p.doi));
     if (!rec || (rec !== p && !sameDoiTitle(p.title, rec.title))) return '';
-    const job = DOI_JOBS.get(rec.doi);
-    return (rec.fulltextStatus === 'available' && job && job.state === 'available' && job.updatedAt) || rec.ingestedAt || '';
+    return (rec.fulltextStatus === 'available' && rec.firstAvailableAt) || rec.ingestedAt || '';
   }
   function libraryAddedDay(p) { const t = libraryAddedAt(p); return t ? BJ_FMT.format(new Date(t)) : ''; }
   function safeSourceUrl(p) {
@@ -722,6 +721,8 @@
     const ranks = new Map();
     const rank = p => { let r = ranks.get(p); if (r === undefined) ranks.set(p, r = richRank(p)); return r; };
     const sort = state.sort === 'added-desc' && state.mode !== 'library' ? 'date-desc' : state.sort;
+    const addedIndex = sort === 'added-desc' && typeof ADDED_LIBRARY !== 'undefined' ? ADDED_LIBRARY : null;
+    if (addedIndex && addedIndex.rank) arr = arr.filter(p => addedIndex.rank.has(exactDoi(p.doi)) || (addedIndex.state === 'complete' && !addedIndex.more && !libraryAddedAt(p)));
     let jLatest = null;
     if (!curated && sort === 'journal-date') {
       jLatest = new Map();
@@ -734,6 +735,11 @@
         if (c) return c;
       }
       if (added) {
+        if (addedIndex && addedIndex.rank && addedIndex.rank.size) {
+          const ia = addedIndex.rank.has(exactDoi(a.doi)) ? addedIndex.rank.get(exactDoi(a.doi)) : 1e9;
+          const ib = addedIndex.rank.has(exactDoi(b.doi)) ? addedIndex.rank.get(exactDoi(b.doi)) : 1e9;
+          if (ia !== ib) return ia - ib;
+        }
         const d = added.get(b) - added.get(a);
         if (d) return d;
       }

@@ -561,6 +561,7 @@
     }
     if (e.target.closest('[data-action="refresh-doi-library"]')) { loadSupplementalLibrary(true); return; }
     if (e.target.closest('[data-action="load-doi-library"]')) { loadSupplementalLibrary(); return; }
+    if (e.target.closest('[data-action="load-added-library"]')) { loadAddedLibrary(); return; }
     const browseBtn = e.target.closest('[data-browse-only]');
     if (browseBtn) {
       changeSidebarFilter(browseBtn.dataset.browseOnly, browseBtn.dataset.browseValue, true, browseBtn);
