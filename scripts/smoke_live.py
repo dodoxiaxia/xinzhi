@@ -264,6 +264,25 @@ class PublicSite:
     def radar_src(self):
         return _global(self.app, 'RADAR_SRC')
 
+    def radar_paths(self):
+        src = self.radar_src
+        if isinstance(src, str):
+            return [src]
+        paths = []
+        for shard in (src or {}).get('shards') or []:
+            paths.append(shard['src'])
+            text = self.bytes(shard['src']).decode('utf-8')
+            marker = 'window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD('
+            if marker in text:
+                payload = json.JSONDecoder().raw_decode(text.split(marker, 1)[1])[0]
+                if payload.get('absSrc'):
+                    paths.append(payload['absSrc'])
+        return paths
+
+    def radar_archive(self):
+        from public_bundle import load_radar_archive
+        return load_radar_archive(None, self.radar_src, lambda path: self.bytes(path).decode('utf-8'))
+
     def part(self, name):
         text = self.bytes(self.parts[name]).decode('utf-8')
         label = 'window.XINZHI_PART(' + json.dumps(name) + ','
@@ -275,7 +294,7 @@ class PublicSite:
         return self.part('readings')
 
     def assets(self):
-        refs = dict.fromkeys([*self.critical[0], *self.parts.values(), self.radar_src])
+        refs = dict.fromkeys([*self.critical[0], *self.parts.values(), *self.radar_paths()])
         require(any(path.endswith('.css') for path in refs), 'hashed stylesheet', 'no stylesheet')
         shards = self.readings['shards'] if self.readings is not None else {}
         paths = dict.fromkeys([*refs, *shards.values()])
@@ -312,7 +331,7 @@ class PublicSite:
     def secrets(self):
         self.html  # Ensure --only secrets always has coverage, including the hashed app and its manifest.
         self.app
-        for path in dict.fromkeys([*self.critical[0], *self.parts.values(), self.radar_src]):
+        for path in dict.fromkeys([*self.critical[0], *self.parts.values(), *self.radar_paths()]):
             self.bytes(path)
         scanned = 0
         for (method, url), response in self.http.cache.items():
@@ -446,7 +465,7 @@ class PublicSite:
                 stale.append((age, f'{label}={value}; required ≥ {floor.isoformat()}; age {age:.1f} h'))
 
         feeds = _global(self.app, 'FEEDS')
-        radar = [self.part('radar'), _global(self.bytes(self.radar_src).decode('utf-8'), 'RADAR_ARCHIVE')]
+        radar = [self.part('radar'), self.radar_archive()]
         fresh(_global(self.app, 'CONTENT_STATUS')['builtAt'], NOTICE_MERGED, 'public build builtAt')
         fresh(feeds.get('updatedAt'), NOTICE_DEPLOYED, 'recent feeds updatedAt')
         for label, part in zip(('recent radar', 'archive radar'), radar):

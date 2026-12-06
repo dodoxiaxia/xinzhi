@@ -482,7 +482,7 @@
     }
     const refreshDoi = e.target.closest('[data-action="refresh-doi-status"]');
     if (refreshDoi) { lookupSupplementalDoi(exactDoi(refreshDoi.dataset.doi), true); renderStream(); return; }
-    if (e.target.closest('[data-action="retry-radar-archive"]')) { RADAR_LOAD.state = 'idle'; renderStream(); return; }
+    if (e.target.closest('[data-action="retry-radar-archive"]')) { RADAR_LOAD.failed.clear(); RADAR_LOAD.state = 'idle'; renderStream(); return; }
     const retryPartBtn = e.target.closest('[data-action="retry-part"]');
     if (retryPartBtn) {
       const snapshots = captureFtFormSnapshots();

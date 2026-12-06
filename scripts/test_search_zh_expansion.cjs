@@ -79,7 +79,21 @@ function snapshotTitles(directory) {
   inline.order.at.forEach((at, i) => { feeds[at] = inline.items[i]; });
   deferred.at.forEach((at, i) => { feeds[at] = deferred.items[i]; });
   const recent = part('radar').rows;
-  const archive = assignment(file(assignment(entry, 'RADAR_SRC')), 'RADAR_ARCHIVE').rows;
+  const radarSrc = assignment(entry, 'RADAR_SRC');
+  let archiveRows;
+  if (typeof radarSrc === 'string') archiveRows = assignment(file(radarSrc), 'RADAR_ARCHIVE').rows;
+  else {
+    archiveRows = [];
+    const shards = (radarSrc.shards || []).slice().sort((a, b) => String(a.from || '').localeCompare(String(b.from || '')));
+    for (const shard of shards) {
+      const body = file(shard.src);
+      const payload = JSON.parse(body.slice(body.indexOf('window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(') + 'window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD('.length).replace(/\);?\s*$/, ''));
+      const order = payload.order || payload.rows.map((_, i) => i);
+      order.forEach((index, i) => { archiveRows[index] = payload.rows[i]; });
+    }
+    archiveRows = archiveRows.filter(Boolean);
+  }
+  const archive = archiveRows;
   const radar = [...recent, ...archive].map(row => ({ id: 'pmid-' + row[0], title: row[8] }));
   return { rows: [...library, ...feeds, ...radar], inputCounts: {
     library: library.length, feeds: feeds.length, recent: recent.length, archive: archive.length

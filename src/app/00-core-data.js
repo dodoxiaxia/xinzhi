@@ -45,10 +45,22 @@
 
   // 365-day PubMed title archive (compact rows -> paper objects) feeds the radar's 30 / 90 / 365-day views.
   // Recent rows ship in the first-load bundle; older ones arrive later from radar.js (see loadRadarArchive).
+  function radarAbstract(store, pmid) {
+    if (!store) return null;
+    const key = String(pmid);
+    return store[key] || store[pmid] || null;
+  }
   function expandRadar(R, onAdd) {
     if (!R || !Array.isArray(R.rows)) return 0;
     const seen = new Set();
     let added = 0;
+    const ha = new Set((R.ha || []).map(String));
+    const xh = new Set((R.xh || []).map(String));
+    const absOf = (store, pmid) => {
+      if (!store) return null;
+      const key = String(pmid);
+      return store[key] || store[pmid] || null;
+    };
     FEEDS.items.forEach(p => { if (p.doi) seen.add(String(p.doi).toLowerCase()); if (p.pmid) seen.add('pmid:' + p.pmid); });
     R.rows.forEach(r => {
       if ((r[1] && seen.has(r[1])) || seen.has('pmid:' + r[0])) return;
@@ -61,8 +73,12 @@
         basis: 'PubMed 题录 · 未核验', archived: true, quantitativeMetrics: {}
       };
       if (R.zh && R.zh[r[0]]) p.titleZh = R.zh[r[0]];
-      const ab = R.abs && R.abs[r[0]];
+      const pmid = String(r[0]);
+      const ab = absOf(R.abs, r[0]) || absOf(window.RADAR_ABS, r[0]);
       if (ab) p.abstractSections = ab.map(x => ({ label: x[0], text: x[1] }));
+      else if (ha.has(pmid)) p.ha = 1;
+      if (R.lh && R.lh[pmid]) p.lh = R.lh[pmid];
+      if (xh.has(pmid)) p.xh = 1;
       normalizePaper(p);
       FEEDS.items.push(p);
       if (p.doi) seen.add(String(p.doi).toLowerCase());
@@ -267,29 +283,127 @@
   const STATIC_DOI_PAPERS = [...CURATED, ...FEEDS.items, ...LIBRARY.papers];
   const REQUEST_LIBRARY_PAPERS = new Set(LIBRARY.papers);
   let requestLibraryPending = !!LIBRARY.deferred;
-  const RADAR_LOAD = { state: window.RADAR_ARCHIVE || !window.RADAR_SRC ? 'loaded' : 'idle' };
-  // Fetch the older radar archive only when a view needs it (ranges beyond 14 days, or an exact DOI).
-  function loadRadarArchive() {
-    if (RADAR_LOAD.state !== 'idle') return;
-    RADAR_LOAD.state = 'loading';
-    window.XINZHI_RADAR_READY = () => {
-      window.XINZHI_RADAR_READY = null;
-      expandRadar(window.RADAR_ARCHIVE, p => {
-        if (p.id && !allPapersMap.has(p.id)) allPapersMap.set(p.id, p);
-        STATIC_DOI_PAPERS.push(p);
-      });
-      RADAR_LOAD.state = 'loaded';
-      _maxDateCache = null;
-      updateHeaderBadges();
-      updateHuddleCounter();
-      if ($('#huddleModalBackdrop.open')) openHuddleModal();
-      if (state.mode === 'candidates' || exactDoi(state.search)) { renderSidebarFilters(); renderStream(); }
-    };
+  function radarShardList() {
+    const src = window.RADAR_SRC;
+    if (!src) return [];
+    if (typeof src === 'string') return [{ src: src, legacy: true, to: '9999-12-31' }];
+    return Array.isArray(src.shards) ? src.shards.slice() : [];
+  }
+  function shardKey(shard) { return shard.month || shard.src; }
+  const RADAR_LOAD = { state: radarShardList().length && !window.RADAR_ARCHIVE ? 'idle' : 'loaded', done: new Set(), failed: new Set(), pending: new Set(), absLeft: 0 };
+  let radarInFlight = 0;
+  const radarQueue = [];
+  function rememberRadarPaper(p) {
+    if (p.id && !allPapersMap.has(p.id)) allPapersMap.set(p.id, p);
+    STATIC_DOI_PAPERS.push(p);
+  }
+  function refreshAfterRadar() {
+    _maxDateCache = null;
+    updateHeaderBadges();
+    updateHuddleCounter();
+    if ($('#huddleModalBackdrop.open')) openHuddleModal();
+    if (typeof refreshOpenReader === 'function') refreshOpenReader();
+    if (state.mode === 'candidates' || exactDoi(state.search)) { renderSidebarFilters(); renderStream(); }
+  }
+  function applyRadarAbs(abs) {
+    if (!abs || typeof abs !== 'object') return;
+    window.RADAR_ABS = Object.assign(window.RADAR_ABS || {}, abs);
+    FEEDS.items.forEach(p => {
+      if (!p || !p.pmid) return;
+      const sections = radarAbstract(abs, p.pmid);
+      if (!sections) return;
+      p.abstractSections = sections.map(x => ({ label: x[0] || '', text: x[1] || '' }));
+      delete p.ha; delete p.lh; delete p.xh;
+      forgetPaper(p);
+    });
+  }
+  window.XINZHI_RADAR_ABS = function (body) { applyRadarAbs(body && body.abs); refreshAfterRadar(); };
+  window.XINZHI_RADAR_SHARD = function (shard) {
+    const key = shard.month || shard.src;
+    if (RADAR_LOAD.done.has(key)) return;
+    expandRadar(shard, rememberRadarPaper);
+    RADAR_LOAD.done.add(key);
+    window.RADAR_ARCHIVE = window.RADAR_ARCHIVE || { rows: [] };
+    if (Array.isArray(shard.rows)) window.RADAR_ARCHIVE.rows.push(...shard.rows);
+    window.XINZHI_RADAR_MONTHS = window.XINZHI_RADAR_MONTHS || [];
+    window.XINZHI_RADAR_MONTHS.push(shard.month);
+    if (shard.absSrc) loadRadarAbs(shard.absSrc);
+  };
+  function loadRadarAbs(src) {
+    const key = 'abs:' + src;
+    if (!src || RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key)) return;
+    RADAR_LOAD.pending.add(key);
+    RADAR_LOAD.absLeft += 1;
     const script = document.createElement('script');
-    script.src = window.RADAR_SRC;
+    script.src = src;
     script.async = true;
-    script.onerror = () => { window.XINZHI_RADAR_READY = null; RADAR_LOAD.state = 'error'; script.remove(); if (state.mode === 'candidates' || exactDoi(state.search)) renderStream(); if ($('#huddleModalBackdrop.open')) openHuddleModal(); };
+    const settle = ok => {
+      RADAR_LOAD.pending.delete(key);
+      if (ok) RADAR_LOAD.done.add(key);
+      RADAR_LOAD.absLeft = Math.max(0, RADAR_LOAD.absLeft - 1);
+      refreshAfterRadar();
+    };
+    script.onload = () => settle(true);
+    script.onerror = () => { script.remove(); settle(false); };
     document.head.appendChild(script);
+  }
+  function shardsNeeded() {
+    const all = radarShardList();
+    if (!all.length) return [];
+    const newestFirst = list => list.slice().sort((a, b) => String(b.to || '').localeCompare(String(a.to || '')));
+    if (exactDoi(state.search) || !['7', '14', '30', '90'].includes(String(state.range))) return newestFirst(all);
+    if (['7', '14'].includes(String(state.range))) return [];
+    const start = rangeStart();
+    return newestFirst(all.filter(shard => !shard.to || shard.to >= start));
+  }
+  function updateRadarState() {
+    const needed = shardsNeeded();
+    if (!needed.length) { RADAR_LOAD.state = 'loaded'; return; }
+    const pending = needed.some(shard => !RADAR_LOAD.done.has(shardKey(shard)) && !RADAR_LOAD.failed.has(shardKey(shard)));
+    const failed = needed.some(shard => RADAR_LOAD.failed.has(shardKey(shard)));
+    RADAR_LOAD.state = pending ? 'loading' : failed ? 'error' : 'loaded';
+  }
+  function pumpRadarQueue() {
+    while (radarInFlight < 2 && radarQueue.length) {
+      const shard = radarQueue.shift();
+      const key = shardKey(shard);
+      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key)) continue;
+      RADAR_LOAD.pending.add(key);
+      radarInFlight += 1;
+      if (shard.legacy) {
+        window.XINZHI_RADAR_READY = () => {
+          window.XINZHI_RADAR_READY = null;
+          expandRadar(window.RADAR_ARCHIVE, rememberRadarPaper);
+          RADAR_LOAD.done.add(key);
+        };
+      }
+      const script = document.createElement('script');
+      script.src = shard.src;
+      script.async = true;
+      const settle = ok => {
+        RADAR_LOAD.pending.delete(key);
+        radarInFlight = Math.max(0, radarInFlight - 1);
+        if (!ok || !RADAR_LOAD.done.has(key)) RADAR_LOAD.failed.add(key);
+        updateRadarState();
+        pumpRadarQueue();
+        refreshAfterRadar();
+      };
+      script.onload = () => settle(true);
+      script.onerror = () => { if (shard.legacy) window.XINZHI_RADAR_READY = null; script.remove(); settle(false); };
+      document.head.appendChild(script);
+    }
+  }
+  // Month shards (or one legacy file) load only for ranges beyond 14 days, or an exact DOI.
+  function loadRadarArchive() {
+    // The 14-day card index has to paint before older months share the slow link.
+    if (typeof DEFERRED !== 'undefined' && DEFERRED && typeof partsReady === 'function' && !partsReady('feeds', 'radar')) return;
+    shardsNeeded().forEach(shard => {
+      const key = shardKey(shard);
+      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key) || radarQueue.some(queued => shardKey(queued) === key)) return;
+      radarQueue.push(shard);
+    });
+    updateRadarState();
+    pumpRadarQueue();
   }
   function radarArchiveNeeded() {
     // First-load rows cover the last three weeks, so only longer ranges (or a site-wide DOI) need the archive.

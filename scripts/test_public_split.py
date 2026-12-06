@@ -133,6 +133,51 @@ class PublicSplitTests(unittest.TestCase):
         self.assertEqual(first_none['PREGENERATED'], {})
         self.assertEqual(parts_none['pregenerated'], {'items': pregenerated})
 
+    def test_feed_abstracts_roundtrip_outside_the_card_index(self):
+        data = self.payload()
+        data['FEEDS']['items'] = [
+            {'id': 'keep', 'title': 'Kept on the card', 'doi': '10.example/keep'},
+            {'id': 'heavy', 'title': 'Stroke outcomes', 'summary': 'machine learning in hospital patients ' + ('A' * 80),
+             'abstractSections': [{'label': 'Results', 'text': 'The trial met its endpoint.'}],
+             'authors': ['Ada Lovelace'], 'url': 'https://example.invalid/heavy'},
+        ]
+        data['RADAR'] = {'rows': [['9', '10.example/r', '2026-11-02', 0, 0, 0, 0, [], 'Recent title']], 'jn': ['Circulation'], 'abs': {'9': [['', 'machine learning abstract']]}, 'zh': {'9': '近期题名'}}
+        untouched = copy.deepcopy(data)
+        archive = {
+            'v': 1, 'updatedAt': '2026-11-19T00:00:00Z', 'jn': ['Circulation', 'JAMA'], 'pub': ['AHA'], 'tier': ['综合医学与其他'],
+            'design': ['研究类型待核验'], 'tag': [], 'abs': {'1': [['', 'deep learning in clinic']]}, 'zh': {'1': '十月', '2': '九月'},
+            'rows': [
+                ['1', '', '2026-10-26', 0, 0, 0, 0, [], 'Stroke machine learning outcomes'],
+                ['2', '', '2026-09-20', 1, 0, 0, 0, [], 'Older archive title'],
+            ],
+        }
+        files, app, css = build_assets(data, js('RADAR_ARCHIVE', archive), ['// app'], 'body{}')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            (root / 'index.html').write_text('<link href="' + css + '"><script src="' + app + '"></script>')
+            self.assertEqual(_global(bundle_text(root), 'FEEDS'), data['FEEDS'])
+            self.assertEqual(_global(bundle_text(root), 'RADAR'), data['RADAR'])
+            self.assertEqual(_global(radar_text(root), 'RADAR_ARCHIVE'), archive)
+            helper = Path(__file__).with_name('public_bundle.cjs')
+            node = subprocess.check_output(['node', '-e', 'process.stdout.write(require(process.argv[1]).bundleText(process.argv[2]))', str(helper), tmp], text=True)
+            self.assertEqual(_global(node, 'FEEDS'), data['FEEDS'])
+            self.assertEqual(_global(node, 'RADAR'), data['RADAR'])
+            manifest = _global((root / app).read_text(), 'XINZHI_PARTS')
+            feed_part = json.JSONDecoder().raw_decode((root / manifest['parts']['feeds']['src']).read_text().split(',', 1)[1])[0]
+            heavy = next(item for item in feed_part['items'] if item['id'] == 'heavy')
+            self.assertNotIn('summary', heavy)
+            self.assertNotIn('authors', heavy)
+            self.assertEqual(heavy.get('hs'), 1)
+            self.assertEqual(heavy.get('xh'), 1)
+            self.assertTrue(any(name.startswith('assets/radar-') for name in files))
+            src = _global((root / app).read_text(), 'RADAR_SRC')
+            self.assertIsInstance(src, dict)
+            self.assertEqual([shard['month'] for shard in src['shards']], ['2026-09', '2026-10'])
+        self.assertEqual(data, untouched)
+
     def test_build_twice_cleans_legacy_and_stale_assets(self):
         import contextlib
         import io

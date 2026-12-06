@@ -45,12 +45,40 @@ def _global(text, name):
     return json.JSONDecoder().raw_decode(text.split('window.' + name + '=', 1)[1])[0]
 
 
+def _radar_src_paths(src):
+    if isinstance(src, str):
+        return [src]
+    if not isinstance(src, dict):
+        return []
+    return [shard['src'] for shard in src.get('shards') or [] if isinstance(shard, dict) and shard.get('src')]
+
+
+def _feedtext_paths(payload):
+    if isinstance(payload, dict) and isinstance(payload.get('chunks'), list):
+        return [src for src in payload['chunks'] if isinstance(src, str)]
+    return []
+
+
 def bundle_files(public_dir):
     directory = Path(public_dir)
     app = app_file(directory)
     text = _read(directory, app)
     manifest = _global(text, 'XINZHI_PARTS')
-    return [directory / app] + [directory / row['src'] for row in manifest['parts'].values()] + [directory / _global(text, 'RADAR_SRC')]
+    paths = [directory / app]
+    for row in manifest['parts'].values():
+        paths.append(directory / row['src'])
+        if row['src'].startswith('assets/data-feedtext.'):
+            payload = json.JSONDecoder().raw_decode(_read(directory, row['src']).split(',', 1)[1])[0]
+            paths.extend(directory / src for src in _feedtext_paths(payload))
+    radar_src = _global(text, 'RADAR_SRC')
+    paths.extend(directory / src for src in _radar_src_paths(radar_src))
+    if isinstance(radar_src, dict):
+        for shard in radar_src.get('shards') or []:
+            body = _read(directory, shard['src'])
+            payload = json.JSONDecoder().raw_decode(body.split('window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(', 1)[1])[0]
+            if payload.get('absSrc'):
+                paths.append(directory / payload['absSrc'])
+    return paths
 
 
 def bundle_text(public_dir, *, before_app=''):
@@ -86,6 +114,10 @@ def bundle_text(public_dir, *, before_app=''):
             target = data['LIBRARY' if name == 'library' else 'SOURCE_HEALTH']
             target.pop('deferred', None)
             target.update(payload)
+        elif name == 'feedtext':
+            _apply_feedtext(directory, data, payload)
+        elif name == 'radartext':
+            _apply_radartext(data, payload)
         else:
             data[{'radar': 'RADAR', 'readings': 'DEEP_READINGS', 'board': 'WEEKLY_BOARD'}[name]] = payload
     # Runtime assignments in the app may use the same names as the data header.
@@ -97,6 +129,89 @@ def bundle_text(public_dir, *, before_app=''):
     return separator.join(merged) + text[len(separator.join(header)):]
 
 
+def _detail_lists(directory, payload):
+    if not isinstance(payload, dict):
+        return []
+    if isinstance(payload.get('chunks'), list):
+        lists = []
+        for src in payload['chunks']:
+            raw = _read(directory, src)
+            body = json.JSONDecoder().raw_decode(raw.split('window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT(', 1)[1])[0]
+            lists.append(body.get('items') or [])
+        return lists
+    return [payload.get('items') or []]
+
+
+def _apply_feedtext(directory, data, payload):
+    feed = data.get('FEEDS')
+    if not isinstance(feed, dict) or not isinstance(feed.get('items'), list):
+        return
+    for paper in feed['items']:
+        if isinstance(paper, dict):
+            for flag in ('hs', 'ha', 'lh', 'xh'):
+                paper.pop(flag, None)
+    for items in _detail_lists(directory, payload):
+        for detail in items:
+            if not isinstance(detail, dict):
+                continue
+            index = detail.get('at')
+            paper = feed['items'][index] if isinstance(index, int) and 0 <= index < len(feed['items']) else None
+            if not isinstance(paper, dict):
+                continue
+            for key, value in detail.items():
+                if key not in ('id', 'at'):
+                    paper[key] = value
+
+
+def _apply_radartext(data, payload):
+    radar = data.get('RADAR')
+    if not isinstance(radar, dict) or not isinstance(payload, dict):
+        return
+    for flag in ('ha', 'lh', 'xh'):
+        radar.pop(flag, None)
+    if payload.get('restore'):
+        radar['abs'] = payload.get('abs') or {}
+
+
+def load_radar_archive(directory, src, read=None):
+    """Reconstitute RADAR_ARCHIVE from a legacy file or month shards."""
+    directory = Path(directory) if directory is not None else None
+    if read is None:
+        read = lambda name: _read(directory, name)
+    if isinstance(src, str):
+        return _global(read(src), 'RADAR_ARCHIVE')
+    if not isinstance(src, dict):
+        raise ValueError('Radar manifest missing')
+    rows, tables = [], None
+    merged = {}
+    abs_map = {}
+    for shard in src.get('shards') or []:
+        raw = read(shard['src'])
+        payload = json.JSONDecoder().raw_decode(raw.split('window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(', 1)[1])[0]
+        if tables is None:
+            tables = {key: payload[key] for key in ('v', 'updatedAt', 'windowDays', 'source', 'jn', 'pub', 'tier', 'design', 'tag') if key in payload}
+        order = payload.get('order') or list(range(len(payload.get('rows') or [])))
+        for index, row in zip(order, payload.get('rows') or []):
+            rows.append((index, row))
+        for key in ('zh', 'dateBases', 'publicationStatuses'):
+            if key in payload:
+                merged.setdefault(key, {}).update(payload[key])
+        if payload.get('absSrc'):
+            abs_raw = read(payload['absSrc'])
+            abs_body = json.JSONDecoder().raw_decode(abs_raw.split('window.XINZHI_RADAR_ABS&&window.XINZHI_RADAR_ABS(', 1)[1])[0]
+            abs_map.update(abs_body.get('abs') or {})
+    archive = dict(src.get('meta') or {})
+    archive.update(tables or {})
+    archive['rows'] = [row for _, row in sorted(rows, key=lambda item: item[0])]
+    archive.update(merged)
+    if src.get('hadAbs'):
+        archive['abs'] = abs_map
+    return archive
+
+
 def radar_text(public_dir):
     directory = Path(public_dir)
-    return _read(directory, _global(_read(directory, app_file(directory)), 'RADAR_SRC'))
+    src = _global(_read(directory, app_file(directory)), 'RADAR_SRC')
+    if isinstance(src, str):
+        return _read(directory, src)
+    return js('RADAR_ARCHIVE', load_radar_archive(directory, src))

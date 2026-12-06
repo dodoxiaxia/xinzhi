@@ -62,7 +62,7 @@ def public_payloads(root):
         assignment, value = statement.split('=', 1)
         header[assignment.removeprefix('window.')] = JSON.raw_decode(value)[0]
     manifest = header.pop('XINZHI_PARTS')
-    radar_path = header.pop('RADAR_SRC')
+    radar_src = header.pop('RADAR_SRC')
     for name, value in header.items():
         yield name.lower().replace('source_health', 'health'), value
     for name, part in manifest['parts'].items():
@@ -74,7 +74,8 @@ def public_payloads(root):
                 if not is_reading_shard(shard):
                     raise ValueError(f'Invalid reading shard: {shard}')
                 yield name, payload_at(read(shard), 'window.XINZHI_READING_SHARDS[' + json.dumps(month) + ']=')
-    yield 'radar', payload_at(read(radar_path), 'window.RADAR_ARCHIVE=')
+    from public_bundle import load_radar_archive
+    yield 'radar', load_radar_archive(root, radar_src, read)
 
 
 def source_script(corpus, surface, field, record):

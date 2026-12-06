@@ -1,5 +1,5 @@
   // ==== src/app/04-filters.js · Dates, full-text links, lane/range bars, URL sync, filtering, sidebar facets ====
-  function hasAbstract(p) { return !!(p.summary || (p.abstractSections||[]).some(x=>x.text) || quicklookOf(p)?.abstract); }
+  function hasAbstract(p) { return !!(p && (p.summary || p.hs || (p.abstractSections||[]).some(x=>x&&x.text) || p.ha || quicklookOf(p)?.abstract)); }
   // 摘要明显不完整（只有结论）：保守判定，只在下面两种情况成立，其余一律不提示。
   // 1) 有分段：所有分段的标题都是 Conclusion(s) / 结论，没有 Background、Methods、Results 等其他段。
   // 2) 无分段（单段无标题，或只有 summary）：全文不超过 600 字，且以 Conclusion(s): / In conclusion, 开头，
@@ -710,7 +710,7 @@
   function richRank(p) {
     return (p.hasDraft ? 8 : 0) + (quicklookOf(p) ? 4 : 0)
       + (p.media ? 2 + Math.min(4, p.media.reduce((s, m) => s + (m.w || 1), 0)) : 0)
-      + (paperLane(p) === 'cardio' || paperCrossAI(p) ? 3 : 0) + (p.summary ? 2 : 0) + (p.abstractSections && p.abstractSections.length ? 1 : 0);
+      + (paperLane(p) === 'cardio' || paperCrossAI(p) ? 3 : 0) + ((p.summary || p.hs) ? 2 : 0) + (((p.abstractSections && p.abstractSections.length) || p.ha) ? 1 : 0);
   }
   function getFilteredArticles() {
     const doi = exactDoi(state.search);

@@ -33,8 +33,19 @@
     return d;
   }
   function forgetPaper(p) { if (p && typeof p === 'object') PAPER_DERIVED.delete(p); }
-  function paperLane(p) { const d = paperDerived(p); return d.lane === null ? (d.lane = laneOf(p)) : d.lane; }
-  function paperCrossAI(p) { const d = paperDerived(p); return d.crossAI === null ? (d.crossAI = isCrossAI(p)) : d.crossAI; }
+  function paperLane(p) {
+    const d = paperDerived(p);
+    if (d.lane !== null) return d.lane;
+    // lh is the full-text lane, used until the deferred abstract arrives.
+    if (p && p.lh && (p.hs || p.ha)) return (d.lane = p.lh);
+    return (d.lane = laneOf(p));
+  }
+  function paperCrossAI(p) {
+    const d = paperDerived(p);
+    if (d.crossAI !== null) return d.crossAI;
+    if (p && p.xh && (p.hs || p.ha)) return (d.crossAI = true);
+    return (d.crossAI = isCrossAI(p));
+  }
   const LIVE_QL = {};
   function qlKey(p) { return p.doi ? String(p.doi).toLowerCase() : 'pmid-' + p.pmid; }
   function preGeneratedOf(p) {

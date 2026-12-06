@@ -45,10 +45,22 @@
 
   // 365-day PubMed title archive (compact rows -> paper objects) feeds the radar's 30 / 90 / 365-day views.
   // Recent rows ship in the first-load bundle; older ones arrive later from radar.js (see loadRadarArchive).
+  function radarAbstract(store, pmid) {
+    if (!store) return null;
+    const key = String(pmid);
+    return store[key] || store[pmid] || null;
+  }
   function expandRadar(R, onAdd) {
     if (!R || !Array.isArray(R.rows)) return 0;
     const seen = new Set();
     let added = 0;
+    const ha = new Set((R.ha || []).map(String));
+    const xh = new Set((R.xh || []).map(String));
+    const absOf = (store, pmid) => {
+      if (!store) return null;
+      const key = String(pmid);
+      return store[key] || store[pmid] || null;
+    };
     FEEDS.items.forEach(p => { if (p.doi) seen.add(String(p.doi).toLowerCase()); if (p.pmid) seen.add('pmid:' + p.pmid); });
     R.rows.forEach(r => {
       if ((r[1] && seen.has(r[1])) || seen.has('pmid:' + r[0])) return;
@@ -61,8 +73,12 @@
         basis: 'PubMed 题录 · 未核验', archived: true, quantitativeMetrics: {}
       };
       if (R.zh && R.zh[r[0]]) p.titleZh = R.zh[r[0]];
-      const ab = R.abs && R.abs[r[0]];
+      const pmid = String(r[0]);
+      const ab = absOf(R.abs, r[0]) || absOf(window.RADAR_ABS, r[0]);
       if (ab) p.abstractSections = ab.map(x => ({ label: x[0], text: x[1] }));
+      else if (ha.has(pmid)) p.ha = 1;
+      if (R.lh && R.lh[pmid]) p.lh = R.lh[pmid];
+      if (xh.has(pmid)) p.xh = 1;
       normalizePaper(p);
       FEEDS.items.push(p);
       if (p.doi) seen.add(String(p.doi).toLowerCase());
@@ -267,29 +283,127 @@
   const STATIC_DOI_PAPERS = [...CURATED, ...FEEDS.items, ...LIBRARY.papers];
   const REQUEST_LIBRARY_PAPERS = new Set(LIBRARY.papers);
   let requestLibraryPending = !!LIBRARY.deferred;
-  const RADAR_LOAD = { state: window.RADAR_ARCHIVE || !window.RADAR_SRC ? 'loaded' : 'idle' };
-  // Fetch the older radar archive only when a view needs it (ranges beyond 14 days, or an exact DOI).
-  function loadRadarArchive() {
-    if (RADAR_LOAD.state !== 'idle') return;
-    RADAR_LOAD.state = 'loading';
-    window.XINZHI_RADAR_READY = () => {
-      window.XINZHI_RADAR_READY = null;
-      expandRadar(window.RADAR_ARCHIVE, p => {
-        if (p.id && !allPapersMap.has(p.id)) allPapersMap.set(p.id, p);
-        STATIC_DOI_PAPERS.push(p);
-      });
-      RADAR_LOAD.state = 'loaded';
-      _maxDateCache = null;
-      updateHeaderBadges();
-      updateHuddleCounter();
-      if ($('#huddleModalBackdrop.open')) openHuddleModal();
-      if (state.mode === 'candidates' || exactDoi(state.search)) { renderSidebarFilters(); renderStream(); }
-    };
+  function radarShardList() {
+    const src = window.RADAR_SRC;
+    if (!src) return [];
+    if (typeof src === 'string') return [{ src: src, legacy: true, to: '9999-12-31' }];
+    return Array.isArray(src.shards) ? src.shards.slice() : [];
+  }
+  function shardKey(shard) { return shard.month || shard.src; }
+  const RADAR_LOAD = { state: radarShardList().length && !window.RADAR_ARCHIVE ? 'idle' : 'loaded', done: new Set(), failed: new Set(), pending: new Set(), absLeft: 0 };
+  let radarInFlight = 0;
+  const radarQueue = [];
+  function rememberRadarPaper(p) {
+    if (p.id && !allPapersMap.has(p.id)) allPapersMap.set(p.id, p);
+    STATIC_DOI_PAPERS.push(p);
+  }
+  function refreshAfterRadar() {
+    _maxDateCache = null;
+    updateHeaderBadges();
+    updateHuddleCounter();
+    if ($('#huddleModalBackdrop.open')) openHuddleModal();
+    if (typeof refreshOpenReader === 'function') refreshOpenReader();
+    if (state.mode === 'candidates' || exactDoi(state.search)) { renderSidebarFilters(); renderStream(); }
+  }
+  function applyRadarAbs(abs) {
+    if (!abs || typeof abs !== 'object') return;
+    window.RADAR_ABS = Object.assign(window.RADAR_ABS || {}, abs);
+    FEEDS.items.forEach(p => {
+      if (!p || !p.pmid) return;
+      const sections = radarAbstract(abs, p.pmid);
+      if (!sections) return;
+      p.abstractSections = sections.map(x => ({ label: x[0] || '', text: x[1] || '' }));
+      delete p.ha; delete p.lh; delete p.xh;
+      forgetPaper(p);
+    });
+  }
+  window.XINZHI_RADAR_ABS = function (body) { applyRadarAbs(body && body.abs); refreshAfterRadar(); };
+  window.XINZHI_RADAR_SHARD = function (shard) {
+    const key = shard.month || shard.src;
+    if (RADAR_LOAD.done.has(key)) return;
+    expandRadar(shard, rememberRadarPaper);
+    RADAR_LOAD.done.add(key);
+    window.RADAR_ARCHIVE = window.RADAR_ARCHIVE || { rows: [] };
+    if (Array.isArray(shard.rows)) window.RADAR_ARCHIVE.rows.push(...shard.rows);
+    window.XINZHI_RADAR_MONTHS = window.XINZHI_RADAR_MONTHS || [];
+    window.XINZHI_RADAR_MONTHS.push(shard.month);
+    if (shard.absSrc) loadRadarAbs(shard.absSrc);
+  };
+  function loadRadarAbs(src) {
+    const key = 'abs:' + src;
+    if (!src || RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key)) return;
+    RADAR_LOAD.pending.add(key);
+    RADAR_LOAD.absLeft += 1;
     const script = document.createElement('script');
-    script.src = window.RADAR_SRC;
+    script.src = src;
     script.async = true;
-    script.onerror = () => { window.XINZHI_RADAR_READY = null; RADAR_LOAD.state = 'error'; script.remove(); if (state.mode === 'candidates' || exactDoi(state.search)) renderStream(); if ($('#huddleModalBackdrop.open')) openHuddleModal(); };
+    const settle = ok => {
+      RADAR_LOAD.pending.delete(key);
+      if (ok) RADAR_LOAD.done.add(key);
+      RADAR_LOAD.absLeft = Math.max(0, RADAR_LOAD.absLeft - 1);
+      refreshAfterRadar();
+    };
+    script.onload = () => settle(true);
+    script.onerror = () => { script.remove(); settle(false); };
     document.head.appendChild(script);
+  }
+  function shardsNeeded() {
+    const all = radarShardList();
+    if (!all.length) return [];
+    const newestFirst = list => list.slice().sort((a, b) => String(b.to || '').localeCompare(String(a.to || '')));
+    if (exactDoi(state.search) || !['7', '14', '30', '90'].includes(String(state.range))) return newestFirst(all);
+    if (['7', '14'].includes(String(state.range))) return [];
+    const start = rangeStart();
+    return newestFirst(all.filter(shard => !shard.to || shard.to >= start));
+  }
+  function updateRadarState() {
+    const needed = shardsNeeded();
+    if (!needed.length) { RADAR_LOAD.state = 'loaded'; return; }
+    const pending = needed.some(shard => !RADAR_LOAD.done.has(shardKey(shard)) && !RADAR_LOAD.failed.has(shardKey(shard)));
+    const failed = needed.some(shard => RADAR_LOAD.failed.has(shardKey(shard)));
+    RADAR_LOAD.state = pending ? 'loading' : failed ? 'error' : 'loaded';
+  }
+  function pumpRadarQueue() {
+    while (radarInFlight < 2 && radarQueue.length) {
+      const shard = radarQueue.shift();
+      const key = shardKey(shard);
+      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key)) continue;
+      RADAR_LOAD.pending.add(key);
+      radarInFlight += 1;
+      if (shard.legacy) {
+        window.XINZHI_RADAR_READY = () => {
+          window.XINZHI_RADAR_READY = null;
+          expandRadar(window.RADAR_ARCHIVE, rememberRadarPaper);
+          RADAR_LOAD.done.add(key);
+        };
+      }
+      const script = document.createElement('script');
+      script.src = shard.src;
+      script.async = true;
+      const settle = ok => {
+        RADAR_LOAD.pending.delete(key);
+        radarInFlight = Math.max(0, radarInFlight - 1);
+        if (!ok || !RADAR_LOAD.done.has(key)) RADAR_LOAD.failed.add(key);
+        updateRadarState();
+        pumpRadarQueue();
+        refreshAfterRadar();
+      };
+      script.onload = () => settle(true);
+      script.onerror = () => { if (shard.legacy) window.XINZHI_RADAR_READY = null; script.remove(); settle(false); };
+      document.head.appendChild(script);
+    }
+  }
+  // Month shards (or one legacy file) load only for ranges beyond 14 days, or an exact DOI.
+  function loadRadarArchive() {
+    // The 14-day card index has to paint before older months share the slow link.
+    if (typeof DEFERRED !== 'undefined' && DEFERRED && typeof partsReady === 'function' && !partsReady('feeds', 'radar')) return;
+    shardsNeeded().forEach(shard => {
+      const key = shardKey(shard);
+      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key) || radarQueue.some(queued => shardKey(queued) === key)) return;
+      radarQueue.push(shard);
+    });
+    updateRadarState();
+    pumpRadarQueue();
   }
   function radarArchiveNeeded() {
     // First-load rows cover the last three weeks, so only longer ranges (or a site-wide DOI) need the archive.
@@ -984,6 +1098,9 @@
 
   const TIER1_FEEDS = DEFERRED ? FEEDS.items.slice() : null;
   let pendingRadar = null;
+  const FEED_TEXT = { hold: false, chunks: 0, got: 0, queued: [], inline: null, failed: false };
+  let feedChunkFlight = 0;
+  const feedChunkQueue = [];
   const partQueue = [];
   let inFlight = 0;
   const MAX_IN_FLIGHT = 2;
@@ -1086,8 +1203,12 @@
     const req = neededParts();
     if (!DEFERRED) return req;
     const extra = [];
+    if (state.search && state.search.trim() && !(typeof exactDoi === 'function' && exactDoi(state.search))) {
+      extra.unshift('radartext');
+      extra.unshift('feedtext');
+    }
     if ($('#readerDrawer.open') || state.activeDrawerPaper) {
-      extra.push('pregenerated', 'quicklooks');
+      extra.push('pregenerated', 'quicklooks', 'feedtext', 'radartext');
     } else if (state.mode === 'library' || state.mode === 'candidates') {
       extra.push('quicklooks');
     }
@@ -1158,6 +1279,98 @@
       pendingRadar = null;
       expandRadar(held, registerPaper);
     }
+    flushFeedText();
+  }
+
+  function applyFeedDetails(items) {
+    (items || []).forEach(detail => {
+      if (!detail || !Number.isInteger(detail.at)) return;
+      let paper = FEEDS.items[detail.at];
+      if (!paper || (detail.id != null && paper.id !== detail.id)) {
+        paper = FEEDS.items.find(item => item && detail.id != null && item.id === detail.id);
+      }
+      if (!paper) return;
+      Object.keys(detail).forEach(key => {
+        if (key !== 'id' && key !== 'at') paper[key] = detail[key];
+      });
+      delete paper.hs; delete paper.ha; delete paper.lh; delete paper.xh;
+      forgetPaper(paper);
+      normalizePaper(paper);
+    });
+  }
+  function feedTextReady() {
+    return FEED_TEXT.got >= FEED_TEXT.chunks && !feedChunkQueue.length && feedChunkFlight === 0;
+  }
+  function finishFeedText() {
+    if (!feedTextReady()) return;
+    if (('feeds' in PART_STATE) && PART_STATE.feeds !== 'loaded') return;
+    FEED_TEXT.queued.forEach(applyFeedDetails);
+    FEED_TEXT.queued = [];
+    if (FEED_TEXT.inline) { applyFeedDetails(FEED_TEXT.inline); FEED_TEXT.inline = null; }
+    if (FEED_TEXT.failed) {
+      PART_STATE.feedtext = 'error';
+      syncDataState();
+      onPartError('feedtext');
+      return;
+    }
+    PART_STATE.feedtext = 'loaded';
+    FEED_TEXT.hold = false;
+    syncDataState();
+    afterPartMerged('feedtext');
+  }
+  function flushFeedText() {
+    if (!FEED_TEXT.hold) return;
+    const queued = FEED_TEXT.queued.splice(0);
+    queued.forEach(applyFeedDetails);
+    if (FEED_TEXT.inline && feedTextReady()) { applyFeedDetails(FEED_TEXT.inline); FEED_TEXT.inline = null; }
+    finishFeedText();
+  }
+  function receiveFeedItems(items) {
+    FEED_TEXT.got += 1;
+    if (!('feeds' in PART_STATE) || PART_STATE.feeds === 'loaded') applyFeedDetails(items);
+    else FEED_TEXT.queued.push(items);
+    finishFeedText();
+  }
+  function pumpFeedChunks() {
+    while (feedChunkFlight < 2 && feedChunkQueue.length) {
+      const src = feedChunkQueue.shift();
+      feedChunkFlight += 1;
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      const settle = ok => {
+        feedChunkFlight = Math.max(0, feedChunkFlight - 1);
+        if (!ok) FEED_TEXT.failed = true;
+        pumpFeedChunks();
+        finishFeedText();
+      };
+      script.onload = () => settle(true);
+      script.onerror = () => { script.remove(); FEED_TEXT.got += 1; settle(false); };
+      document.head.appendChild(script);
+    }
+  }
+  window.XINZHI_FEED_TEXT = function (payload) { receiveFeedItems(payload && payload.items); };
+  function receiveFeedText(payload) {
+    FEED_TEXT.hold = true;
+    FEED_TEXT.failed = false;
+    if (payload && Array.isArray(payload.chunks)) {
+      FEED_TEXT.chunks = payload.chunks.length;
+      FEED_TEXT.got = 0;
+      payload.chunks.forEach(src => { if (!feedChunkQueue.includes(src)) feedChunkQueue.push(src); });
+      pumpFeedChunks();
+      return false;
+    }
+    FEED_TEXT.chunks = 1;
+    FEED_TEXT.got = 0;
+    FEED_TEXT.inline = (payload && payload.items) || [];
+    if (!('feeds' in PART_STATE) || PART_STATE.feeds === 'loaded') {
+      applyFeedDetails(FEED_TEXT.inline);
+      FEED_TEXT.inline = null;
+      FEED_TEXT.got = 1;
+      return true;
+    }
+    FEED_TEXT.got = 1;
+    return false;
   }
 
   function mergeLibraryPart(payload) {
@@ -1223,7 +1436,7 @@
     } else if (state.mode === 'sources') {
       if (name === 'health') renderSourcesHealth();
     } else if (state.mode === 'candidates') {
-      if (neededParts().includes(name) || name === 'quicklooks') {
+      if (neededParts().includes(name) || name === 'quicklooks' || name === 'feedtext' || name === 'radartext') {
         renderSidebarFilters();
         renderStream();
       }
@@ -1234,7 +1447,7 @@
       }
     } else if (state.mode === 'curated') {
       const relevant = (state.search && state.search.trim())
-        ? ['feeds', 'library', 'quicklooks', 'radar'].includes(name)
+        ? ['feeds', 'library', 'quicklooks', 'radar', 'feedtext', 'radartext'].includes(name)
         : ['quicklooks', 'library'].includes(name);
       if (relevant) {
         renderSidebarFilters();
@@ -1244,7 +1457,7 @@
 
     if (state.activeDrawerPaper && $('#readerDrawer.open')) {
       const livePaper = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
-      if (['quicklooks', 'pregenerated'].includes(name) || livePaper !== state.activeDrawerPaper) {
+      if (['quicklooks', 'pregenerated', 'feedtext', 'radartext'].includes(name) || livePaper !== state.activeDrawerPaper) {
         openReaderDrawer(livePaper);
       }
     }
@@ -1261,6 +1474,10 @@
     if (idx >= 0) partQueue.splice(idx, 1);
     if (name === 'feeds') {
       mergeFeedsPart(payload);
+    } else if (name === 'feedtext') {
+      if (!receiveFeedText(payload)) return;
+    } else if (name === 'radartext') {
+      if (typeof applyRadarAbs === 'function') applyRadarAbs(payload && payload.abs);
     } else if (name === 'radar') {
       if (PART_STATE.feeds === 'loaded' || !('feeds' in PART_STATE)) expandRadar(payload, registerPaper);
       else pendingRadar = payload;
@@ -1309,7 +1526,7 @@
     }
     if (state.activeDrawerPaper && $('#readerDrawer.open')) {
       const livePaper = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
-      if (['quicklooks', 'pregenerated'].includes(name) || livePaper !== state.activeDrawerPaper) {
+      if (['quicklooks', 'pregenerated', 'feedtext', 'radartext'].includes(name) || livePaper !== state.activeDrawerPaper) {
         openReaderDrawer(livePaper);
       }
     }
@@ -1363,8 +1580,8 @@
       pumpPartQueue();
     };
     script.onload = () => {
-      if (PART_STATE[name] !== 'loaded') finish(false);
-      else finish(true);
+      if (PART_STATE[name] === 'loaded' || (name === 'feedtext' && FEED_TEXT.hold)) finish(true);
+      else finish(false);
     };
     script.onerror = () => finish(false);
     document.head.appendChild(script);
@@ -1372,9 +1589,14 @@
 
   function pumpPartQueue() {
     if (!DEFERRED) return;
+    const needed = new Set(neededParts());
+    // While the list is still waiting, do not open another multi-megabyte download beside it.
+    const blocking = [...needed].some(name => PART_STATE[name] === 'idle' || PART_STATE[name] === 'loading');
     while (inFlight < MAX_IN_FLIGHT && partQueue.length) {
-      const next = partQueue.shift();
-      if (PART_STATE[next] === 'idle') loadPart(next);
+      const index = partQueue.findIndex(name => PART_STATE[name] === 'idle' && (!blocking || needed.has(name)));
+      if (index < 0) return;
+      const next = partQueue.splice(index, 1)[0];
+      loadPart(next);
     }
   }
 
@@ -1998,8 +2220,19 @@
     return d;
   }
   function forgetPaper(p) { if (p && typeof p === 'object') PAPER_DERIVED.delete(p); }
-  function paperLane(p) { const d = paperDerived(p); return d.lane === null ? (d.lane = laneOf(p)) : d.lane; }
-  function paperCrossAI(p) { const d = paperDerived(p); return d.crossAI === null ? (d.crossAI = isCrossAI(p)) : d.crossAI; }
+  function paperLane(p) {
+    const d = paperDerived(p);
+    if (d.lane !== null) return d.lane;
+    // lh is the full-text lane, used until the deferred abstract arrives.
+    if (p && p.lh && (p.hs || p.ha)) return (d.lane = p.lh);
+    return (d.lane = laneOf(p));
+  }
+  function paperCrossAI(p) {
+    const d = paperDerived(p);
+    if (d.crossAI !== null) return d.crossAI;
+    if (p && p.xh && (p.hs || p.ha)) return (d.crossAI = true);
+    return (d.crossAI = isCrossAI(p));
+  }
   const LIVE_QL = {};
   function qlKey(p) { return p.doi ? String(p.doi).toLowerCase() : 'pmid-' + p.pmid; }
   function preGeneratedOf(p) {
@@ -2442,7 +2675,7 @@
       after: () => rerenderReader(paper) });
   }
   // ==== src/app/04-filters.js · Dates, full-text links, lane/range bars, URL sync, filtering, sidebar facets ====
-  function hasAbstract(p) { return !!(p.summary || (p.abstractSections||[]).some(x=>x.text) || quicklookOf(p)?.abstract); }
+  function hasAbstract(p) { return !!(p && (p.summary || p.hs || (p.abstractSections||[]).some(x=>x&&x.text) || p.ha || quicklookOf(p)?.abstract)); }
   // 摘要明显不完整（只有结论）：保守判定，只在下面两种情况成立，其余一律不提示。
   // 1) 有分段：所有分段的标题都是 Conclusion(s) / 结论，没有 Background、Methods、Results 等其他段。
   // 2) 无分段（单段无标题，或只有 summary）：全文不超过 600 字，且以 Conclusion(s): / In conclusion, 开头，
@@ -3153,7 +3386,7 @@
   function richRank(p) {
     return (p.hasDraft ? 8 : 0) + (quicklookOf(p) ? 4 : 0)
       + (p.media ? 2 + Math.min(4, p.media.reduce((s, m) => s + (m.w || 1), 0)) : 0)
-      + (paperLane(p) === 'cardio' || paperCrossAI(p) ? 3 : 0) + (p.summary ? 2 : 0) + (p.abstractSections && p.abstractSections.length ? 1 : 0);
+      + (paperLane(p) === 'cardio' || paperCrossAI(p) ? 3 : 0) + ((p.summary || p.hs) ? 2 : 0) + (((p.abstractSections && p.abstractSections.length) || p.ha) ? 1 : 0);
   }
   function getFilteredArticles() {
     const doi = exactDoi(state.search);
@@ -3618,6 +3851,15 @@
     if (loadMoreBtn) loadMoreBtn.hidden = true;
     if (!lookup) lookupSupplementalDoi(doi);
   }
+  function searchDetailNote() {
+    if (!DEFERRED || exactDoi(state.search) || !(state.search && state.search.trim())) return '';
+    const names = ['feedtext', 'radartext'].filter(name => name in PART_STATE);
+    const failed = names.filter(name => PART_STATE[name] === 'error');
+    const pending = names.some(name => PART_STATE[name] === 'idle' || PART_STATE[name] === 'loading') || (RADAR_LOAD && RADAR_LOAD.absLeft > 0);
+    if (!pending && !failed.length) return '';
+    if (failed.length && !pending) return '<p class="radar-archive-note" role="status">摘要还没载入，当前检索先按题名匹配。<button type="button" class="btn-sm" data-action="retry-part" data-part="' + failed.join(',') + '">重试</button></p>';
+    return '<p class="radar-archive-note" role="status">正在载入摘要，检索结果会继续补全…</p>';
+  }
   function renderStream() {
     if (DEFERRED) prioritizeParts();
     if (DOI_JOB_WATCH.doi && exactDoi(state.search) !== DOI_JOB_WATCH.doi) watchDoiJob(DOI_JOB_WATCH.doi);
@@ -3667,7 +3909,7 @@
     syncUrl();
 
     if (filtered.length === 0) {
-      streamEl.innerHTML = radarArchiveNotice() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
+      streamEl.innerHTML = radarArchiveNotice() + searchDetailNote() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
       if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
       streamEl.innerHTML += addedSortNotice();
         if (loadMoreBtn) loadMoreBtn.hidden = true;
@@ -3729,7 +3971,7 @@
     }
 
     if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
-    { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
+    { const note = radarArchiveNotice() + searchDetailNote() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;
     }
@@ -3753,6 +3995,11 @@
   let lastFocus = null;
   // ==== src/app/06-reader.js · Reading drawer and public abstracts ====
   // Slide-over Reader Drawer Open/Close
+  function refreshOpenReader() {
+    if (!(state.activeDrawerPaper && $('#readerDrawer.open'))) return;
+    const live = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
+    openReaderDrawer(live, { push: false });
+  }
   function openReaderDrawer(paper, { push = true, opener = document.activeElement } = {}) {
     const changedPaper = !state.activeDrawerPaper || state.activeDrawerPaper.id !== paper.id;
     hydratePreGenerated(paper);
@@ -3843,7 +4090,7 @@
       const readerQlFailed = !readerQlPending && DEFERRED && (PART_STATE.quicklooks === 'error' || PART_STATE.pregenerated === 'error');
       const readerPrePending = partsPending('pregenerated');
       const readerPreFailed = !readerPrePending && DEFERRED && PART_STATE.pregenerated === 'error';
-      if (ql && ql.abstract && !paper.summary && !(paper.abstractSections && paper.abstractSections.length)) {
+      if (ql && ql.abstract && !paper.hs && !paper.ha && !paper.summary && !(paper.abstractSections && paper.abstractSections.length)) {
         paper.abstractSections = [{ label: '', text: ql.abstract }];
         forgetPaper(paper);
         paper._absFetched = true;
@@ -3851,7 +4098,8 @@
       }
       // 公开摘要要去 Europe PMC 拉取时，先标成拉取中再渲染：速览和结构区在拉取期间显示「正在获取摘要…」，
       // 不抢跑写「暂无公开摘要」。拉取结束（含失败）后才按真实结果显示。
-      absFetchPlanned = !paper.weeklyPick && partsReady('quicklooks', 'pregenerated') && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
+      const localAbsPending = !!(paper.hs || paper.ha) && !(paper.summary || (paper.abstractSections && paper.abstractSections.length));
+      absFetchPlanned = !localAbsPending && !paper.weeklyPick && partsReady('quicklooks', 'pregenerated') && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
       if (absFetchPlanned) { paper._absTries = 1; paper._absState = 'loading'; }
       const quickBox = (ql && !draft) ? `
         <div class="drawer-section quicklook">
@@ -3875,7 +4123,7 @@
         if (paper.weeklyPick) return '';
         const s = paper._aiState;
         // Do not name this hasAbstract: openReaderDrawer later declares a local const hasAbstract (TDZ).
-        const hasPubAbs = !!(paper.summary || (paper.abstractSections || []).some(sec => sec && sec.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && quicklookOf(paper).abstract));
+        const hasPubAbs = !!(paper.summary || paper.hs || paper.ha || (paper.abstractSections || []).some(sec => sec && sec.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && quicklookOf(paper).abstract));
         if (!hasPubAbs && paper._absState === 'loading') {
           return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
           <p class="ql-meta" role="status">正在获取摘要…</p></div>`;
@@ -3910,6 +4158,11 @@
         `).join('');
       } else if (paper.summary) {
         abstractHtml = `<p>${esc(paper.summary)}</p>`;
+      } else if (localAbsPending) {
+        const detailFailed = ['feedtext', 'radartext'].some(part => typeof PART_STATE !== 'undefined' && PART_STATE[part] === 'error');
+        abstractHtml = detailFailed
+          ? '<p class="text-muted" role="status">摘要加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="feedtext,radartext">重试</button></p>'
+          : '<p class="text-muted" role="status">加载中...</p>';
       } else if (readerQlPending) {
         abstractHtml = '<p class="text-muted" role="status">加载中...</p>';
       } else if (readerQlFailed && !paper.weeklyPick) {
@@ -7273,7 +7526,7 @@
     }
     const refreshDoi = e.target.closest('[data-action="refresh-doi-status"]');
     if (refreshDoi) { lookupSupplementalDoi(exactDoi(refreshDoi.dataset.doi), true); renderStream(); return; }
-    if (e.target.closest('[data-action="retry-radar-archive"]')) { RADAR_LOAD.state = 'idle'; renderStream(); return; }
+    if (e.target.closest('[data-action="retry-radar-archive"]')) { RADAR_LOAD.failed.clear(); RADAR_LOAD.state = 'idle'; renderStream(); return; }
     const retryPartBtn = e.target.closest('[data-action="retry-part"]');
     if (retryPartBtn) {
       const snapshots = captureFtFormSnapshots();

@@ -6,6 +6,9 @@
 
   const TIER1_FEEDS = DEFERRED ? FEEDS.items.slice() : null;
   let pendingRadar = null;
+  const FEED_TEXT = { hold: false, chunks: 0, got: 0, queued: [], inline: null, failed: false };
+  let feedChunkFlight = 0;
+  const feedChunkQueue = [];
   const partQueue = [];
   let inFlight = 0;
   const MAX_IN_FLIGHT = 2;
@@ -108,8 +111,12 @@
     const req = neededParts();
     if (!DEFERRED) return req;
     const extra = [];
+    if (state.search && state.search.trim() && !(typeof exactDoi === 'function' && exactDoi(state.search))) {
+      extra.unshift('radartext');
+      extra.unshift('feedtext');
+    }
     if ($('#readerDrawer.open') || state.activeDrawerPaper) {
-      extra.push('pregenerated', 'quicklooks');
+      extra.push('pregenerated', 'quicklooks', 'feedtext', 'radartext');
     } else if (state.mode === 'library' || state.mode === 'candidates') {
       extra.push('quicklooks');
     }
@@ -180,6 +187,98 @@
       pendingRadar = null;
       expandRadar(held, registerPaper);
     }
+    flushFeedText();
+  }
+
+  function applyFeedDetails(items) {
+    (items || []).forEach(detail => {
+      if (!detail || !Number.isInteger(detail.at)) return;
+      let paper = FEEDS.items[detail.at];
+      if (!paper || (detail.id != null && paper.id !== detail.id)) {
+        paper = FEEDS.items.find(item => item && detail.id != null && item.id === detail.id);
+      }
+      if (!paper) return;
+      Object.keys(detail).forEach(key => {
+        if (key !== 'id' && key !== 'at') paper[key] = detail[key];
+      });
+      delete paper.hs; delete paper.ha; delete paper.lh; delete paper.xh;
+      forgetPaper(paper);
+      normalizePaper(paper);
+    });
+  }
+  function feedTextReady() {
+    return FEED_TEXT.got >= FEED_TEXT.chunks && !feedChunkQueue.length && feedChunkFlight === 0;
+  }
+  function finishFeedText() {
+    if (!feedTextReady()) return;
+    if (('feeds' in PART_STATE) && PART_STATE.feeds !== 'loaded') return;
+    FEED_TEXT.queued.forEach(applyFeedDetails);
+    FEED_TEXT.queued = [];
+    if (FEED_TEXT.inline) { applyFeedDetails(FEED_TEXT.inline); FEED_TEXT.inline = null; }
+    if (FEED_TEXT.failed) {
+      PART_STATE.feedtext = 'error';
+      syncDataState();
+      onPartError('feedtext');
+      return;
+    }
+    PART_STATE.feedtext = 'loaded';
+    FEED_TEXT.hold = false;
+    syncDataState();
+    afterPartMerged('feedtext');
+  }
+  function flushFeedText() {
+    if (!FEED_TEXT.hold) return;
+    const queued = FEED_TEXT.queued.splice(0);
+    queued.forEach(applyFeedDetails);
+    if (FEED_TEXT.inline && feedTextReady()) { applyFeedDetails(FEED_TEXT.inline); FEED_TEXT.inline = null; }
+    finishFeedText();
+  }
+  function receiveFeedItems(items) {
+    FEED_TEXT.got += 1;
+    if (!('feeds' in PART_STATE) || PART_STATE.feeds === 'loaded') applyFeedDetails(items);
+    else FEED_TEXT.queued.push(items);
+    finishFeedText();
+  }
+  function pumpFeedChunks() {
+    while (feedChunkFlight < 2 && feedChunkQueue.length) {
+      const src = feedChunkQueue.shift();
+      feedChunkFlight += 1;
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      const settle = ok => {
+        feedChunkFlight = Math.max(0, feedChunkFlight - 1);
+        if (!ok) FEED_TEXT.failed = true;
+        pumpFeedChunks();
+        finishFeedText();
+      };
+      script.onload = () => settle(true);
+      script.onerror = () => { script.remove(); FEED_TEXT.got += 1; settle(false); };
+      document.head.appendChild(script);
+    }
+  }
+  window.XINZHI_FEED_TEXT = function (payload) { receiveFeedItems(payload && payload.items); };
+  function receiveFeedText(payload) {
+    FEED_TEXT.hold = true;
+    FEED_TEXT.failed = false;
+    if (payload && Array.isArray(payload.chunks)) {
+      FEED_TEXT.chunks = payload.chunks.length;
+      FEED_TEXT.got = 0;
+      payload.chunks.forEach(src => { if (!feedChunkQueue.includes(src)) feedChunkQueue.push(src); });
+      pumpFeedChunks();
+      return false;
+    }
+    FEED_TEXT.chunks = 1;
+    FEED_TEXT.got = 0;
+    FEED_TEXT.inline = (payload && payload.items) || [];
+    if (!('feeds' in PART_STATE) || PART_STATE.feeds === 'loaded') {
+      applyFeedDetails(FEED_TEXT.inline);
+      FEED_TEXT.inline = null;
+      FEED_TEXT.got = 1;
+      return true;
+    }
+    FEED_TEXT.got = 1;
+    return false;
   }
 
   function mergeLibraryPart(payload) {
@@ -245,7 +344,7 @@
     } else if (state.mode === 'sources') {
       if (name === 'health') renderSourcesHealth();
     } else if (state.mode === 'candidates') {
-      if (neededParts().includes(name) || name === 'quicklooks') {
+      if (neededParts().includes(name) || name === 'quicklooks' || name === 'feedtext' || name === 'radartext') {
         renderSidebarFilters();
         renderStream();
       }
@@ -256,7 +355,7 @@
       }
     } else if (state.mode === 'curated') {
       const relevant = (state.search && state.search.trim())
-        ? ['feeds', 'library', 'quicklooks', 'radar'].includes(name)
+        ? ['feeds', 'library', 'quicklooks', 'radar', 'feedtext', 'radartext'].includes(name)
         : ['quicklooks', 'library'].includes(name);
       if (relevant) {
         renderSidebarFilters();
@@ -266,7 +365,7 @@
 
     if (state.activeDrawerPaper && $('#readerDrawer.open')) {
       const livePaper = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
-      if (['quicklooks', 'pregenerated'].includes(name) || livePaper !== state.activeDrawerPaper) {
+      if (['quicklooks', 'pregenerated', 'feedtext', 'radartext'].includes(name) || livePaper !== state.activeDrawerPaper) {
         openReaderDrawer(livePaper);
       }
     }
@@ -283,6 +382,10 @@
     if (idx >= 0) partQueue.splice(idx, 1);
     if (name === 'feeds') {
       mergeFeedsPart(payload);
+    } else if (name === 'feedtext') {
+      if (!receiveFeedText(payload)) return;
+    } else if (name === 'radartext') {
+      if (typeof applyRadarAbs === 'function') applyRadarAbs(payload && payload.abs);
     } else if (name === 'radar') {
       if (PART_STATE.feeds === 'loaded' || !('feeds' in PART_STATE)) expandRadar(payload, registerPaper);
       else pendingRadar = payload;
@@ -331,7 +434,7 @@
     }
     if (state.activeDrawerPaper && $('#readerDrawer.open')) {
       const livePaper = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
-      if (['quicklooks', 'pregenerated'].includes(name) || livePaper !== state.activeDrawerPaper) {
+      if (['quicklooks', 'pregenerated', 'feedtext', 'radartext'].includes(name) || livePaper !== state.activeDrawerPaper) {
         openReaderDrawer(livePaper);
       }
     }
@@ -385,8 +488,8 @@
       pumpPartQueue();
     };
     script.onload = () => {
-      if (PART_STATE[name] !== 'loaded') finish(false);
-      else finish(true);
+      if (PART_STATE[name] === 'loaded' || (name === 'feedtext' && FEED_TEXT.hold)) finish(true);
+      else finish(false);
     };
     script.onerror = () => finish(false);
     document.head.appendChild(script);
@@ -394,9 +497,14 @@
 
   function pumpPartQueue() {
     if (!DEFERRED) return;
+    const needed = new Set(neededParts());
+    // While the list is still waiting, do not open another multi-megabyte download beside it.
+    const blocking = [...needed].some(name => PART_STATE[name] === 'idle' || PART_STATE[name] === 'loading');
     while (inFlight < MAX_IN_FLIGHT && partQueue.length) {
-      const next = partQueue.shift();
-      if (PART_STATE[next] === 'idle') loadPart(next);
+      const index = partQueue.findIndex(name => PART_STATE[name] === 'idle' && (!blocking || needed.has(name)));
+      if (index < 0) return;
+      const next = partQueue.splice(index, 1)[0];
+      loadPart(next);
     }
   }
 

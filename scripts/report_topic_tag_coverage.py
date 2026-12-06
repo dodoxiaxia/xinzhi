@@ -40,7 +40,14 @@ def public_data(directory):
     for paper in radar:
         pmid = re.search(r'pubmed\.ncbi\.nlm\.nih\.gov/(\d+)', paper.get('url') or '')
         seen_pmid.add(str(paper.get('pmid') or (pmid[1] if pmid else '')))
-    for archive in (part('radar'), js_data('radar', 'window.RADAR_ARCHIVE=')):
+    index = directory / 'index.html'
+    if index.is_file():
+        from public_bundle import _global, app_file, load_radar_archive
+        app_text = (directory / app_file(directory)).read_text(encoding='utf-8')
+        archive_rows = load_radar_archive(directory, _global(app_text, 'RADAR_SRC'))
+    else:
+        archive_rows = js_data('radar', 'window.RADAR_ARCHIVE=')
+    for archive in (part('radar'), archive_rows):
         for pmid, doi, _, journal, _, _, _, tags, title in (archive or {}).get('rows', []):
             if (doi and doi.lower() in seen_doi) or str(pmid) in seen_pmid:
                 continue

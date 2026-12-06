@@ -162,6 +162,15 @@
     if (loadMoreBtn) loadMoreBtn.hidden = true;
     if (!lookup) lookupSupplementalDoi(doi);
   }
+  function searchDetailNote() {
+    if (!DEFERRED || exactDoi(state.search) || !(state.search && state.search.trim())) return '';
+    const names = ['feedtext', 'radartext'].filter(name => name in PART_STATE);
+    const failed = names.filter(name => PART_STATE[name] === 'error');
+    const pending = names.some(name => PART_STATE[name] === 'idle' || PART_STATE[name] === 'loading') || (RADAR_LOAD && RADAR_LOAD.absLeft > 0);
+    if (!pending && !failed.length) return '';
+    if (failed.length && !pending) return '<p class="radar-archive-note" role="status">摘要还没载入，当前检索先按题名匹配。<button type="button" class="btn-sm" data-action="retry-part" data-part="' + failed.join(',') + '">重试</button></p>';
+    return '<p class="radar-archive-note" role="status">正在载入摘要，检索结果会继续补全…</p>';
+  }
   function renderStream() {
     if (DEFERRED) prioritizeParts();
     if (DOI_JOB_WATCH.doi && exactDoi(state.search) !== DOI_JOB_WATCH.doi) watchDoiJob(DOI_JOB_WATCH.doi);
@@ -211,7 +220,7 @@
     syncUrl();
 
     if (filtered.length === 0) {
-      streamEl.innerHTML = radarArchiveNotice() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
+      streamEl.innerHTML = radarArchiveNotice() + searchDetailNote() + (addedSort && ADDED_LIBRARY.state !== 'complete' && ADDED_LIBRARY.state !== 'error' ? '' : renderEmptyFilters());
       if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
       streamEl.innerHTML += addedSortNotice();
         if (loadMoreBtn) loadMoreBtn.hidden = true;
@@ -273,7 +282,7 @@
     }
 
     if (state.mode === 'library' && !addedSort) streamEl.innerHTML += supplementalLibraryNotice();
-    { const note = radarArchiveNotice() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
+    { const note = radarArchiveNotice() + searchDetailNote() + addedSortNotice(); if (note) streamEl.insertAdjacentHTML('afterbegin', note); }
     if (loadMoreBtn) {
       loadMoreBtn.hidden = visibleItems.length >= filtered.length;
     }

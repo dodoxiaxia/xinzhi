@@ -1,5 +1,10 @@
   // ==== src/app/06-reader.js · Reading drawer and public abstracts ====
   // Slide-over Reader Drawer Open/Close
+  function refreshOpenReader() {
+    if (!(state.activeDrawerPaper && $('#readerDrawer.open'))) return;
+    const live = allPapersMap.get(state.activeDrawerPaper.id) || state.activeDrawerPaper;
+    openReaderDrawer(live, { push: false });
+  }
   function openReaderDrawer(paper, { push = true, opener = document.activeElement } = {}) {
     const changedPaper = !state.activeDrawerPaper || state.activeDrawerPaper.id !== paper.id;
     hydratePreGenerated(paper);
@@ -90,7 +95,7 @@
       const readerQlFailed = !readerQlPending && DEFERRED && (PART_STATE.quicklooks === 'error' || PART_STATE.pregenerated === 'error');
       const readerPrePending = partsPending('pregenerated');
       const readerPreFailed = !readerPrePending && DEFERRED && PART_STATE.pregenerated === 'error';
-      if (ql && ql.abstract && !paper.summary && !(paper.abstractSections && paper.abstractSections.length)) {
+      if (ql && ql.abstract && !paper.hs && !paper.ha && !paper.summary && !(paper.abstractSections && paper.abstractSections.length)) {
         paper.abstractSections = [{ label: '', text: ql.abstract }];
         forgetPaper(paper);
         paper._absFetched = true;
@@ -98,7 +103,8 @@
       }
       // 公开摘要要去 Europe PMC 拉取时，先标成拉取中再渲染：速览和结构区在拉取期间显示「正在获取摘要…」，
       // 不抢跑写「暂无公开摘要」。拉取结束（含失败）后才按真实结果显示。
-      absFetchPlanned = !paper.weeklyPick && partsReady('quicklooks', 'pregenerated') && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
+      const localAbsPending = !!(paper.hs || paper.ha) && !(paper.summary || (paper.abstractSections && paper.abstractSections.length));
+      absFetchPlanned = !localAbsPending && !paper.weeklyPick && partsReady('quicklooks', 'pregenerated') && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
       if (absFetchPlanned) { paper._absTries = 1; paper._absState = 'loading'; }
       const quickBox = (ql && !draft) ? `
         <div class="drawer-section quicklook">
@@ -122,7 +128,7 @@
         if (paper.weeklyPick) return '';
         const s = paper._aiState;
         // Do not name this hasAbstract: openReaderDrawer later declares a local const hasAbstract (TDZ).
-        const hasPubAbs = !!(paper.summary || (paper.abstractSections || []).some(sec => sec && sec.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && quicklookOf(paper).abstract));
+        const hasPubAbs = !!(paper.summary || paper.hs || paper.ha || (paper.abstractSections || []).some(sec => sec && sec.text) || (typeof quicklookOf === 'function' && quicklookOf(paper) && quicklookOf(paper).abstract));
         if (!hasPubAbs && paper._absState === 'loading') {
           return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div>
           <p class="ql-meta" role="status">正在获取摘要…</p></div>`;
@@ -157,6 +163,11 @@
         `).join('');
       } else if (paper.summary) {
         abstractHtml = `<p>${esc(paper.summary)}</p>`;
+      } else if (localAbsPending) {
+        const detailFailed = ['feedtext', 'radartext'].some(part => typeof PART_STATE !== 'undefined' && PART_STATE[part] === 'error');
+        abstractHtml = detailFailed
+          ? '<p class="text-muted" role="status">摘要加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="feedtext,radartext">重试</button></p>'
+          : '<p class="text-muted" role="status">加载中...</p>';
       } else if (readerQlPending) {
         abstractHtml = '<p class="text-muted" role="status">加载中...</p>';
       } else if (readerQlFailed && !paper.weeklyPick) {
