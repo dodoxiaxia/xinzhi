@@ -149,10 +149,10 @@ async function museIndexAuditChunk(env, cursor, repair) {
   const doc = await museIndexRead(env);
   if (!doc || !doc.ready) {
     const next = await museIndexBackfillChunk(env, doc);
-    return {ready:false,phase:'jobs',done:true,cursor:'',repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:Object.keys(next.entries).length,orphans:0,orphanDois:[],papers:0};
+    return {ready:false,phase:'jobs',done:true,cursor:'',repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:Object.keys(next.entries).length,orphans:0,orphanDois:[],papers:0,reviewMissing:0,reviewRepaired:0};
   }
-  const changes = [];
-  let ops = 0, scanned = 0, candidates = 0, missing = 0, stale = 0, extra = 0;
+  const changes = [], verifying = [];
+  let ops = 0, scanned = 0, candidates = 0, missing = 0, stale = 0, extra = 0, reviewMissing = 0, reviewRepaired = 0;
   while (ops < MACHINE_INDEX_AUDIT_OPS) {
     const listing = await machineListKeys(env, MUSE_JOB_PREFIX, cursor, 100);
     ops++;
@@ -169,6 +169,7 @@ async function museIndexAuditChunk(env, cursor, repair) {
         if (!old) { missing++; changes.push(museIndexChange(doi, job)); }
         else if (!museIndexSame(old, entry) && !museIndexOvertaken(old, {entry})) { stale++; changes.push(museIndexChange(doi, job)); }
       } else if (old && !museIndexOvertaken(old, {entry:null,u:job ? job.updatedAt : old.u})) { extra++; changes.push(museIndexChange(doi, job, old)); }
+      if (job && job.state === 'verifying') verifying.push(job);
     }
     if (listing.list_complete || typeof listing.cursor !== 'string' || !listing.cursor) { cursor = MACHINE_AUDIT_PAPER_PHASE; break; }
     cursor = listing.cursor;
@@ -176,7 +177,23 @@ async function museIndexAuditChunk(env, cursor, repair) {
   let repaired = 0;
   // repaired counts only what the read-back found in the stored index; an unrepaired mismatch keeps the verify job red.
   if (repair && changes.length) repaired = changes.length - await museIndexApplyVerified(env, changes);
-  return {ready:true,phase:'jobs',done:false,cursor,repair,scanned,candidates,missing,stale,extra,repaired,indexed:Object.keys(doc.entries).length,orphans:0,orphanDois:[],papers:0};
+  // A verifying task whose review pointer is missing or names another id is invisible to the claim scan. Rewrite that
+  // pointer only (same 7-day TTL as upload). A pointer that already matches is left alone, so this pass does not
+  // refresh TTL. Counts stay inside this request; the page was already read, and the platform allows 1000 KV ops.
+  if (verifying.length) {
+    const pointers = await museIndexAuditReadAll(verifying, item => libraryGet(env.QL_KV, MUSE_REVIEW_PREFIX + item.id));
+    ops += verifying.length;
+    for (let i = 0; i < verifying.length; i++) {
+      const item = verifying[i], pointer = pointers[i];
+      if (pointer && pointer.doi === item.doi && pointer.id === item.id) continue;
+      reviewMissing++;
+      if (!repair) continue;
+      await libraryPut(env.QL_KV, MUSE_REVIEW_PREFIX + item.id, JSON.stringify({doi:item.doi,id:item.id}), {expirationTtl:604800});
+      ops++;
+      reviewRepaired++;
+    }
+  }
+  return {ready:true,phase:'jobs',done:false,cursor,repair,scanned,candidates,missing,stale,extra,repaired,indexed:Object.keys(doc.entries).length,orphans:0,orphanDois:[],papers:0,reviewMissing,reviewRepaired};
 }
 // Scan one op-bounded slice of the job keys into the index and save the progress. The slice length is bounded by
 // the KV operation budget, not by the table size, so a large ledger is backfilled over several requests.
@@ -300,7 +317,7 @@ async function museIndexAuditOrphans(env, cursor, repair) {
     if (listing.list_complete || typeof listing.cursor !== 'string' || !listing.cursor) { done = true; cursor = ''; break; }
     cursor = listing.cursor;
   }
-  return {ready:true,phase:'papers',done,cursor:done ? '' : MACHINE_AUDIT_PAPER_PHASE + cursor,repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:0,papers,orphans,orphanDois};
+  return {ready:true,phase:'papers',done,cursor:done ? '' : MACHINE_AUDIT_PAPER_PHASE + cursor,repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:0,papers,orphans,orphanDois,reviewMissing:0,reviewRepaired:0};
 }
 // The index for this request. A missing or unfinished index advances the one-time backfill by one slice.
 async function museIndexOpen(env) {

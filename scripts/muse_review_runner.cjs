@@ -59,7 +59,7 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
     if (binary) throw new Error('invalid_candidate');
     return body;
   };
-  let processed = 0, idle = 0, outOfTime = false;
+  let processed = 0, idle = 0, outOfTime = false, skipped = 0, removed = 0, pending = false, continuations = 0;
   // A run the website dispatches right after an upload can start before Cloudflare KV shows the new
   // candidate (list and read are eventually consistent), so it used to find nothing and exit while
   // the upload waited for the late hourly schedule. A dispatched run therefore keeps asking for
@@ -69,8 +69,13 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
   for (let n = 0; n < limit; n++) {
     if (now() - started >= CLAIM_BUDGET_MS) { outOfTime = true; break; }
     const claimed = await call(recheckDoi ? {action:'recheck',doi:recheckDoi} : {action:'claim'}), task = claimed.task;
+    if (Number.isSafeInteger(claimed.skipped) && claimed.skipped >= 0) skipped += claimed.skipped;
+    if (Number.isSafeInteger(claimed.removed) && claimed.removed >= 0) removed += claimed.removed;
     if (task === null) {
+      // Stale pointers were deleted and the prefix is not finished. Ask again; this is not an idle poll.
+      if (claimed.more === true && Number.isSafeInteger(claimed.removed) && claimed.removed > 0 && continuations < 30) { continuations++; n--; continue; }
       if (patient && idle < CLAIM_IDLE_POLLS) { idle++; n--; await wait(CLAIM_IDLE_MS); continue; }
+      if (claimed.more === true) pending = true;
       break;
     }
     idle = 0;
@@ -102,7 +107,8 @@ async function runReview(env = process.env, http = fetch, verify = verifyOrigina
     processed++;
     log(JSON.stringify({doi:task.doi,status:done.job.state,pages:proof.pages,archiveComplete:false,...(version ? {version} : {}),...(reason ? {reason} : {})}));
   }
-  log(JSON.stringify({processed,limit,...(outOfTime ? {stopped:'time_budget'} : {}),scope:'uploaded_originals_only'}));
+  if (processed === 0 && (skipped > 0 || removed > 0 || pending)) log('::warning::原件核验：本次没有领到任务（跳过 ' + skipped + '，清理 ' + removed + (pending ? '，队列还没扫完' : '') + '）');
+  log(JSON.stringify({processed,limit,...(skipped ? {skipped} : {}),...(removed ? {removed} : {}),...(pending ? {more:true} : {}),...(outOfTime ? {stopped:'time_budget'} : {}),scope:'uploaded_originals_only'}));
   return processed;
 }
 // Compares the website's job records with its machine candidate index and repairs the gap (the website decides whether it may repair).
@@ -117,6 +123,7 @@ async function runIndexAudit(env = process.env, http = fetch, log = console.log)
   const totals = {scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0};
   const orphanDois = [];
   let chunks = 0, indexed = null, building = false, repair = true, orphans = 0, papers = 0, skipped = false, stop = false;
+  let reviewMissing = 0, reviewRepaired = 0, sawReview = false;
   const scan = async (cursor, jobs) => {
     while (chunks < AUDIT_REQUEST_CAP && !stop) {
       chunks++;
@@ -131,6 +138,8 @@ async function runIndexAudit(env = process.env, http = fetch, log = console.log)
       if (!Number.isSafeInteger(body.orphans) || body.orphans < 0 || !Number.isSafeInteger(body.papers) || body.papers < 0
           || !Array.isArray(body.orphanDois) || body.orphanDois.length > 20 || body.orphanDois.some(doi => typeof doi !== 'string' || !/^10\.\d{4,9}\/[\x21-\x7e]{1,200}$/.test(doi))) throw new Error('invalid_index_audit');
       for (const key of Object.keys(totals)) totals[key] += body[key];
+      if (Number.isSafeInteger(body.reviewMissing) && body.reviewMissing >= 0) { sawReview = true; reviewMissing += body.reviewMissing; }
+      if (Number.isSafeInteger(body.reviewRepaired) && body.reviewRepaired >= 0) reviewRepaired += body.reviewRepaired;
       orphans += body.orphans; papers += body.papers;
       for (const doi of body.orphanDois) if (orphanDois.length < 20) orphanDois.push(doi);
       if (jobs) { if (indexed === null) indexed = body.indexed; repair = body.repair === true; }
@@ -149,10 +158,11 @@ async function runIndexAudit(env = process.env, http = fetch, log = console.log)
   if (skipped) { log('::warning::索引核对：网站尚未部署 index-audit，本次跳过'); return {skipped:true}; }
   const finished = scans.every(result => result.value === true);
   const mismatch = totals.missing + totals.stale + totals.extra;
-  const summary = {indexAudit:{...totals,indexedBefore:indexed,requests:chunks,repair,...(building ? {building:true} : {}),mismatch,papers,orphans,orphanDois}};
+  const summary = {indexAudit:{...totals,indexedBefore:indexed,requests:chunks,repair,...(building ? {building:true} : {}),mismatch,papers,orphans,orphanDois,...(sawReview ? {reviewMissing,reviewRepaired} : {})}};
   log(JSON.stringify(summary));
   if (building) log('::warning::索引核对：索引还在重建，本次未核对完');
   if (mismatch > 0) log('::warning::索引核对：索引条数与可领任务数对不上（漏 ' + totals.missing + '、过期 ' + totals.stale + '、多余 ' + totals.extra + '），已修复 ' + totals.repaired + ' 条');
+  if (sawReview && reviewMissing > reviewRepaired) log('::warning::索引核对：有 ' + reviewMissing + ' 条核验中的任务缺少核验指针，已补 ' + reviewRepaired + ' 条');
   if (orphans > 0) log('::warning::索引核对：有 ' + orphans + ' 条只有题录、没有任务的孤儿记录（' + orphanDois.slice(0,10).join('、') + (orphans > 10 ? ' 等' : '') + '）。重发含它们的登记批次即可补建任务；核对本身不补建。');
   // The scan did not reach the end within the request cap: what was not compared is unknown, so this is a failure, not a pass.
   if (!finished) { log('::warning::索引核对：扫了 ' + chunks + ' 块还没扫完，本次核对不完整'); const error = new Error('index_audit_incomplete'); error.counts = totals; throw error; }
