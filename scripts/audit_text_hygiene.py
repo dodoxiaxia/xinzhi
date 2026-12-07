@@ -69,6 +69,14 @@ def public_payloads(root):
         marker = 'window.XINZHI_PART(' + json.dumps(name) + ','
         value = payload_at(read(part['src']), marker)
         yield name, value
+        if name == 'feedtext' and isinstance(value, dict):
+            for src in value.get('chunks') or []:
+                if isinstance(src, str):
+                    yield name, payload_at(read(src), 'window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT(')
+        if name == 'quicklooks' and isinstance(value, dict):
+            for shard in value.get('shards') or []:
+                if isinstance(shard, dict) and isinstance(shard.get('src'), str):
+                    yield name, payload_at(read(shard['src']), 'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(')
         if name == 'readings':
             for month, shard in value['shards'].items():
                 if not is_reading_shard(shard):
