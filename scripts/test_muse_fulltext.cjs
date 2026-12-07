@@ -205,5 +205,115 @@ const proof = task => ({action:'complete',...identity(task),sha256:task.sha256,b
   }
   h = await create(); const immutableClaim = await review(h,{action:'claim'},{claims:{sub:'repo:dodoxiaxia@214921265/xinzhi@1397425558:ref:refs/heads/main'}});
   assert.equal(immutableClaim.status,200); assert.equal((await immutableClaim.json()).task,null);
+
+  // A verifying original whose paper is still manual_needed is claimable. That pair is the normal state after upload.
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  assert.equal(JSON.parse(h.values.get('library:paper:' + doi)).paper.fulltextStatus, 'manual_needed');
+  const manualBody = await (await review(h, {action:'claim'})).json();
+  assert.equal(manualBody.task.doi, doi);
+  assert.equal(manualBody.removed, 0);
+  assert.equal(manualBody.more, false);
+
+  // Regression: the first page is entirely stale pointers. Claim pages past them, deletes the ones that do not
+  // name the current verifying task, and still leases the manual_needed original behind them.
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  const buriedJob = JSON.parse(h.values.get('library:muse-job:' + doi));
+  const staleKeys = [];
+  for (let i = 0; i < 10; i++) {
+    const key = 'library:muse-review:0-stale-' + String(i).padStart(2, '0');
+    staleKeys.push(key);
+    const staleId = '00000000-0000-4000-8000-' + String(i).padStart(12, '0');
+    h.values.set(key, JSON.stringify(i < 5 ? {doi:'10.1000/gone.' + i, id:staleId} : {doi, id:staleId}));
+  }
+  h.values.set('library:muse-review:0-unread', 'null');
+  const buried = await (await review(h, {action:'claim'})).json();
+  assert.equal(buried.task.taskId, buriedJob.id);
+  assert.equal(buried.removed, 10);
+  assert.equal(buried.more, false);
+  for (const key of staleKeys) assert.equal(h.values.has(key), false, key);
+  assert.equal(h.values.has('library:muse-review:0-unread'), true, 'a listed key with no value is not deleted');
+  assert.equal(h.values.has('library:muse-review:' + buriedJob.id), true);
+
+  // An active review lease is left in place. The next verifying original is still claimed.
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  const later = JSON.parse(h.values.get('library:muse-job:' + doi));
+  assert(later.id > '00000000-0000-4000-8000-0000000000aa');
+  const leaseDoi = '10.1000/leased.review', leaseJobId = '00000000-0000-4000-8000-0000000000aa', leaseAt = h.context.Date.now() - 1000;
+  const leaseJob = {...later, id:leaseJobId, doi:leaseDoi, createdAt:leaseAt, updatedAt:leaseAt, receivedAt:leaseAt,
+    queueKey:'library:muse-queue:' + String(leaseAt).padStart(13, '0') + ':' + leaseJobId,
+    reviewOwner:'repo:dodoxiaxia/xinzhi:ref:refs/heads/main', reviewLeaseId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', reviewLeaseUntil:h.context.Date.now() + 600000};
+  h.values.set('library:muse-job:' + leaseDoi, JSON.stringify(leaseJob));
+  h.values.set('library:muse-review:' + leaseJobId, JSON.stringify({doi:leaseDoi, id:leaseJobId}));
+  h.values.set('library:paper:' + leaseDoi, JSON.stringify({version:1, paper:{id:'doi-' + hash(leaseDoi).slice(0, 16), doi:leaseDoi, title:'Leased synthetic review', journal:'Heart', authors:['Jane Doe'], date:'2026-10-07', datePrecision:'day', dateBasis:'Crossref published-online', ingestedAt:'2026-10-07T04:00:00Z', metadataStatus:'external_bibliography_checked', fulltextStatus:'manual_needed'}}));
+  const leasedClaim = await (await review(h, {action:'claim'})).json();
+  assert.equal(leasedClaim.task.taskId, later.id);
+  assert.equal(leasedClaim.skipped, 1);
+  assert.equal(h.values.has('library:muse-review:' + leaseJobId), true, 'a live review lease is not deleted');
+
+  // A long run of stale pointers stays inside the KV operation cap and reports that the prefix is unfinished.
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  const cappedJob = JSON.parse(h.values.get('library:muse-job:' + doi));
+  for (let i = 0; i < 80; i++) h.values.set('library:muse-review:0-bulk-' + String(i).padStart(3, '0'), JSON.stringify({doi:'10.1000/bulk.' + i, id:'00000000-0000-4000-8000-' + String(i).padStart(12, '0')}));
+  const before = {reads:h.reads.length, lists:h.lists.length};
+  const capped = await (await review(h, {action:'claim'})).json();
+  const spent = (h.reads.length - before.reads) + (h.lists.length - before.lists) + capped.removed;
+  assert.equal(capped.task, null);
+  assert.equal(capped.more, true);
+  assert(capped.removed > 0 && capped.removed < 80);
+  assert(spent <= 240, 'one claim stays within the KV operation cap: ' + spent);
+  assert(spent < 1000);
+  let found = capped;
+  for (let n = 0; n < 8 && !found.task; n++) found = await (await review(h, {action:'claim'})).json();
+  assert.equal(found.task.taskId, cappedJob.id);
+  assert.equal([...h.values.keys()].some(key => key.startsWith('library:muse-review:0-bulk-')), false);
+
+  // The hourly audit rewrites a missing review pointer for a verifying task, and does not write when self-heal is off.
+  h = await create(); await enqueue(h); await upload(h, await claim(h));
+  const pointerJob = JSON.parse(h.values.get('library:muse-job:' + doi));
+  h.values.delete('library:muse-review:' + pointerJob.id);
+  let cursor = '', reviewRepaired = 0;
+  for (let n = 0; n < 8; n++) {
+    const report = await (await review(h, cursor ? {action:'index-audit', cursor} : {action:'index-audit'})).json();
+    assert.equal(report.ok, true);
+    reviewRepaired += report.reviewRepaired || 0;
+    if (report.ready === false) { cursor = ''; continue; }
+    if (report.done) break;
+    cursor = report.cursor;
+  }
+  assert(reviewRepaired >= 1);
+  assert.deepEqual(JSON.parse(h.values.get('library:muse-review:' + pointerJob.id)), {doi, id:pointerJob.id});
+  h.values.delete('library:muse-review:' + pointerJob.id);
+  h.env.MACHINE_INDEX_SELF_HEAL = 'off';
+  cursor = '';
+  let reviewMissing = 0, reviewRepairedOff = 0;
+  for (let n = 0; n < 8; n++) {
+    const report = await (await review(h, cursor ? {action:'index-audit', cursor} : {action:'index-audit'})).json();
+    reviewMissing += report.reviewMissing || 0;
+    reviewRepairedOff += report.reviewRepaired || 0;
+    if (report.ready === false) { cursor = ''; continue; }
+    if (report.done) break;
+    cursor = report.cursor;
+  }
+  assert(reviewMissing >= 1);
+  assert.equal(reviewRepairedOff, 0);
+  assert.equal(h.values.has('library:muse-review:' + pointerJob.id), false);
+
+  const emptyLogs = [];
+  let emptyClaims = 0;
+  const emptyHttp = async (url, init) => {
+    if (new URL(url).hostname === 'unit.actions.githubusercontent.com') return Response.json({value:'synthetic.oidc.token'});
+    if (!init || init.method === 'GET') return Response.json({ok:false, error:'muse_bad_request', protocolVersion:3}, {status:405});
+    emptyClaims++;
+    const input = JSON.parse(init.body);
+    if (input.action !== 'claim') throw new Error('unexpected');
+    if (emptyClaims === 1) return Response.json({ok:true, task:null, skipped:0, removed:12, more:true});
+    return Response.json({ok:true, task:null, skipped:4, removed:0, more:false});
+  };
+  const emptyEnv = {GITHUB_EVENT_NAME:'schedule', ACTIONS_ID_TOKEN_REQUEST_URL:'https://unit.actions.githubusercontent.com/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN:'synthetic-runtime-token'};
+  assert.equal(await runReview(emptyEnv, emptyHttp, async () => { throw new Error('no original'); }, line => emptyLogs.push(line), async () => {}), 0);
+  assert.equal(emptyClaims, 2, 'a claim that deleted stale pointers and did not finish the prefix is asked again');
+  assert(emptyLogs.some(line => line.startsWith('::warning::') && line.includes('跳过 4') && line.includes('清理 12')));
+  assert.equal(JSON.parse(emptyLogs.at(-1)).processed, 0);
+
   console.log('Muse: protected polling, ownership, bounded original upload, independent OIDC verification, quarantine and cache passed');
 })().catch(error => {console.error(error);process.exitCode = 1;}).then(() => require('./test_machine_identity.cjs')); // runs after this file: both share one OIDC test key pair

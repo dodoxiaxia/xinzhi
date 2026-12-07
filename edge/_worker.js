@@ -2543,10 +2543,10 @@ async function museIndexAuditChunk(env, cursor, repair) {
   const doc = await museIndexRead(env);
   if (!doc || !doc.ready) {
     const next = await museIndexBackfillChunk(env, doc);
-    return {ready:false,phase:'jobs',done:true,cursor:'',repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:Object.keys(next.entries).length,orphans:0,orphanDois:[],papers:0};
+    return {ready:false,phase:'jobs',done:true,cursor:'',repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:Object.keys(next.entries).length,orphans:0,orphanDois:[],papers:0,reviewMissing:0,reviewRepaired:0};
   }
-  const changes = [];
-  let ops = 0, scanned = 0, candidates = 0, missing = 0, stale = 0, extra = 0;
+  const changes = [], verifying = [];
+  let ops = 0, scanned = 0, candidates = 0, missing = 0, stale = 0, extra = 0, reviewMissing = 0, reviewRepaired = 0;
   while (ops < MACHINE_INDEX_AUDIT_OPS) {
     const listing = await machineListKeys(env, MUSE_JOB_PREFIX, cursor, 100);
     ops++;
@@ -2563,6 +2563,7 @@ async function museIndexAuditChunk(env, cursor, repair) {
         if (!old) { missing++; changes.push(museIndexChange(doi, job)); }
         else if (!museIndexSame(old, entry) && !museIndexOvertaken(old, {entry})) { stale++; changes.push(museIndexChange(doi, job)); }
       } else if (old && !museIndexOvertaken(old, {entry:null,u:job ? job.updatedAt : old.u})) { extra++; changes.push(museIndexChange(doi, job, old)); }
+      if (job && job.state === 'verifying') verifying.push(job);
     }
     if (listing.list_complete || typeof listing.cursor !== 'string' || !listing.cursor) { cursor = MACHINE_AUDIT_PAPER_PHASE; break; }
     cursor = listing.cursor;
@@ -2570,7 +2571,23 @@ async function museIndexAuditChunk(env, cursor, repair) {
   let repaired = 0;
   // repaired counts only what the read-back found in the stored index; an unrepaired mismatch keeps the verify job red.
   if (repair && changes.length) repaired = changes.length - await museIndexApplyVerified(env, changes);
-  return {ready:true,phase:'jobs',done:false,cursor,repair,scanned,candidates,missing,stale,extra,repaired,indexed:Object.keys(doc.entries).length,orphans:0,orphanDois:[],papers:0};
+  // A verifying task whose review pointer is missing or names another id is invisible to the claim scan. Rewrite that
+  // pointer only (same 7-day TTL as upload). A pointer that already matches is left alone, so this pass does not
+  // refresh TTL. Counts stay inside this request; the page was already read, and the platform allows 1000 KV ops.
+  if (verifying.length) {
+    const pointers = await museIndexAuditReadAll(verifying, item => libraryGet(env.QL_KV, MUSE_REVIEW_PREFIX + item.id));
+    ops += verifying.length;
+    for (let i = 0; i < verifying.length; i++) {
+      const item = verifying[i], pointer = pointers[i];
+      if (pointer && pointer.doi === item.doi && pointer.id === item.id) continue;
+      reviewMissing++;
+      if (!repair) continue;
+      await libraryPut(env.QL_KV, MUSE_REVIEW_PREFIX + item.id, JSON.stringify({doi:item.doi,id:item.id}), {expirationTtl:604800});
+      ops++;
+      reviewRepaired++;
+    }
+  }
+  return {ready:true,phase:'jobs',done:false,cursor,repair,scanned,candidates,missing,stale,extra,repaired,indexed:Object.keys(doc.entries).length,orphans:0,orphanDois:[],papers:0,reviewMissing,reviewRepaired};
 }
 // Scan one op-bounded slice of the job keys into the index and save the progress. The slice length is bounded by
 // the KV operation budget, not by the table size, so a large ledger is backfilled over several requests.
@@ -2694,7 +2711,7 @@ async function museIndexAuditOrphans(env, cursor, repair) {
     if (listing.list_complete || typeof listing.cursor !== 'string' || !listing.cursor) { done = true; cursor = ''; break; }
     cursor = listing.cursor;
   }
-  return {ready:true,phase:'papers',done,cursor:done ? '' : MACHINE_AUDIT_PAPER_PHASE + cursor,repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:0,papers,orphans,orphanDois};
+  return {ready:true,phase:'papers',done,cursor:done ? '' : MACHINE_AUDIT_PAPER_PHASE + cursor,repair,scanned:0,candidates:0,missing:0,stale:0,extra:0,repaired:0,indexed:0,papers,orphans,orphanDois,reviewMissing:0,reviewRepaired:0};
 }
 // The index for this request. A missing or unfinished index advances the one-time backfill by one slice.
 async function museIndexOpen(env) {
@@ -2854,10 +2871,18 @@ async function handleMuseRequest(request, env, ctx) {
     } finally { clearTimeout(timer); await release(); }
   } catch (error) { return libraryError(request,error,doi); }
 }
-async function museList(env, prefix) {
-  let listing; try { listing = await env.QL_KV.list({prefix,limit:10}); } catch { libraryFail('library_storage',503); }
-  if (!listing || !Array.isArray(listing.keys) || listing.keys.length > 10) libraryFail('library_storage',503);
-  return listing.keys.filter(k => typeof k.name === 'string' && k.name.startsWith(prefix));
+// One page of a prefix. The legacy download claim and the Drive claim still read only the first page.
+// Review claim follows cursor until it finds a task or hits MUSE_REVIEW_CLAIM_OPS.
+const MUSE_LIST_PAGE = 10;
+const MUSE_REVIEW_CLAIM_OPS = 240;
+async function museList(env, prefix, cursor = '') {
+  let listing;
+  try { listing = await env.QL_KV.list({prefix,limit:MUSE_LIST_PAGE,...(cursor ? {cursor} : {})}); }
+  catch { libraryFail('library_storage',503); }
+  if (!listing || !Array.isArray(listing.keys) || listing.keys.length > MUSE_LIST_PAGE) libraryFail('library_storage',503);
+  const keys = listing.keys.filter(k => typeof k.name === 'string' && k.name.startsWith(prefix));
+  const next = !listing.list_complete && typeof listing.cursor === 'string' && listing.cursor ? listing.cursor : '';
+  return {keys,cursor:next};
 }
 async function museDelete(env, key) {
   try { await env.QL_KV.delete(key); } catch { libraryFail('library_storage',503); }
@@ -2869,7 +2894,7 @@ async function handleMuseClaim(request, env) {
     await museAuthorize(request,env);
     const input = await fulltextReadJson(request,128,'muse_bad_request');
     if (Object.keys(input).length) libraryFail('muse_bad_request',400);
-    for (const entry of await museList(env,MUSE_QUEUE_PREFIX)) {
+    for (const entry of (await museList(env,MUSE_QUEUE_PREFIX)).keys) {
       const pointer = await libraryGet(env.QL_KV,entry.name);
       const job = pointer?.doi && museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + pointer.doi),pointer.doi);
       if (!job || job.id !== pointer.id || job.queueKey !== entry.name) continue;
@@ -3013,21 +3038,46 @@ async function handleMuseReview(request, env) {
     }
     if (input.action === 'claim') {
       if (Object.keys(input).length !== 1) libraryFail('muse_bad_request',400);
-      for (const entry of await museList(env,MUSE_REVIEW_PREFIX)) {
-        const pointer = await libraryGet(env.QL_KV,entry.name), job = pointer?.doi && museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + pointer.doi),pointer.doi);
-        if (!job || job.id !== pointer.id || entry.name !== MUSE_REVIEW_PREFIX + job.id) continue;
-        if (job.state !== 'verifying') { await museDelete(env,entry.name); continue; }
-        if (job.reviewLeaseUntil > Date.now()) continue;
-        const paper = libraryPaper(await libraryGet(env.QL_KV,LIBRARY_PREFIX + job.doi),job.doi);
-        if (!paper || paper.fulltextStatus === 'review') libraryFail('library_identity',409);
-        const claimed = {...job,reviewOwner:owner,reviewLeaseId:crypto.randomUUID(),reviewLeaseUntil:Date.now() + MUSE_LEASE_MS};
-        await musePut(env,claimed);
-        const observed = museRecord(await libraryGet(env.QL_KV,MUSE_JOB_PREFIX + job.doi),job.doi);
-        if (observed?.reviewLeaseId !== claimed.reviewLeaseId) libraryFail('muse_sync_pending',503);
-        const release = await museReleaseProof(env,job);
-        return json({ok:true,task:{taskId:job.id,doi:job.doi,title:paper.title,sha256:job.sha256,bytes:job.bytes,leaseId:claimed.reviewLeaseId,...(release ? {release} : {})}});
+      // A paper still marked manual_needed is the normal state of an uploaded original: the claim reads it and
+      // only stops for a missing record or fulltextStatus review. It does not skip manual_needed.
+      // Pointers that do not name the current verifying task are deleted, so a page of leftovers cannot hide the
+      // tasks behind them. A listed key with no value yet is left in place (a list can surface a key before the
+      // value is visible). An active review lease is left in place. The scan stops at MUSE_REVIEW_CLAIM_OPS,
+      // under the platform's 1000 KV operations per request; more means the prefix was not finished.
+      let cursor = '', ops = 0, skipped = 0, removed = 0, more = false;
+      while (ops < MUSE_REVIEW_CLAIM_OPS) {
+        const page = await museList(env, MUSE_REVIEW_PREFIX, cursor);
+        ops++;
+        for (const entry of page.keys) {
+          if (ops + 4 > MUSE_REVIEW_CLAIM_OPS) { more = true; break; }
+          const pointer = await libraryGet(env.QL_KV, entry.name);
+          ops++;
+          if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) {
+            if (pointer) { await museDelete(env, entry.name); ops++; removed++; }
+            else skipped++;
+            continue;
+          }
+          const job = pointer.doi ? museRecord(await libraryGet(env.QL_KV, MUSE_JOB_PREFIX + pointer.doi), pointer.doi) : null;
+          if (pointer.doi) ops++;
+          const matches = !!(job && job.id === pointer.id && entry.name === MUSE_REVIEW_PREFIX + job.id);
+          if (!matches || job.state !== 'verifying') { await museDelete(env, entry.name); ops++; removed++; continue; }
+          if (job.reviewLeaseUntil > Date.now()) { skipped++; continue; }
+          const paper = libraryPaper(await libraryGet(env.QL_KV, LIBRARY_PREFIX + job.doi), job.doi);
+          ops++;
+          if (!paper || paper.fulltextStatus === 'review') libraryFail('library_identity', 409);
+          const claimed = {...job,reviewOwner:owner,reviewLeaseId:crypto.randomUUID(),reviewLeaseUntil:Date.now() + MUSE_LEASE_MS};
+          await musePut(env, claimed);
+          const observed = museRecord(await libraryGet(env.QL_KV, MUSE_JOB_PREFIX + job.doi), job.doi);
+          if (observed?.reviewLeaseId !== claimed.reviewLeaseId) libraryFail('muse_sync_pending', 503);
+          const release = await museReleaseProof(env, job);
+          return json({ok:true,task:{taskId:job.id,doi:job.doi,title:paper.title,sha256:job.sha256,bytes:job.bytes,leaseId:claimed.reviewLeaseId,...(release ? {release} : {})},skipped,removed,more:false});
+        }
+        if (more) break;
+        if (!page.cursor || page.cursor === cursor) { cursor = ''; break; }
+        cursor = page.cursor;
       }
-      return json({ok:true,task:null});
+      if (cursor) more = true;
+      return json({ok:true,task:null,skipped,removed,more});
     }
     museTaskInput(input,['action','taskId','doi','leaseId','sha256','bytes','result','pages','method','reason','skipped','version']);
     if (!['bytes','complete'].includes(input.action) || (input.action === 'bytes' && Object.keys(input).some(k => !['action','taskId','doi','leaseId'].includes(k)))) libraryFail('muse_bad_request',400);
@@ -3133,7 +3183,7 @@ async function handleDriveArchive(request, env) {
     }
     if (input.action === 'claim') {
       if (Object.keys(input).length !== 1) libraryFail('drive_bad_request',400);
-      for (const entry of await museList(env,DRIVE_PENDING_PREFIX)) {
+      for (const entry of (await museList(env,DRIVE_PENDING_PREFIX)).keys) {
         const sha256 = entry.name.slice(DRIVE_PENDING_PREFIX.length), pointer = await libraryGet(env.QL_KV,entry.name);
         const found = /^[a-f0-9]{64}$/.test(sha256) && libraryDoi(pointer?.doi) === pointer?.doi ? await driveArchiveRecord(env,pointer.doi,sha256) : null;
         if (!found || await libraryGet(env.QL_KV,DRIVE_ARCHIVE_PREFIX + sha256)) { await museDelete(env,entry.name); continue; }
