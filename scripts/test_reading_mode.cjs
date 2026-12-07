@@ -53,7 +53,14 @@ if (process.argv.includes('--public')) {
     assert(source.startsWith(prefix) && source.endsWith(');'), 'Unexpected built data part: ' + name);
     return JSON.parse(source.slice(prefix.length, -2));
   };
-  const archive = globalData(readPublic(globalData(app, 'RADAR_SRC')), 'RADAR_ARCHIVE');
+  const radarSrc = globalData(app, 'RADAR_SRC');
+  const archive = typeof radarSrc === 'string' ? globalData(readPublic(radarSrc), 'RADAR_ARCHIVE') : {
+    rows: (radarSrc.shards || []).flatMap(shard => {
+      const body = readPublic(shard.src);
+      const marker = 'window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(';
+      return JSON.parse(body.slice(body.indexOf(marker) + marker.length).replace(/\);?\s*$/, '')).rows || [];
+    })
+  };
   const records = [
     ...globalData(app, 'CURATED'), ...globalData(app, 'FEEDS').items, ...part('feeds').items,
     ...part('library').papers, ...(part('board')?.items || [])

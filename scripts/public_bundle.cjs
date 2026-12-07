@@ -19,9 +19,29 @@ function globals(directory) {
   for (const statement of prefix) vm.runInNewContext(statement, {window});
   return {text, window};
 }
+function callPayload(source, marker) {
+  const at = source.indexOf(marker);
+  if (at < 0) throw new Error('Missing ' + marker);
+  return JSON.parse(source.slice(at + marker.length).replace(/\);?\s*$/, ''));
+}
 function bundleFiles(directory) {
   const {window} = globals(directory);
-  return [appFile(directory), ...Object.values(window.XINZHI_PARTS.parts).map(p => p.src), window.RADAR_SRC].map(p => path.join(directory, p));
+  const paths = [appFile(directory), ...Object.values(window.XINZHI_PARTS.parts).map(p => p.src)];
+  const feed = window.XINZHI_PARTS.parts.feedtext;
+  if (feed) {
+    const payload = callPayload(read(directory, feed.src), 'window.XINZHI_PART&&window.XINZHI_PART(' + JSON.stringify('feedtext') + ',');
+    if (Array.isArray(payload.chunks)) paths.push(...payload.chunks);
+  }
+  const src = window.RADAR_SRC;
+  if (typeof src === 'string') paths.push(src);
+  else if (src && Array.isArray(src.shards)) {
+    for (const shard of src.shards) {
+      paths.push(shard.src);
+      const body = callPayload(read(directory, shard.src), 'window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(');
+      if (body.absSrc) paths.push(body.absSrc);
+    }
+  }
+  return paths.map(p => path.join(directory, p));
 }
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -45,6 +65,36 @@ function reorderKeys(obj, order) {
   }
   return out;
 }
+function applyFeedText(directory, window, payload) {
+  const feed = window.FEEDS;
+  if (!feed || !Array.isArray(feed.items)) return;
+  for (const paper of feed.items) {
+    if (paper && typeof paper === 'object') {
+      delete paper.hs; delete paper.ha; delete paper.lh; delete paper.xh;
+    }
+  }
+  const lists = [];
+  if (payload && Array.isArray(payload.chunks)) {
+    for (const src of payload.chunks) {
+      lists.push(callPayload(read(directory, src), 'window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT(').items || []);
+    }
+  } else if (payload && Array.isArray(payload.items)) lists.push(payload.items);
+  for (const items of lists) {
+    for (const detail of items) {
+      const paper = Number.isInteger(detail.at) ? feed.items[detail.at] : null;
+      if (!paper) continue;
+      for (const [key, value] of Object.entries(detail)) {
+        if (key !== 'id' && key !== 'at') paper[key] = value;
+      }
+    }
+  }
+}
+function applyRadarText(window, payload) {
+  const radar = window.RADAR;
+  if (!radar || typeof radar !== 'object' || !payload) return;
+  delete radar.ha; delete radar.lh; delete radar.xh;
+  if (payload.restore) radar.abs = payload.abs || {};
+}
 function bundleText(directory) {
   const {text, window} = globals(directory);
   window.XINZHI_PART = (name, payload) => {
@@ -65,7 +115,9 @@ function bundleText(directory) {
     } else if (name === 'library' || name === 'health') {
       const target = window[name === 'library' ? 'LIBRARY' : 'SOURCE_HEALTH'];
       delete target.deferred; Object.assign(target, payload);
-    } else window[({radar:'RADAR', readings:'DEEP_READINGS', board:'WEEKLY_BOARD'})[name]] = payload;
+    } else if (name === 'feedtext') applyFeedText(directory, window, payload);
+    else if (name === 'radartext') applyRadarText(window, payload);
+    else window[({radar:'RADAR', readings:'DEEP_READINGS', board:'WEEKLY_BOARD'})[name]] = payload;
   };
   for (const row of Object.values(window.XINZHI_PARTS.parts)) vm.runInNewContext(read(directory, row.src), {window});
   return Object.entries(window).filter(([key]) => /^[A-Z_]+$/.test(key)).map(([key, value]) => `window.${key}=${JSON.stringify(value)};`).join('\n;\n') + '\n;\n' + text.split('\n;\n').filter(s => !/^window\.[A-Z_]+=/.test(s)).join('\n;\n');

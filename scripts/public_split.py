@@ -1,4 +1,5 @@
 """Pure public payload partitioning and deterministic asset serialization."""
+import copy
 import gzip
 import hashlib
 import json
@@ -6,8 +7,18 @@ import re
 from html.parser import HTMLParser
 from pathlib import Path
 
+from paper_lane import lane_hints
+
 PICK_FIELDS = ('autoPick', 'weeklyPick')
-PART_ORDER = ('feeds', 'library', 'quicklooks', 'radar', 'pregenerated', 'readings', 'health', 'board')
+# feeds/radar stay the card index the radar list paints from. feedtext/radartext hold
+# abstracts and author lists and load after the first cards. Order is the client queue.
+PART_ORDER = ('feeds', 'feedtext', 'radar', 'radartext', 'library', 'quicklooks', 'pregenerated', 'readings', 'health', 'board')
+# Moved off the radar card index. The list, filters and default sort do not read them.
+FEED_DETAIL_KEYS = ('summary', 'abstractSections', 'nonAbstractMetadata', 'authors', 'affiliations', 'url', 'basis', 'pubTypes')
+FEED_CARD_FLAGS = ('hs', 'ha', 'lh', 'xh')
+# One detail chunk stays near 150 KB brotli. The constant is a byte budget, not a row count.
+FEED_DETAIL_CHUNK_RAW = 600_000
+ARCHIVE_DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 
 # Conservative decimal-KB cap chosen for this branch (not original spec wording):
 # tier-1 PREGENERATED retains only `quicklook` snippets needed on first-screen cards;
@@ -54,6 +65,72 @@ def select_first_screen(feeds, curated, library, board):
     return at, quick, prepared
 
 
+def _nonempty_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def split_feed_item(item):
+    """Return (card, detail) without mutating the source record."""
+    if not isinstance(item, dict):
+        return item, None
+    detail = {key: item[key] for key in FEED_DETAIL_KEYS if key in item}
+    card = {key: value for key, value in item.items() if key not in FEED_DETAIL_KEYS}
+    if _nonempty_text(item.get('summary')):
+        card['hs'] = 1
+    sections = item.get('abstractSections') or []
+    if any(isinstance(section, dict) and _nonempty_text(section.get('text')) for section in sections):
+        card['ha'] = 1
+    if card.get('hs') or card.get('ha'):
+        card.update(lane_hints(item))
+    return card, detail or None
+
+
+def _radar_paper(row, tables, sections):
+    tier = ''
+    tiers = tables.get('tier') or []
+    if isinstance(row, list) and len(row) > 5 and isinstance(row[5], int) and 0 <= row[5] < len(tiers):
+        tier = tiers[row[5]]
+    title = row[8] if isinstance(row, list) and len(row) > 8 else ''
+    return {
+        'title': title,
+        'clinicalTier': tier,
+        'abstractSections': [{'text': section[1]} for section in sections if isinstance(section, (list, tuple)) and len(section) > 1],
+    }
+
+
+def slim_radar(radar):
+    """Copy a compact radar object, moving abstract bodies into a side payload."""
+    if not isinstance(radar, dict):
+        return radar, {'abs': {}, 'restore': False}
+    slim = copy.deepcopy(radar)
+    abstracts = slim.pop('abs') if 'abs' in slim else None
+    text = {'abs': abstracts or {}, 'restore': abstracts is not None}
+    if not abstracts:
+        return slim, text
+    hints_lane, hints_cross = {}, []
+    tables = {key: slim.get(key) or [] for key in ('tier',)}
+    for row in slim.get('rows') or []:
+        if not isinstance(row, list) or not row:
+            continue
+        pmid = str(row[0])
+        sections = abstracts.get(pmid)
+        if sections is None:
+            sections = abstracts.get(row[0])
+        if not sections:
+            continue
+        hints = lane_hints(_radar_paper(row, tables, sections))
+        if 'lh' in hints:
+            hints_lane[pmid] = hints['lh']
+        if hints.get('xh'):
+            hints_cross.append(pmid)
+    slim['ha'] = sorted(str(key) for key in abstracts)
+    if hints_lane:
+        slim['lh'] = hints_lane
+    if hints_cross:
+        slim['xh'] = hints_cross
+    return slim, text
+
+
 def split_parts(data):
     """Partition legacy globals without mutating them or dropping their ordering."""
     at, quick, prepared = select_first_screen(data['FEEDS'], data['CURATED'], data['LIBRARY'], data.get('WEEKLY_BOARD'))
@@ -63,7 +140,21 @@ def split_parts(data):
     first['LIBRARY'] = {'generatedAt': data['LIBRARY'].get('generatedAt'), 'papers': [], 'pdfIds': [], 'deferred': True}
     first['SOURCE_HEALTH'] = {'checkedAt': data['SOURCE_HEALTH'].get('checkedAt'), 'sources': [], 'deferred': True}
     rest = [i for i in range(len(data['FEEDS']['items'])) if i not in selected]
-    parts = {'feeds': {'items': [data['FEEDS']['items'][i] for i in rest], 'at': rest},
+    cards, details = [], []
+    for index in rest:
+        card, detail = split_feed_item(data['FEEDS']['items'][index])
+        cards.append(card)
+        if detail or any(flag in card for flag in FEED_CARD_FLAGS):
+            record = {'at': index}
+            if isinstance(data['FEEDS']['items'][index], dict) and data['FEEDS']['items'][index].get('id') is not None:
+                record['id'] = data['FEEDS']['items'][index].get('id')
+            if detail:
+                record.update(detail)
+            details.append(record)
+    radar, radartext = slim_radar(data.get('RADAR'))
+    parts = {'feeds': {'items': cards, 'at': rest},
+             'feedtext': {'items': details},
+             'radartext': radartext,
              'library': {k: data['LIBRARY'][k] for k in ('papers', 'pdfIds')},
              'health': {k: v for k, v in data['SOURCE_HEALTH'].items() if k != 'checkedAt'}}
     quick_values = data.get('QUICKLOOKS') or {}
@@ -88,22 +179,142 @@ def split_parts(data):
     if first_pre and rest_pre and list(pre_values.keys()) != [*first_pre.keys(), *(k for k in rest_pre if k not in first_pre)]:
         pre_part['keys'] = list(pre_values.keys())
     parts['pregenerated'] = pre_part
-    for name, global_name in (('radar', 'RADAR'), ('readings', 'DEEP_READINGS'), ('board', 'WEEKLY_BOARD')):
+    parts['radar'] = radar
+    for name, global_name in (('readings', 'DEEP_READINGS'), ('board', 'WEEKLY_BOARD')):
         parts[name] = data.get(global_name)
     return first, {name: parts[name] for name in PART_ORDER}
+
+
+def pack_feed_details(details, budget=None):
+    """Keep a small detail list inline. Larger lists become raw-byte chunks."""
+    details = list(details or [])
+    limit = FEED_DETAIL_CHUNK_RAW if budget is None else budget
+    encoded = [json.dumps(item, ensure_ascii=False, separators=(',', ':')).encode('utf-8') for item in details]
+    if sum(len(item) for item in encoded) + max(len(encoded) - 1, 0) + 2 <= limit:
+        return {'items': details}
+    chunks, buf, size = [], [], 2
+    for item, raw in zip(details, encoded):
+        if buf and size + len(raw) + 1 > limit:
+            chunks.append(buf)
+            buf, size = [], 2
+        buf.append(item)
+        size += len(raw) + 1
+    if buf:
+        chunks.append(buf)
+    return {'chunks': chunks}
+
+
+def _call_script(marker, payload):
+    return marker + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + ');'
+
+
+def _dated_archive(radar_text):
+    prefix = 'window.RADAR_ARCHIVE='
+    if not isinstance(radar_text, str) or not radar_text.startswith(prefix):
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(radar_text[len(prefix):])
+    except json.JSONDecodeError:
+        return None
+    rows = obj.get('rows') if isinstance(obj, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 3 or not isinstance(row[2], str) or not ARCHIVE_DATE.fullmatch(row[2][:10]):
+            return None
+    return obj
+
+
+def _month_shards(archive):
+    """Split a dated 365-day archive into one self-contained month payload."""
+    abstracts = archive.get('abs') or {}
+    groups = {}
+    for index, row in enumerate(archive.get('rows') or []):
+        groups.setdefault(row[2][:7], []).append((index, row))
+    tables = {key: archive.get(key) for key in ('jn', 'pub', 'tier', 'design', 'tag') if key in archive}
+    shards = []
+    for month in sorted(groups):
+        indexed = groups[month]
+        ids = {str(row[0]) for _, row in indexed}
+        payload = {
+            'month': month,
+            'from': min(row[2][:10] for _, row in indexed),
+            'to': max(row[2][:10] for _, row in indexed),
+            'order': [index for index, _ in indexed],
+            'rows': [row for _, row in indexed],
+            **tables,
+        }
+        for key in ('zh', 'dateBases', 'publicationStatuses'):
+            if key in archive:
+                payload[key] = {pmid: value for pmid, value in archive[key].items() if str(pmid) in ids}
+        month_abs = {pmid: value for pmid, value in abstracts.items() if str(pmid) in ids}
+        hints_lane, hints_cross = {}, []
+        for _, row in indexed:
+            pmid = str(row[0])
+            sections = month_abs.get(pmid)
+            if sections is None:
+                sections = month_abs.get(row[0])
+            if not sections:
+                continue
+            hints = lane_hints(_radar_paper(row, tables, sections))
+            if 'lh' in hints:
+                hints_lane[pmid] = hints['lh']
+            if hints.get('xh'):
+                hints_cross.append(pmid)
+        if month_abs:
+            payload['ha'] = sorted(str(pmid) for pmid in month_abs)
+        if hints_lane:
+            payload['lh'] = hints_lane
+        if hints_cross:
+            payload['xh'] = hints_cross
+        shards.append((payload, month_abs))
+    return shards
+
+
+def split_archive_assets(radar_text):
+    """Return (RADAR_SRC value, extra files). Undated archives stay one legacy file."""
+    archive = _dated_archive(radar_text)
+    if archive is None:
+        path = asset_name('radar', radar_text)
+        return path, {path: radar_text}
+    files, shards = {}, []
+    for payload, month_abs in _month_shards(archive):
+        month_id = payload['month'].replace('-', '')
+        if month_abs:
+            abs_text = _call_script('window.XINZHI_RADAR_ABS&&window.XINZHI_RADAR_ABS(', {'month': payload['month'], 'abs': month_abs})
+            abs_path = asset_name('data-radarabs-' + month_id, abs_text)
+            files[abs_path] = abs_text
+            payload = {**payload, 'absSrc': abs_path}
+        text = _call_script('window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(', payload)
+        path = asset_name('radar-' + month_id, text)
+        files[path] = text
+        shards.append({'src': path, 'month': payload['month'], 'from': payload['from'], 'to': payload['to']})
+    meta = {key: archive[key] for key in ('v', 'updatedAt', 'windowDays', 'source') if key in archive}
+    return {'v': 2, 'hadAbs': 'abs' in archive, 'meta': meta, 'shards': shards}, files
 
 
 def build_assets(data, radar_text, sources, css):
     first, parts = split_parts(data)
     files, manifest = {}, {'v': 1, 'parts': {}}
+    packed = pack_feed_details(parts['feedtext'].get('items'))
+    if 'chunks' in packed:
+        srcs = []
+        for index, items in enumerate(packed['chunks']):
+            text = _call_script('window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT(', {'items': items})
+            path = asset_name('data-feedtext-%d' % index, text)
+            files[path] = text
+            srcs.append(path)
+        parts['feedtext'] = {'chunks': srcs}
+    else:
+        parts['feedtext'] = packed
+    radar_src, radar_files = split_archive_assets(radar_text)
+    files.update(radar_files)
     for name, payload in parts.items():
         text = 'window.XINZHI_PART&&window.XINZHI_PART(' + json.dumps(name) + ',' + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + ');'
         path = asset_name('data-' + name, text)
         files[path] = text
         manifest['parts'][name] = {'src': path}
-    radar_path = asset_name('radar', radar_text)
-    files[radar_path] = radar_text
-    text = '\n;\n'.join([js('XINZHI_PARTS', manifest)] + [js(k, v) for k, v in first.items()] + [js('RADAR_SRC', radar_path)] + sources)
+    text = '\n;\n'.join([js('XINZHI_PARTS', manifest)] + [js(k, v) for k, v in first.items()] + [js('RADAR_SRC', radar_src)] + sources)
     app_path = asset_name('app', text)
     style_path = asset_name('style', css, 'css')
     files.update({app_path: text, style_path: css})

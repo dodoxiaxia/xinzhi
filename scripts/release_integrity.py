@@ -21,7 +21,7 @@ def is_reading_shard(rel):
     return isinstance(rel, str) and READING_SHARD_RE.fullmatch(rel) is not None
 
 
-ASSET_RE = re.compile(r'^assets/(?:(?:app|radar|data-[a-z]+(?:-[0-9]+)?)\.[0-9a-f]{12}\.js|style\.[0-9a-f]{12}\.css)$')
+ASSET_RE = re.compile(r'^assets/(?:(?:app|radar(?:-[0-9]{6})?|data-[a-z]+(?:-[0-9]+)?)\.[0-9a-f]{12}\.js|style\.[0-9a-f]{12}\.css)$')
 
 def is_published_file(rel):
     return rel in PUBLIC or is_reading_shard(rel) or ASSET_RE.fullmatch(rel) is not None

@@ -74,7 +74,12 @@ def fixture_public(repo, public):
         path = public / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source, encoding='utf-8')
-    return next(path for path in files if path.startswith('assets/radar.'))
+    from public_bundle import _global
+    src = _global(files[app_path], 'RADAR_SRC')
+    if isinstance(src, str):
+        return src
+    # 30-day view requests only the newest month that still overlaps the window.
+    return max(src['shards'], key=lambda shard: shard.get('to') or '')['src']
 
 
 def attr(name, value):
