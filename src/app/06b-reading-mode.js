@@ -237,9 +237,10 @@
     const rssDescription = hasText && !paper._absFetched && !paper.weeklyPick
       && (paper.abstractSource === 'RSS' || (!paper.abstractSource && /^RSS\b/i.test(paper.basis || '')));
     const fulltextUnavailable = ['none', 'review', 'failed'].includes(view.kind);
-    const abstractPending = partsPending('quicklooks', 'pregenerated') || paper._absState === 'loading';
+    const abstractPending = partsPending('quicklooks', 'pregenerated') || paper._absState === 'loading' || (typeof qlPendingFor === 'function' && qlPendingFor(paper));
     const abstractFailed = paper._absState === 'error'
-      || (DEFERRED && ['quicklooks', 'pregenerated'].some(name => PART_STATE[name] === 'error'));
+      || (DEFERRED && ['quicklooks', 'pregenerated'].some(name => PART_STATE[name] === 'error'))
+      || (typeof qlFailedFor === 'function' && qlFailedFor(paper));
     const unconfirmed = !paper._absFetched && ['unverified', 'non_abstract_metadata'].includes(paper.abstractStatus);
     let note = '';
     if (rssDescription) note = 'RSS 短讯，非完整公开摘要';

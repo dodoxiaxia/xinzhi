@@ -421,6 +421,169 @@
     if (RADAR_LOAD.state === 'error') return '<p class="radar-archive-note" role="status">365 天题录存档载入失败，当前仅显示近 3 周内容。<button type="button" class="btn-sm" data-action="retry-radar-archive">重试</button></p>';
     return '';
   }
+  // Quicklooks follow the radar archive: a small manifest, then one file per publication month.
+  // The manifest lives in the quicklooks part. Loose shards have no publication date and stay
+  // out of a bounded window. While a needed shard is still coming, the list must not say 无结果.
+  const QL_MANIFEST = { shards: [] };
+  const QL_LOAD = { done: new Set(), failed: new Set(), pending: new Set() };
+  let qlInFlight = 0;
+  const qlQueue = [];
+  function qlShardId(shard) { return shard && (shard.id || shard.src) || ''; }
+  function qlShardList() { return Array.isArray(QL_MANIFEST.shards) ? QL_MANIFEST.shards : []; }
+  function shardCovers(shard, date) {
+    if (!shard || shard.loose || !date) return false;
+    const day = date.slice(0, 10);
+    if (shard.from && shard.to && /^\d{4}-\d{2}-\d{2}$/.test(day)) return shard.from <= day && day <= shard.to;
+    const month = date.slice(0, 7);
+    if (shard.from && shard.to && /^\d{4}-\d{2}$/.test(month)) return shard.from.slice(0, 7) <= month && month <= shard.to.slice(0, 7);
+    return !!(shard.year && date.slice(0, 4) === shard.year);
+  }
+  function qlCoveringShards(paper) {
+    const shards = qlShardList();
+    const date = paper && typeof paper.date === 'string' ? paper.date : '';
+    const placed = shards.filter(shard => shardCovers(shard, date));
+    if (placed.length) return placed;
+    const year = date.slice(0, 4);
+    return shards.filter(shard => shard.loose && (!year || !shard.year || shard.year === year));
+  }
+  function qlShardsNeeded() {
+    const all = qlShardList();
+    if (!all.length || typeof state === 'undefined') return [];
+    const placed = all.filter(shard => !shard.loose);
+    const loose = all.filter(shard => shard.loose);
+    const want = new Set();
+    const add = list => list.forEach(shard => want.add(qlShardId(shard)));
+    const today = typeof beijingToday === 'function' ? beijingToday() : '';
+    const addSpan = (start, end) => {
+      const stop = end || today || '9999-12-31';
+      if (!start) { add(placed); return; }
+      add(placed.filter(shard => (!shard.to || shard.to >= start) && (!shard.from || shard.from <= stop)));
+    };
+    const searching = !!(state.search && String(state.search).trim());
+    const doi = typeof exactDoi === 'function' && exactDoi(state.search);
+    if (doi) add(all);
+    else if (state.mode === 'curated') {
+      if (searching) {
+        const days = typeof curatedDays === 'function' ? curatedDays() : [];
+        const dates = days.map(row => row[0]).filter(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+        addSpan(dates[0] || today, dates[dates.length - 1] || today);
+      } else addSpan((typeof curatedDay === 'function' && curatedDay()) || today, (typeof curatedDay === 'function' && curatedDay()) || today);
+    } else if (state.mode === 'candidates' || state.mode === 'library') {
+      if (state.range === 'all') add(placed);
+      else addSpan(typeof rangeStart === 'function' ? rangeStart() : '', today);
+    } else if (state.mode === 'weekly' && today) {
+      const day = new Date(today + 'T00:00:00Z');
+      day.setUTCDate(day.getUTCDate() - 6);
+      addSpan(day.toISOString().slice(0, 10), today);
+    } else if (searching) add(all);
+    if (doi || (searching && state.range === 'all')) add(loose);
+    if (state.activeDrawerPaper) add(qlCoveringShards(state.activeDrawerPaper));
+    return all.filter(shard => want.has(qlShardId(shard))).sort((a, b) => String(b.to || b.id || '').localeCompare(String(a.to || a.id || '')));
+  }
+  function qlViewNeedsShards() {
+    if (typeof DEFERRED === 'undefined' || !DEFERRED || typeof state === 'undefined') return false;
+    if (typeof exactDoi === 'function' && exactDoi(state.search)) return true;
+    if (state.search && String(state.search).trim()) return true;
+    if (state.reading === 'quicklook' || state.activeDrawerPaper) return true;
+    return state.mode === 'curated' || state.mode === 'candidates' || state.mode === 'library' || state.mode === 'weekly';
+  }
+  function qlShardsPending() {
+    if (!qlViewNeedsShards() || typeof PART_STATE === 'undefined' || !('quicklooks' in PART_STATE)) return false;
+    if (PART_STATE.quicklooks === 'idle' || PART_STATE.quicklooks === 'loading') return true;
+    if (PART_STATE.quicklooks !== 'loaded') return false;
+    return qlShardsNeeded().some(shard => {
+      const id = qlShardId(shard);
+      return !QL_LOAD.done.has(id) && !QL_LOAD.failed.has(id);
+    });
+  }
+  function qlShardsFailed() {
+    if (typeof PART_STATE !== 'undefined' && PART_STATE.quicklooks === 'error') return true;
+    return qlShardsNeeded().some(shard => QL_LOAD.failed.has(qlShardId(shard)));
+  }
+  function qlPendingFor(paper) {
+    if (typeof DEFERRED === 'undefined' || !DEFERRED || !paper) return false;
+    if (typeof quicklookOf === 'function' && quicklookOf(paper)) return false;
+    if (typeof PART_STATE === 'undefined' || !('quicklooks' in PART_STATE)) return false;
+    if (PART_STATE.quicklooks === 'idle' || PART_STATE.quicklooks === 'loading') return true;
+    if (PART_STATE.quicklooks !== 'loaded') return false;
+    return qlCoveringShards(paper).some(shard => {
+      const id = qlShardId(shard);
+      return !QL_LOAD.done.has(id) && !QL_LOAD.failed.has(id);
+    });
+  }
+  function qlFailedFor(paper) {
+    if (typeof PART_STATE !== 'undefined' && PART_STATE.quicklooks === 'error') return true;
+    return !!(paper && qlCoveringShards(paper).some(shard => QL_LOAD.failed.has(qlShardId(shard))));
+  }
+  function qlSettledFor(paper) {
+    if (typeof DEFERRED === 'undefined' || !DEFERRED) return true;
+    if (typeof quicklookOf === 'function' && quicklookOf(paper)) return true;
+    return !qlPendingFor(paper) && !qlFailedFor(paper);
+  }
+  function refreshAfterQuicklook() {
+    if (typeof clearAllDerivedCache === 'function') clearAllDerivedCache();
+    _maxDateCache = null;
+    if ($('#huddleModalBackdrop.open') && typeof openHuddleModal === 'function') openHuddleModal();
+    if (typeof refreshOpenReader === 'function') refreshOpenReader();
+    if (typeof renderSidebarFilters === 'function') renderSidebarFilters();
+    if (typeof renderStream === 'function') renderStream();
+  }
+  window.XINZHI_QL_YEAR = function (body) {
+    const id = body && (body.id || body.src);
+    if (!id || QL_LOAD.done.has(id)) return;
+    const items = body && body.items;
+    if (items && typeof items === 'object') Object.assign(window.QUICKLOOKS || (window.QUICKLOOKS = {}), items);
+    QL_LOAD.done.add(id);
+    refreshAfterQuicklook();
+  };
+  function pumpQuicklookQueue() {
+    while (qlInFlight < 2 && qlQueue.length) {
+      const shard = qlQueue.shift();
+      const id = qlShardId(shard);
+      if (!id || QL_LOAD.done.has(id) || QL_LOAD.pending.has(id)) continue;
+      QL_LOAD.pending.add(id);
+      qlInFlight += 1;
+      const script = document.createElement('script');
+      script.src = shard.src;
+      script.async = true;
+      const settle = ok => {
+        QL_LOAD.pending.delete(id);
+        qlInFlight = Math.max(0, qlInFlight - 1);
+        if (!ok || !QL_LOAD.done.has(id)) QL_LOAD.failed.add(id);
+        pumpQuicklookQueue();
+        if (!ok) refreshAfterQuicklook();
+      };
+      script.onload = () => settle(true);
+      script.onerror = () => { script.remove(); settle(false); };
+      document.head.appendChild(script);
+    }
+  }
+  function loadQuicklookShards() {
+    if (typeof DEFERRED !== 'undefined' && DEFERRED && typeof neededParts === 'function' && typeof partsReady === 'function') {
+      const gate = neededParts().filter(name => name !== 'quicklooks');
+      if (gate.length && !partsReady(...gate)) return;
+    }
+    qlShardsNeeded().forEach(shard => {
+      const id = qlShardId(shard);
+      if (!shard.src || QL_LOAD.done.has(id) || QL_LOAD.pending.has(id) || QL_LOAD.failed.has(id) || qlQueue.some(queued => qlShardId(queued) === id)) return;
+      qlQueue.push(shard);
+    });
+    pumpQuicklookQueue();
+  }
+  function qlArchiveNotice() {
+    if (!qlViewNeedsShards()) return '';
+    if (typeof PART_STATE !== 'undefined' && PART_STATE.quicklooks === 'error') {
+      return '<p class="radar-archive-note" role="status">速览清单没有载入。<button type="button" class="btn-sm" data-action="retry-part" data-part="quicklooks">重试</button></p>';
+    }
+    if (qlShardsPending()) return '<p class="radar-archive-note" role="status">正在载入这一时段的速览，结果会继续补全…</p>';
+    if (qlShardsFailed()) return '<p class="radar-archive-note" role="status">有一部分速览没有载入。<button type="button" class="btn-sm" data-action="retry-ql-shards">重试</button></p>';
+    return '';
+  }
+  function retryQuicklookShards() {
+    qlShardsNeeded().forEach(shard => QL_LOAD.failed.delete(qlShardId(shard)));
+    loadQuicklookShards();
+    if (typeof renderStream === 'function') renderStream();
+  }
   const DOI_FULLTEXT = new Map();
   const DOI_LOOKUPS = new Map();
   const DOI_JOBS = new Map();

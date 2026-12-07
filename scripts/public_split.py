@@ -1,4 +1,5 @@
 """Pure public payload partitioning and deterministic asset serialization."""
+import calendar
 import copy
 import gzip
 import hashlib
@@ -19,6 +20,8 @@ FEED_CARD_FLAGS = ('hs', 'ha', 'lh', 'xh')
 # One detail chunk stays near 150 KB brotli. The constant is a byte budget, not a row count.
 FEED_DETAIL_CHUNK_RAW = 600_000
 ARCHIVE_DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
+QL_MONTH = re.compile(r'\d{4}-\d{2}')
+QL_YEAR = re.compile(r'\d{4}')
 
 # Conservative decimal-KB cap chosen for this branch (not original spec wording):
 # tier-1 PREGENERATED retains only `quicklook` snippets needed on first-screen cards;
@@ -293,9 +296,160 @@ def split_archive_assets(radar_text):
     return {'v': 2, 'hadAbs': 'abs' in archive, 'meta': meta, 'shards': shards}, files
 
 
+def _date_bucket(value):
+    """Publication bucket: YYYY-MM when the month is known, else YYYY, else ''."""
+    if isinstance(value, str) and QL_MONTH.match(value):
+        month = int(value[5:7])
+        if 1 <= month <= 12:
+            return value[:7]
+    if isinstance(value, str) and QL_YEAR.match(value):
+        return value[:4]
+    return ''
+
+
+def _paper_bucket(paper):
+    if not isinstance(paper, dict):
+        return ''
+    draft = paper.get('draftData') if isinstance(paper.get('draftData'), dict) else {}
+    pick = paper.get('autoPick') if isinstance(paper.get('autoPick'), dict) else {}
+    for value in (paper.get('date'), draft.get('published'), draft.get('source_date'), pick.get('d')):
+        bucket = _date_bucket(value)
+        if bucket:
+            return bucket
+    return ''
+
+
+def _remember_bucket(index, key, bucket):
+    if key and bucket and key not in index:
+        index[key] = bucket
+
+
+def _index_papers(index, papers):
+    for paper in papers or []:
+        bucket = _paper_bucket(paper)
+        if not bucket or not isinstance(paper, dict):
+            continue
+        doi = str(paper.get('doi') or '').strip().lower()
+        pmid = str(paper.get('pmid') or '').strip()
+        _remember_bucket(index, doi, bucket)
+        if pmid.isdigit():
+            _remember_bucket(index, 'pmid-' + pmid, bucket)
+
+
+def _index_radar_rows(index, radar):
+    if not isinstance(radar, dict):
+        return
+    for row in radar.get('rows') or []:
+        if not isinstance(row, list) or len(row) < 3:
+            continue
+        bucket = _date_bucket(row[2] if isinstance(row[2], str) else '')
+        if not bucket:
+            continue
+        _remember_bucket(index, 'pmid-' + str(row[0]), bucket)
+        if row[1]:
+            _remember_bucket(index, str(row[1]).strip().lower(), bucket)
+
+
+def _radar_object(radar_text):
+    prefix = 'window.RADAR_ARCHIVE='
+    if not isinstance(radar_text, str) or not radar_text.startswith(prefix):
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(radar_text[len(prefix):])
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def quicklook_buckets(data, radar_text):
+    """Map a quicklook key to the publication month or year of its paper."""
+    index = {}
+    _index_papers(index, (data.get('FEEDS') or {}).get('items'))
+    _index_papers(index, (data.get('LIBRARY') or {}).get('papers'))
+    _index_papers(index, data.get('CURATED'))
+    _index_papers(index, (data.get('WEEKLY_BOARD') or {}).get('items'))
+    _index_radar_rows(index, data.get('RADAR'))
+    _index_radar_rows(index, _radar_object(radar_text))
+    return index
+
+
+def _quicklook_bucket(key, item, buckets):
+    """Return (bucket, loose). Loose items have no publication date on a public paper."""
+    month = buckets.get(key) or buckets.get(str(key).lower()) or ''
+    pmid = str(item.get('pmid') or '').strip() if isinstance(item, dict) else ''
+    if not month and pmid.isdigit():
+        month = buckets.get('pmid-' + pmid) or ''
+    if month:
+        return month, False
+    generated = item.get('generatedAt') if isinstance(item, dict) else ''
+    fallback = _date_bucket(generated if isinstance(generated, str) else '')
+    if fallback:
+        return fallback, True
+    return 'undated', True
+
+
+def _bucket_bounds(bucket):
+    if len(bucket) == 4 and bucket.isdigit():
+        return bucket + '-01-01', bucket + '-12-31', bucket
+    if QL_MONTH.fullmatch(bucket):
+        year, month = int(bucket[:4]), int(bucket[5:7])
+        last = calendar.monthrange(year, month)[1]
+        return bucket + '-01', '%s-%02d' % (bucket, last), bucket[:4]
+    return '', '', ''
+
+
+def split_quicklook_assets(items, buckets):
+    """Split deferred quicklooks into one file per publication month.
+
+    A single calendar year is still most of the live cache, so the year is recorded on
+    each shard and the bytes are cut by month. Items with no publication date stay in
+    loose shards and are not mixed into the month a reader is browsing.
+    """
+    groups = {}
+    for key, item in (items or {}).items():
+        bucket, is_loose = _quicklook_bucket(key, item, buckets)
+        group_id = ('loose-' if is_loose else '') + bucket
+        group = groups.setdefault(group_id, {'loose': is_loose, 'bucket': bucket, 'items': {}})
+        group['items'][key] = item
+    files, shards = {}, []
+    for group_id in sorted(groups):
+        group = groups[group_id]
+        bucket, is_loose = group['bucket'], group['loose']
+        if is_loose and bucket == 'undated':
+            stem, shard_id, year = 'data-qlloose-0', 'loose-undated', ''
+            start, end = '', ''
+            items_out = group['items']
+        else:
+            digits = bucket.replace('-', '')
+            stem = ('data-qlloose-' if is_loose else 'data-qlyear-') + digits
+            shard_id = ('loose-' if is_loose else '') + bucket
+            start, end, year = _bucket_bounds(bucket)
+            items_out = group['items']
+        payload = {'id': shard_id, 'year': year, 'items': items_out}
+        if is_loose:
+            payload['loose'] = True
+        elif start and end:
+            payload['from'] = start
+            payload['to'] = end
+        text = _call_script('window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(', payload)
+        path = asset_name(stem, text)
+        files[path] = text
+        shard = {'id': shard_id, 'year': year, 'src': path}
+        if is_loose:
+            shard['loose'] = True
+        elif start and end:
+            shard['from'] = start
+            shard['to'] = end
+        shards.append(shard)
+    return {'shards': shards}, files
+
+
 def build_assets(data, radar_text, sources, css):
     first, parts = split_parts(data)
     files, manifest = {}, {'v': 1, 'parts': {}}
+    ql_manifest, ql_files = split_quicklook_assets(parts['quicklooks'].get('items'), quicklook_buckets(data, radar_text))
+    files.update(ql_files)
+    parts['quicklooks'] = ql_manifest
     packed = pack_feed_details(parts['feedtext'].get('items'))
     if 'chunks' in packed:
         srcs = []
