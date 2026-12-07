@@ -178,6 +178,64 @@ class PublicSplitTests(unittest.TestCase):
             self.assertEqual([shard['month'] for shard in src['shards']], ['2026-09', '2026-10'])
         self.assertEqual(data, untouched)
 
+    def test_quicklook_months_load_on_demand_and_roundtrip(self):
+        from release_integrity import is_published_file
+        data = self.payload()
+        data['FEEDS']['items'] = [
+            {'id': 'dec', 'doi': '10.example/dec', 'date': '2026-12-05', 'title': 'December heart'},
+            {'id': 'oct', 'doi': '10.example/oct', 'date': '2026-10-02', 'title': 'October heart'},
+            {'id': 'old', 'doi': '10.example/old', 'date': '2025-06-01', 'title': 'Older heart'},
+            {'id': 'pick', 'doi': '10.example/a', 'date': '2026-12-06', 'autoPick': {'d': '2026-12-06'}},
+        ]
+        data['LIBRARY'] = {'generatedAt': 'now', 'papers': [{'id': 'lib', 'doi': '10.example/lib', 'pmid': '555', 'date': '2024-03-04'}], 'pdfIds': []}
+        data['QUICKLOOKS'] = {
+            '10.example/a': {'one_line': 'first-screen', 'generatedAt': '2026-12-06'},
+            '10.example/dec': {'one_line': '十二月', 'pmid': '111', 'generatedAt': '2026-12-06'},
+            '10.example/oct': {'one_line': '十月', 'generatedAt': '2026-10-03'},
+            '10.example/old': {'one_line': '二五年', 'generatedAt': '2026-11-01'},
+            '10.example/lib': {'one_line': '库里的', 'generatedAt': '2026-11-02'},
+            '10.example/orphan': {'one_line': '没有题录', 'pmid': '999', 'generatedAt': '2026-10-08'},
+        }
+        data['RADAR'] = {'rows': [['111', '10.example/dec', '2026-12-05', 0, 0, 0, 0, [], 'December heart']]}
+        untouched = copy.deepcopy(data)
+        files, app, css = build_assets(data, js('RADAR_ARCHIVE', {'rows': [['555', '10.example/lib', '2024-03-04']]}), ['// app'], 'body{}')
+        month_files = {name: text for name, text in files.items() if '/data-qlyear-' in name or '/data-qlloose-' in name}
+        self.assertTrue(month_files)
+        for name in month_files:
+            self.assertTrue(is_published_file(name), name)
+        joined = '\n'.join(month_files.values())
+        self.assertIn('十二月', joined)
+        self.assertNotIn('first-screen', joined)
+        ids = []
+        for text in month_files.values():
+            body = json.loads(text.split('window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(', 1)[1].rstrip().rstrip(');'))
+            ids.append(body['id'])
+            if body['id'] == '2026-12':
+                self.assertEqual(set(body['items']), {'10.example/dec'})
+                self.assertEqual(body['from'], '2026-12-01')
+                self.assertEqual(body['to'], '2026-12-31')
+            if body['id'] == '2025-06':
+                self.assertEqual(set(body['items']), {'10.example/old'})
+            if body['id'] == '2024-03':
+                self.assertEqual(set(body['items']), {'10.example/lib'})
+            if body['id'] == 'loose-2026-10':
+                self.assertTrue(body.get('loose'))
+                self.assertEqual(set(body['items']), {'10.example/orphan'})
+                self.assertNotIn('from', body)
+        self.assertEqual(sorted(ids), ['2024-03', '2025-06', '2026-10', '2026-12', 'loose-2026-10'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            (root / 'index.html').write_text('<link href="' + css + '"><script src="' + app + '"></script>')
+            self.assertEqual(_global(bundle_text(root), 'QUICKLOOKS'), data['QUICKLOOKS'])
+            helper = Path(__file__).with_name('public_bundle.cjs')
+            node = subprocess.check_output(['node', '-e', 'process.stdout.write(require(process.argv[1]).bundleText(process.argv[2]))', str(helper), tmp], text=True)
+            self.assertEqual(_global(node, 'QUICKLOOKS'), data['QUICKLOOKS'])
+            self.assertIn(root / next(iter(month_files)), set(bundle_files(root)))
+        self.assertEqual(data, untouched)
+
     def test_build_twice_cleans_legacy_and_stale_assets(self):
         import contextlib
         import io

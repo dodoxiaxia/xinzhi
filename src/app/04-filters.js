@@ -973,9 +973,13 @@
   // 共 N 篇 sits at the head of the list, with sort, view and the AI digest link beside it.
   function renderStreamTotal() {
     const total = $('#listTotal');
-    if (total) total.textContent = `共 ${streamTotal} 篇`;
+    const qlWaiting = !streamTotal && typeof qlShardsPending === 'function' && qlShardsPending();
+    if (total) total.textContent = qlWaiting ? '速览载入中' : `共 ${streamTotal} 篇`;
     const apply = $('#panelApplyBtn');
-    if (apply) { apply.textContent = streamTotal ? `查看 ${streamTotal} 篇` : '无结果，清除条件'; apply.dataset.empty = streamTotal ? '' : '1'; }
+    if (apply) {
+      apply.textContent = streamTotal ? `查看 ${streamTotal} 篇` : (qlWaiting ? '速览载入中' : '无结果，清除条件');
+      apply.dataset.empty = streamTotal || qlWaiting ? '' : '1';
+    }
   }
   // Search opens above the filter row; it stays open while there is a keyword.
   function syncSearchPanel(forceOpen) {

@@ -13,6 +13,7 @@
     const drawer = $('#readerDrawer');
     const backdrop = $('#drawerBackdrop');
     if (!drawer || !backdrop) return;
+    if (typeof loadQuicklookShards === 'function') loadQuicklookShards();
     if (DEFERRED && !partsReady('pregenerated', 'quicklooks')) {
       prioritizeParts();
       pumpPartQueue();
@@ -91,8 +92,8 @@
 
       // AI 速览 (daily batch, labelled unreviewed) + its stored public abstract
       const ql = quicklookOf(paper);
-      const readerQlPending = partsPending('quicklooks', 'pregenerated');
-      const readerQlFailed = !readerQlPending && DEFERRED && (PART_STATE.quicklooks === 'error' || PART_STATE.pregenerated === 'error');
+      const readerQlPending = partsPending('quicklooks', 'pregenerated') || (typeof qlPendingFor === 'function' && qlPendingFor(paper));
+      const readerQlFailed = !readerQlPending && DEFERRED && (PART_STATE.quicklooks === 'error' || PART_STATE.pregenerated === 'error' || (typeof qlFailedFor === 'function' && qlFailedFor(paper)));
       const readerPrePending = partsPending('pregenerated');
       const readerPreFailed = !readerPrePending && DEFERRED && PART_STATE.pregenerated === 'error';
       if (ql && ql.abstract && !paper.hs && !paper.ha && !paper.summary && !(paper.abstractSections && paper.abstractSections.length)) {
@@ -104,7 +105,7 @@
       // 公开摘要要去 Europe PMC 拉取时，先标成拉取中再渲染：速览和结构区在拉取期间显示「正在获取摘要…」，
       // 不抢跑写「暂无公开摘要」。拉取结束（含失败）后才按真实结果显示。
       const localAbsPending = !!(paper.hs || paper.ha) && !(paper.summary || (paper.abstractSections && paper.abstractSections.length));
-      absFetchPlanned = !localAbsPending && !paper.weeklyPick && partsReady('quicklooks', 'pregenerated') && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
+      absFetchPlanned = !localAbsPending && !paper.weeklyPick && partsReady('pregenerated') && (typeof qlSettledFor !== 'function' || qlSettledFor(paper)) && !paper.summary && !(paper.abstractSections && paper.abstractSections.length) && !!(paper.doi || paper.pmid) && !paper._absTries;
       if (absFetchPlanned) { paper._absTries = 1; paper._absState = 'loading'; }
       const quickBox = (ql && !draft) ? `
         <div class="drawer-section quicklook">
@@ -123,7 +124,10 @@
         }
         if (readerQlFailed) {
           const failed = ['pregenerated', 'quicklooks'].filter(n => PART_STATE[n] === 'error').join(',');
-          return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" role="status">加载失败，请重试。<button type="button" class="btn-sm" data-action="retry-part" data-part="${failed}">重试</button></p></div>`;
+          const retry = failed
+            ? `<button type="button" class="btn-sm" data-action="retry-part" data-part="${failed}">重试</button>`
+            : '<button type="button" class="btn-sm" data-action="retry-ql-shards">重试</button>';
+          return `<div class="drawer-section quicklook ai-ask"><div class="drawer-section-title">速览</div><p class="ql-meta" role="status">加载失败，请重试。${retry}</p></div>`;
         }
         if (paper.weeklyPick) return '';
         const s = paper._aiState;
@@ -172,7 +176,10 @@
         abstractHtml = '<p class="text-muted" role="status">加载中...</p>';
       } else if (readerQlFailed && !paper.weeklyPick) {
         const failed = ['pregenerated', 'quicklooks'].filter(n => PART_STATE[n] === 'error').join(',');
-        abstractHtml = `<p class="text-muted" role="status">摘要数据加载失败 <button type="button" class="btn-sm" data-action="retry-part" data-part="${failed}">重试</button></p>`;
+        const retry = failed
+          ? `<button type="button" class="btn-sm" data-action="retry-part" data-part="${failed}">重试</button>`
+          : '<button type="button" class="btn-sm" data-action="retry-ql-shards">重试</button>';
+        abstractHtml = `<p class="text-muted" role="status">摘要数据加载失败 ${retry}</p>`;
       } else if (paper.weeklyPick) {
         abstractHtml = '<p class="text-muted">公开摘要尚未准备好，请查看官方原文。</p>';
       } else if (paper._absState === 'loading') {
@@ -308,7 +315,7 @@
     if (drawer.classList.contains('reading-mode')) refreshReadingContent();
 
     if (!paper.weeklyPick) {
-      if (!paper.hasDraft && !quicklookOf(paper) && partsReady('quicklooks', 'pregenerated')) aiApiCheck(paper);
+      if (!paper.hasDraft && !quicklookOf(paper) && partsReady('pregenerated') && (typeof qlSettledFor !== 'function' || qlSettledFor(paper))) aiApiCheck(paper);
       if (partsReady('pregenerated')) {
         trCheck(paper);
         studyCheck(paper);

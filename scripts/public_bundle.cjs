@@ -32,6 +32,13 @@ function bundleFiles(directory) {
     const payload = callPayload(read(directory, feed.src), 'window.XINZHI_PART&&window.XINZHI_PART(' + JSON.stringify('feedtext') + ',');
     if (Array.isArray(payload.chunks)) paths.push(...payload.chunks);
   }
+  const quicklooks = window.XINZHI_PARTS.parts.quicklooks;
+  if (quicklooks) {
+    const payload = callPayload(read(directory, quicklooks.src), 'window.XINZHI_PART&&window.XINZHI_PART(' + JSON.stringify('quicklooks') + ',');
+    for (const shard of payload.shards || []) {
+      if (shard && shard.src) paths.push(shard.src);
+    }
+  }
   const src = window.RADAR_SRC;
   if (typeof src === 'string') paths.push(src);
   else if (src && Array.isArray(src.shards)) {
@@ -103,7 +110,14 @@ function bundleText(directory) {
       feed.order.at.forEach((at, i) => { ordered[at] = feed.items[i]; });
       payload.at.forEach((at, i) => { ordered[at] = payload.items[i]; });
       feed.items = ordered; delete feed.order;
-    } else if (name === 'quicklooks') Object.assign(window.QUICKLOOKS, payload.items);
+    } else if (name === 'quicklooks') {
+      Object.assign(window.QUICKLOOKS, payload.items || {});
+      for (const shard of payload.shards || []) {
+        if (!shard || !shard.src) continue;
+        const body = callPayload(read(directory, shard.src), 'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(');
+        Object.assign(window.QUICKLOOKS, body.items || {});
+      }
+    }
     else if (name === 'pregenerated') {
       const store = window.PREGENERATED;
       const fieldOrder = payload.fieldOrder || {};

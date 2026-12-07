@@ -117,7 +117,7 @@
     }
     if ($('#readerDrawer.open') || state.activeDrawerPaper) {
       extra.push('pregenerated', 'quicklooks', 'feedtext', 'radartext');
-    } else if (state.mode === 'library' || state.mode === 'candidates') {
+    } else if (state.mode === 'curated' || state.mode === 'library' || state.mode === 'candidates') {
       extra.push('quicklooks');
     }
     if (!extra.length) return req;
@@ -392,8 +392,11 @@
     } else if (name === 'library') {
       mergeLibraryPart(payload);
     } else if (name === 'quicklooks') {
-      const items = payload && typeof payload.items === 'object' ? payload.items : (payload || {});
-      Object.assign(window.QUICKLOOKS || (window.QUICKLOOKS = {}), items);
+      const wrapped = payload && typeof payload.items === 'object' && !Array.isArray(payload.items);
+      const items = wrapped ? payload.items
+        : (payload && typeof payload === 'object' && !Array.isArray(payload) && !Array.isArray(payload.shards) ? payload : null);
+      if (items) Object.assign(window.QUICKLOOKS || (window.QUICKLOOKS = {}), items);
+      if (payload && Array.isArray(payload.shards)) QL_MANIFEST.shards = payload.shards;
       clearAllDerivedCache();
     } else if (name === 'pregenerated') {
       const items = payload && typeof payload.items === 'object' ? payload.items : (payload || {});

@@ -70,6 +70,9 @@ def bundle_files(public_dir):
         if row['src'].startswith('assets/data-feedtext.'):
             payload = json.JSONDecoder().raw_decode(_read(directory, row['src']).split(',', 1)[1])[0]
             paths.extend(directory / src for src in _feedtext_paths(payload))
+        if row['src'].startswith('assets/data-quicklooks.'):
+            payload = json.JSONDecoder().raw_decode(_read(directory, row['src']).split(',', 1)[1])[0]
+            paths.extend(directory / shard['src'] for shard in (payload.get('shards') or []) if isinstance(shard, dict) and shard.get('src'))
     radar_src = _global(text, 'RADAR_SRC')
     paths.extend(directory / src for src in _radar_src_paths(radar_src))
     if isinstance(radar_src, dict):
@@ -100,7 +103,13 @@ def bundle_text(public_dir, *, before_app=''):
             feed['items'] = [ordered[i] for i in range(feed['order']['total'])]
             del feed['order']
         elif name == 'quicklooks':
-            data['QUICKLOOKS'].update(payload['items'])
+            data['QUICKLOOKS'].update(payload.get('items') or {})
+            for shard in payload.get('shards') or []:
+                if not isinstance(shard, dict) or not shard.get('src'):
+                    continue
+                raw = _read(directory, shard['src'])
+                body = json.JSONDecoder().raw_decode(raw.split('window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(', 1)[1])[0]
+                data['QUICKLOOKS'].update(body.get('items') or {})
         elif name == 'pregenerated':
             store = data['PREGENERATED']
             field_orders = payload.get('fieldOrder') or {}
