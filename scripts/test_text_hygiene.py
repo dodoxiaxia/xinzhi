@@ -11,7 +11,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import archive_details
-from audit_text_hygiene import ROOT, audit
+from audit_text_hygiene import ROOT, audit, public_payloads
 from build_public import split_deep_readings
 import fetch_archive
 import fetch_pubmed
@@ -218,6 +218,50 @@ class TextHygieneTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1, proc.stderr)
             self.assertEqual(json.loads(proc.stdout), report)
+
+    def test_public_payloads_read_feedtext_and_quicklook_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'assets').mkdir()
+            qlyear = 'assets/data-qlyear-202411.cccccccccccc.js'
+            loose = 'assets/data-qlloose-0.eeeeeeeeeeee.js'
+            feed = 'assets/data-feedtext-0.dddddddddddd.js'
+            parts = {
+                'quicklooks': 'assets/data-quicklooks.aaaaaaaaaaaa.js',
+                'feedtext': 'assets/data-feedtext.bbbbbbbbbbbb.js',
+            }
+            manifest = {'v': 1, 'parts': {name: {'src': src} for name, src in parts.items()}}
+            app = '\n;\n'.join([
+                js('XINZHI_PARTS', manifest),
+                js('RADAR_SRC', {'v': 2, 'hadAbs': False, 'shards': []}),
+            ])
+            (root / 'assets/app.0123456789ab.js').write_text(app, encoding='utf-8')
+            (root / 'index.html').write_text('<script src="assets/app.0123456789ab.js"></script>', encoding='utf-8')
+            (root / parts['quicklooks']).write_text(
+                'window.XINZHI_PART&&window.XINZHI_PART("quicklooks",'
+                + json.dumps({'shards': [
+                    {'id': '2024-11', 'src': qlyear},
+                    {'id': 'loose-undated', 'src': loose, 'loose': True},
+                ]}) + ');', encoding='utf-8')
+            (root / parts['feedtext']).write_text(
+                'window.XINZHI_PART&&window.XINZHI_PART("feedtext",'
+                + json.dumps({'chunks': [feed]}) + ');', encoding='utf-8')
+            (root / qlyear).write_text(
+                'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR('
+                + json.dumps({'id': '2024-11', 'items': {'10.1/a': {'one_line': 'JosÃ©'}}}) + ');',
+                encoding='utf-8')
+            (root / loose).write_text(
+                'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR('
+                + json.dumps({'id': 'loose-undated', 'loose': True, 'items': {'10.1/b': {'one_line': 'loose Ã©'}}}) + ');',
+                encoding='utf-8')
+            (root / feed).write_text(
+                'window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT('
+                + json.dumps({'items': [{'id': 'rss-chunk', 'summary': 'JosÃ©'}]}) + ');',
+                encoding='utf-8')
+            blobs = [json.dumps(payload, ensure_ascii=False) for _, payload in public_payloads(root)]
+            self.assertTrue(any('10.1/a' in blob and 'JosÃ©' in blob for blob in blobs))
+            self.assertTrue(any('loose Ã©' in blob for blob in blobs))
+            self.assertTrue(any('rss-chunk' in blob for blob in blobs))
 
 
 def check_built():

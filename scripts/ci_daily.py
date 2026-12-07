@@ -70,6 +70,47 @@ def stable_data(value):
     return value
 
 
+# Split files call one of these and do not use window.XINZHI_PART(. The marker is the
+# whole file prefix emitted by public_split._call_script, so application source that
+# merely mentions the name is left untouched.
+CHUNK_CALLS = (
+    'window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT(',
+    'window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(',
+    'window.XINZHI_RADAR_ABS&&window.XINZHI_RADAR_ABS(',
+    'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(',
+)
+
+
+def stable_json_call(text, marker):
+    """Rewrite one call's JSON argument with refresh timestamps removed."""
+    prefix, raw = text.split(marker, 1)
+    value, end = json.JSONDecoder().raw_decode(raw)
+    return prefix + marker + json.dumps(stable_data(value), ensure_ascii=False, separators=(',', ':')) + raw[end:]
+
+
+def stable_part(text):
+    """Rewrite a deferred part file. Returns None when this is not an XINZHI_PART file."""
+    marker = 'window.XINZHI_PART('
+    if marker not in text:
+        return None
+    prefix, raw = text.split(marker, 1)
+    part, raw = raw.split(',', 1)
+    value, end = json.JSONDecoder().raw_decode(raw)
+    return prefix + marker + part + ',' + json.dumps(stable_data(value), ensure_ascii=False, separators=(',', ':')) + raw[end:]
+
+
+def stable_public_script(name, text):
+    """Normalize published script JSON. Chunk calls and part files share one timestamp rule."""
+    for marker in CHUNK_CALLS:
+        if text.startswith(marker):
+            return stable_json_call(text, marker)
+    if name.startswith('assets/data-'):
+        rewritten = stable_part(text)
+        if rewritten is not None:
+            return rewritten
+    return stable_bundle(text)
+
+
 def stable_bundle(text):
     """Normalize only JSON data assignments; application JavaScript stays exact."""
     decoder = json.JSONDecoder()
@@ -221,7 +262,7 @@ def public_file_sizes():
 
 
 def content_hash():
-    """Hash every public asset, ignoring only known bundle refresh timestamps."""
+    """Hash every public asset, including split chunks, ignoring only known refresh timestamps."""
     if not (ROOT / 'public' / 'index.html').exists():
         return ''
     digest = hashlib.sha256()
@@ -235,14 +276,7 @@ def content_hash():
         payload = path.read_bytes() if path.is_file() and not path.is_symlink() else b'<missing>'
         if name.startswith('assets/') or name.startswith('shards/'):
             try:
-                text = payload.decode('utf-8')
-                if name.startswith('assets/data-'):
-                    prefix, raw = text.split('window.XINZHI_PART(', 1)
-                    part, raw = raw.split(',', 1)
-                    value, end = json.JSONDecoder().raw_decode(raw)
-                    text = prefix + 'window.XINZHI_PART(' + part + ',' + json.dumps(stable_data(value),ensure_ascii=False,separators=(',',':')) + raw[end:]
-                else:
-                    text = stable_bundle(text)
+                text = stable_public_script(name, payload.decode('utf-8'))
                 payload = re.sub(r'(assets/[^/"\s]+)\.[0-9a-f]{12}\.(js|css)', r'\1.HASH.\2', text).encode('utf-8')
             except UnicodeDecodeError:
                 pass

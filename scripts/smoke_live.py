@@ -279,6 +279,20 @@ class PublicSite:
                     paths.append(payload['absSrc'])
         return paths
 
+    def chunk_paths(self):
+        """Feed-text chunks and quicklook month/loose shards referenced by the part index."""
+        paths = []
+        if 'feedtext' in self.parts:
+            payload = self.part('feedtext')
+            if isinstance(payload, dict):
+                paths.extend(src for src in payload.get('chunks') or [] if isinstance(src, str))
+        if 'quicklooks' in self.parts:
+            payload = self.part('quicklooks')
+            if isinstance(payload, dict):
+                paths.extend(shard['src'] for shard in payload.get('shards') or []
+                             if isinstance(shard, dict) and isinstance(shard.get('src'), str))
+        return paths
+
     def radar_archive(self):
         from public_bundle import load_radar_archive
         return load_radar_archive(None, self.radar_src, lambda path: self.bytes(path).decode('utf-8'))
@@ -294,7 +308,7 @@ class PublicSite:
         return self.part('readings')
 
     def assets(self):
-        refs = dict.fromkeys([*self.critical[0], *self.parts.values(), *self.radar_paths()])
+        refs = dict.fromkeys([*self.critical[0], *self.parts.values(), *self.radar_paths(), *self.chunk_paths()])
         require(any(path.endswith('.css') for path in refs), 'hashed stylesheet', 'no stylesheet')
         shards = self.readings['shards'] if self.readings is not None else {}
         paths = dict.fromkeys([*refs, *shards.values()])

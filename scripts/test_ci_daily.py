@@ -158,6 +158,76 @@ class ContentHashTests(PipelineFixture):
         path.write_text('window.XINZHI_READING_SHARDS={"month":"2026-11"};')
         self.assertNotEqual(before, ci_daily.content_hash())
 
+    def test_split_chunks_are_stable_and_all_covered(self):
+        """Month radar, feed text, quicklook year and loose files are not XINZHI_PART calls."""
+        def call(marker, payload):
+            return marker + json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + ');'
+
+        files = {
+            'assets/data-feedtext-0.0123456789ab.js': call(
+                'window.XINZHI_FEED_TEXT&&window.XINZHI_FEED_TEXT(',
+                {'items': [{'at': 1, 'summary': 'Cardiac abstract', 'generatedAt': 'T0'}]}),
+            'assets/data-radarabs-202411.0123456789ab.js': call(
+                'window.XINZHI_RADAR_ABS&&window.XINZHI_RADAR_ABS(',
+                {'month': '2024-11', 'abs': {'1': [['背景', 'Old abstract']]}, 'updatedAt': 'T0'}),
+            'assets/data-qlyear-202411.0123456789ab.js': call(
+                'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(',
+                {'id': '2024-11', 'year': '2024', 'items': {'10.1/a': {'one_line': '要点甲', 'generatedAt': 'T0'}}}),
+            'assets/data-qlloose-0.0123456789ab.js': call(
+                'window.XINZHI_QL_YEAR&&window.XINZHI_QL_YEAR(',
+                {'id': 'loose-undated', 'loose': True, 'items': {'10.1/b': {'one_line': '无日期要点', 'generatedAt': 'T0'}}}),
+            'assets/radar-202411.0123456789ab.js': call(
+                'window.XINZHI_RADAR_SHARD&&window.XINZHI_RADAR_SHARD(',
+                {'month': '2024-11', 'rows': [[1, '10.1/c', '2024-11-02', 0, 0, 0, 0, [], 'Shard title']],
+                 'absSrc': 'assets/data-radarabs-202411.0123456789ab.js', 'updatedAt': 'T0'}),
+            'assets/data-feeds.0123456789ab.js': (
+                'window.XINZHI_PART&&window.XINZHI_PART("feeds",'
+                + json.dumps({'items': [{'title': 'Card'}], 'updatedAt': 'T0'}, ensure_ascii=False, separators=(',', ':'))
+                + ');'),
+        }
+        for name, text in files.items():
+            path = self.root / 'public' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        before = ci_daily.content_hash()
+        self.assertEqual(before, ci_daily.content_hash())
+        for name in files:
+            path = self.root / 'public' / name
+            path.write_text(path.read_text().replace('"T0"', '"T1"'))
+        self.assertEqual(before, ci_daily.content_hash())
+        for name in files:
+            path = self.root / 'public' / name
+            path.write_text(files[name])
+        edits = {
+            'assets/data-feedtext-0.0123456789ab.js': ('Cardiac abstract', 'Changed abstract'),
+            'assets/data-radarabs-202411.0123456789ab.js': ('Old abstract', 'New abstract'),
+            'assets/data-qlyear-202411.0123456789ab.js': ('要点甲', '要点乙'),
+            'assets/data-qlloose-0.0123456789ab.js': ('无日期要点', '无日期改写'),
+            'assets/radar-202411.0123456789ab.js': ('Shard title', 'Renamed shard'),
+            'assets/data-feeds.0123456789ab.js': ('Card', 'Renamed card'),
+        }
+        for name, (old, new) in edits.items():
+            path = self.root / 'public' / name
+            path.write_text(files[name].replace(old, new, 1))
+            self.assertNotEqual(before, ci_daily.content_hash(), name)
+            path.write_text(files[name])
+            self.assertEqual(before, ci_daily.content_hash(), name)
+        qlyear = self.root / 'public' / 'assets/data-qlyear-202411.0123456789ab.js'
+        renamed = self.root / 'public' / 'assets/data-qlyear-202411.abcdefabcdef.js'
+        renamed.write_text(qlyear.read_text())
+        qlyear.unlink()
+        self.assertEqual(before, ci_daily.content_hash())
+        qlyear.write_text(renamed.read_text())
+        renamed.unlink()
+        shard = self.root / 'public' / 'assets/radar-202411.0123456789ab.js'
+        shard.write_text(files['assets/radar-202411.0123456789ab.js'].replace('0123456789ab', 'abcdefabcdef', 1))
+        self.assertEqual(before, ci_daily.content_hash())
+        shard.write_text(files['assets/radar-202411.0123456789ab.js'])
+        qlyear.unlink()
+        self.assertNotEqual(before, ci_daily.content_hash())
+        qlyear.write_text(files['assets/data-qlyear-202411.0123456789ab.js'])
+        self.assertEqual(before, ci_daily.content_hash())
+
 
 class RefreshExecutionTests(PipelineFixture):
     def test_fast_skips_heavy_steps_and_reports_unchanged(self):
