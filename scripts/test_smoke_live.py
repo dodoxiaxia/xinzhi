@@ -498,6 +498,36 @@ class SmokeTests(unittest.TestCase):
                 http.get(APP)
         self.assertEqual([method for method, _, _ in calls], ['GET', 'HEAD'])
 
+    def test_index_document_queries_and_head_probe_share_one_read(self):
+        with serve() as (base, calls):
+            http = smoke.ReadOnlyHTTP(base, 2)
+            index = http.get('/')
+            self.assertIs(http.get('/?mode=library&lane=all&view=cards'), index)
+            self.assertIs(http.get('/?paper=rss-1'), index)
+            self.assertIs(http.head('/?_=1796699662061'), index)
+            self.assertIs(http.head('/'), index)
+            self.assertEqual(http.attempts, 1)
+        self.assertEqual([(method, path) for method, path, _ in calls], [('GET', '/')])
+
+    def test_cached_index_head_is_not_reused_for_get(self):
+        with serve() as (base, calls):
+            http = smoke.ReadOnlyHTTP(base, 2)
+            head = http.head('/?_=1')
+            self.assertEqual(head.body, b'')
+            index = http.get('/?mode=weekly')
+            self.assertTrue(index.body)
+            self.assertIs(http.head('/?_=2'), index)
+            self.assertEqual(http.attempts, 2)
+        self.assertEqual([method for method, _, _ in calls], ['HEAD', 'GET'])
+
+    def test_query_strings_outside_index_stay_distinct_reads(self):
+        with serve() as (base, calls):
+            http = smoke.ReadOnlyHTTP(base, 2)
+            http.get('/api/library?limit=20')
+            http.get('/api/library?limit=20&cursor=abc')
+            self.assertEqual(http.attempts, 2)
+        self.assertEqual(len(calls), 2)
+
     def test_skip_text_is_explicit_and_exit_zero(self):
         with serve() as (base, calls):
             code, table = invoke(base, '--only', '203,205', '--no-browser', json_stdout=False)
