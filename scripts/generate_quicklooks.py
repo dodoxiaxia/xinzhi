@@ -27,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from model_provider import note_provider_failure, note_provider_success
 from text_hygiene import clean_inline, clean_markup, model_text
 from rejection_detail import raw_excerpt
 
@@ -422,8 +423,12 @@ def call(cfg, title, journal, abstract):
         body['thinking'] = {'type': 'disabled'}
     request = urllib.request.Request(cfg['endpoint'], data=json.dumps(body).encode(), method='POST', headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg['api_key']})
     opener = urllib.request.build_opener(NoModelRedirect())
-    with opener.open(request, timeout=90) as r:
-        encoded = r.read(200_001)
+    try:
+        with opener.open(request, timeout=90) as r:
+            encoded = r.read(200_001)
+    except urllib.error.HTTPError as exc:
+        note_provider_failure(ROOT, exc, 'generate_quicklooks')
+        raise
     if len(encoded) > 200_000:
         raise QuicklookError('model_response_too_large')
     try:
@@ -443,6 +448,7 @@ def call(cfg, title, journal, abstract):
         result = json.loads(content)
     except (ValueError, RecursionError):
         raise QuicklookError('model_output_json') from None
+    note_provider_success(ROOT, 'generate_quicklooks')
     return result, response.get('usage', {})
 
 

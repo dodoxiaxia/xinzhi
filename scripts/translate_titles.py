@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from resolve_dois import translation_title_key
 from source_title_quality import usable_source_title
+from model_provider import note_provider_failure, note_provider_success
 from text_hygiene import model_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,9 +73,15 @@ def call(cfg, titles):
         body['thinking'] = {'type': 'disabled'}
     req = urllib.request.Request(cfg['endpoint'], data=json.dumps(body).encode(), method='POST',
                                  headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg['api_key']})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        resp = json.loads(r.read(500_000))
-    return json.loads(resp['choices'][0]['message']['content'])
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            resp = json.loads(r.read(500_000))
+        parsed = json.loads(resp['choices'][0]['message']['content'])
+    except urllib.error.HTTPError as exc:
+        note_provider_failure(ROOT, exc, 'translate_titles')
+        raise
+    note_provider_success(ROOT, 'translate_titles')
+    return parsed
 
 
 def translated_title(value):
