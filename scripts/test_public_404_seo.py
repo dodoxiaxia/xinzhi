@@ -91,7 +91,7 @@ class PublicSeoTests(unittest.TestCase):
     def test_robots_and_sitemap_only_advertise_stable_public_pages(self):
         robots = (self.public / 'robots.txt').read_text(encoding='utf-8')
         self.assertEqual(robots.splitlines(), [
-            'User-agent: *', 'Disallow: /api/', f'Sitemap: {SITE}/sitemap.xml',
+            'User-agent: *', 'Disallow: /api/', 'Disallow: /kb', f'Sitemap: {SITE}/sitemap.xml',
         ])
         # Check the schema subset we emit: qualified urlset/url/loc/lastmod, in schema order.
         ns = '{http://www.sitemaps.org/schemas/sitemap/0.9}'
@@ -107,6 +107,7 @@ class PublicSeoTests(unittest.TestCase):
             self.assertEqual(entry[1].text, build_date)
         # Exact set and no duplicates: excludes /api/, article IDs, queries, shards, and private paths.
         self.assertEqual(urls, [f'{SITE}/'])
+        self.assertFalse([u for u in urls if '/kb' in u], 'the password-gated handbook must never be advertised')
 
     def test_built_homepage_share_tags_are_static_unique_and_escaped(self):
         html = (self.public / 'index.html').read_text(encoding='utf-8')
