@@ -1,5 +1,7 @@
+import contextlib
 import copy
 import datetime
+import io
 import json
 import os
 import sys
@@ -263,6 +265,55 @@ class RefreshExecutionTests(PipelineFixture):
         result, report, _, _ = self.invoke()
         self.assertEqual(result, 1)
         self.assertTrue(any('notes.txt' in item for item in report['problems']))
+
+    def test_quiet_refresh_does_not_invent_a_model_alert(self):
+        result, report, _, _ = self.invoke()
+        self.assertEqual(result, 0)
+        self.assertNotIn('modelProvider', report)
+        self.assertFalse((self.root / 'data/model-call-health.json').exists())
+
+    def test_provider_error_line_is_echoed_when_title_translation_exits_zero(self):
+        def run(argv, timeout):
+            if argv[:2] == ['scripts/translate_titles.py', '--run']:
+                return 0, '', 'MODEL_PROVIDER_ERROR step=translate_titles http=429 code=1113 message=余额不足\nbatch failed: HTTPError\n'
+            return 0, '', ''
+
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {'XINZHI_FAST_TITLE_BATCH': '1', 'GITHUB_RUN_ID': '7', 'GITHUB_RUN_ATTEMPT': '1'}), \
+                contextlib.redirect_stderr(stderr):
+            result, report, _, _ = self.invoke(run=run)
+        self.assertEqual(result, 0)
+        self.assertIn('MODEL_PROVIDER_ERROR step=translate_titles http=429 code=1113 message=余额不足', stderr.getvalue())
+        self.assertNotIn('modelProvider', report)
+
+    def test_three_saved_provider_failures_alert_without_failing_the_refresh(self):
+        import model_provider as mp
+        round_id = mp.refresh_round_id('4242', '1', '')
+        (self.root / 'data/model-call-health.json').write_text(json.dumps({
+            'schemaVersion': 1, 'consecutiveFailures': 2,
+            'rounds': {round_id: {'success': 0, 'providerFailure': 1, 'httpStatus': 429,
+                                  'code': '1113', 'message': '余额不足', 'step': 'translate_titles'}},
+        }))
+        summary = self.root / 'summary.md'
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {'GITHUB_RUN_ID': '4242', 'GITHUB_RUN_ATTEMPT': '1',
+                                     'XINZHI_FAST_TITLE_BATCH': '', 'GITHUB_STEP_SUMMARY': str(summary)}), \
+                contextlib.redirect_stderr(stderr):
+            result, report, _, _ = self.invoke()
+        self.assertEqual(result, 0)
+        self.assertEqual(report['status'], 'success')
+        self.assertEqual(report['modelProvider']['consecutiveFailures'], 3)
+        self.assertTrue(report['modelProvider']['alert'])
+        self.assertEqual(report['modelProvider']['lastErrorCode'], '1113')
+        self.assertEqual(report['modelProvider']['thisRound'], 'provider_error')
+        log = stderr.getvalue()
+        self.assertIn('::error::', log)
+        self.assertIn('1113', log)
+        self.assertIn('余额不足', log)
+        saved = json.loads((self.root / 'data/model-call-health.json').read_text())
+        self.assertEqual(saved['consecutiveFailures'], 3)
+        self.assertEqual(saved['rounds'], {})
+        self.assertIn('1113', summary.read_text())
 
     def test_scheduled_fast_translates_one_bounded_title_batch(self):
         with patch.dict(os.environ, {'XINZHI_FAST_TITLE_BATCH': '1'}):

@@ -20,6 +20,7 @@ from auto_picks import CARDIO, GOOD_DESIGN, TOP
 from week_precompute_budget import BudgetError, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, reserve_runtime, reserve_configured
 import week_precompute_cache as cache_contract
 from week_precompute_checkpoint import CheckpointError
+from model_provider import note_provider_failure, note_provider_success
 from week_precompute_usage import ModelReply, record_usage, safe_usage
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -459,11 +460,15 @@ def configured_batch(selected,cache,cache_path,ledger,ledger_path,limit,model_ca
   try:
    with urllib.request.build_opener(NoModelRedirect).open(req,timeout=90) as response:raw=response.read(1000001)
    if len(raw)>1000000:raise Halt('response_too_large')
-   return parse_configured_response(json.loads(raw))
-  except urllib.error.HTTPError as exc:raise Halt('provider_http_'+str(exc.code)) from None
+   parsed=parse_configured_response(json.loads(raw))
+  except urllib.error.HTTPError as exc:
+   note_provider_failure(ROOT,exc,'week_precompute')
+   raise Halt('provider_http_'+str(exc.code)) from None
   except (urllib.error.URLError,TimeoutError,OSError):raise Halt('provider_transport_error') from None
   except Halt:raise
   except (ValueError,KeyError,IndexError,TypeError):raise Halt('model_output_invalid') from None
+  note_provider_success(ROOT,'week_precompute')
+  return parsed
  def attempt_paper(p,missing,feedback):
   nonlocal item,output_limit
   try:reservation=reserve_configured(daily,5800,limit,MAX_DAILY_OUTPUT_TOKENS,tasks=missing)

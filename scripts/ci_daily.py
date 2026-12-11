@@ -8,6 +8,7 @@ from public_bundle import bundle_text
 import datetime, hashlib, json, os, re, subprocess, sys, time
 from pathlib import Path
 
+from model_provider import bind_model_round, emit_model_alert, provider_error_lines, restore_model_round, settle_model_round
 from release_integrity import PUBLIC, is_published_file, published_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -337,11 +338,20 @@ def full_refresh_decision(fast, root=ROOT, now=None):
 
 
 def main():
+    started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    previous_round = bind_model_round(started_at)
+    try:
+        return _refresh(started_at)
+    finally:
+        restore_model_round(previous_round)
+
+
+def _refresh(started_at):
     fast, full_policy = full_refresh_decision('--fast' in sys.argv)
     before = content_hash()
     budget = (FAST_BUDGET_MINUTES if fast else FULL_BUDGET_MINUTES) * 60
     deadline = time.monotonic() + budget
-    report = {'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'runId': os.environ.get('GITHUB_RUN_ID'), 'runAttempt': os.environ.get('GITHUB_RUN_ATTEMPT'), 'codeSha': os.environ.get('GITHUB_SHA'), 'fast': fast, 'changed': None, 'status': 'running', 'deploymentRequested': False, 'budgetSeconds': budget, 'beforeContentHash': before, 'steps': []}
+    report = {'startedAt': started_at, 'runId': os.environ.get('GITHUB_RUN_ID'), 'runAttempt': os.environ.get('GITHUB_RUN_ATTEMPT'), 'codeSha': os.environ.get('GITHUB_SHA'), 'fast': fast, 'changed': None, 'status': 'running', 'deploymentRequested': False, 'budgetSeconds': budget, 'beforeContentHash': before, 'steps': []}
     if full_policy:
         report['fullRefreshPolicy'] = full_policy
 
@@ -357,6 +367,12 @@ def main():
                                                          'finishedAt': report['finishedAt']}))
         if status == 'success' and (not fast or os.environ.get('XINZHI_FAST_TITLE_BATCH') == '1'):
             (ROOT / TIMED_MARKER).write_text(json.dumps({'startedAt': report['startedAt'], 'runId': report['runId']}))
+        view = settle_model_round(ROOT, report['finishedAt'])
+        if view:
+            report['modelProvider'] = {key: view[key] for key in (
+                'consecutiveFailures', 'threshold', 'alert', 'thisRound', 'lastOutcome',
+                'lastStep', 'lastHttpStatus', 'lastErrorCode', 'lastErrorMessage')}
+            emit_model_alert(view)
         (ROOT / 'docs').mkdir(exist_ok=True)
         (ROOT / 'docs/last-refresh.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
         out(report['deploymentRequested'])
@@ -367,6 +383,11 @@ def main():
         print(('OK  ' if code == 0 else 'FAIL') + ' ' + ' '.join(argv), flush=True)
         if code:
             print(se, file=sys.stderr)
+        else:
+            # Title translation exits 0 after a provider HTTP failure. Keep that exit,
+            # but do not drop the only line that names the provider's error code.
+            for line in provider_error_lines(se):
+                print(line, file=sys.stderr)
 
     def execute(argv, timeout, optional=False, build=False, reserve=300):
         # Keep time for the build and, in full mode, model enrichment after archives.

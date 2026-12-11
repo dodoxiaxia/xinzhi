@@ -23,6 +23,7 @@ from pathlib import Path
 
 import deep_reading_input as dpi
 import reading_priority as rp
+from model_provider import note_provider_failure, note_provider_success
 from text_hygiene import artifact_counts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -717,11 +718,17 @@ def call_model(cfg, paper, paragraphs):
         choice = json.loads(raw)['choices'][0]
         if choice.get('finish_reason') != 'stop':
             raise ReadingError('model_output_incomplete')
-        return json.loads(choice['message']['content'])
+        payload = json.loads(choice['message']['content'])
     except ReadingError:
         raise
+    except urllib.error.HTTPError as exc:
+        # Public status stays model_unavailable. The log line is status, code and message only.
+        note_provider_failure(ROOT, exc, 'daily_fulltext')
+        raise ReadingError('model_unavailable') from None
     except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, urllib.error.URLError):
         raise ReadingError('model_unavailable') from None
+    note_provider_success(ROOT, 'daily_fulltext')
+    return payload
 
 class StateCheckpoint:
     """Atomic data+reservation commits on state, using its existing Actions token."""
