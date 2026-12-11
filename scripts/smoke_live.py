@@ -14,7 +14,7 @@ import re
 import shutil
 import sys
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 from xml.etree import ElementTree
@@ -31,7 +31,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SITE = 'https://learn.dryz.info'
 USER_AGENT = 'xinzhi-smoke/1.0 read-only'
 METHODS = frozenset({'GET', 'HEAD'})
-REQUEST_LIMIT = 60
+# One full run on 2026-12-07 read 87 distinct URLs upstream; 26 of them were the same
+# index document requested again as /?mode=..., /?paper=... or the HEAD /?_=<timestamp>
+# version probe. Those now share one cache entry (see _cache_key), which leaves 61.
+# The split radar/quicklook/reading archives add up to about four monthly shards per
+# month, so the limit keeps roughly seven months of headroom above 61.
+REQUEST_LIMIT = 90
 BODY_LIMIT = 26 * 1024 * 1024
 ASSET = re.compile(r'/(?:assets/[a-z0-9-]+\.[a-f0-9]{12}\.(?:css|js)|'
                    r'shards/readings-(?:\d{4}-\d{2}|undated)\.[a-f0-9]{12}\.js)')
@@ -163,11 +168,27 @@ class ReadOnlyHTTP:
                     and ('cursor' not in params or len(params['cursor']) == 1 and len(params['cursor'][0]) <= 2000))
         return False
 
+    def _cache_key(self, url, method):
+        """Cache key for one upstream read.
+
+        The index document at / is the same for every query string: ?mode=, ?paper=,
+        ?list= and the ?_= version-probe cache buster are read client-side. A HEAD of /
+        carries the same status and headers as a GET, so it reuses a cached GET. A cached
+        HEAD is never reused for a GET because it has no body.
+        """
+        parsed = urlsplit(url)
+        if parsed.path == '/' and not parsed.fragment:
+            root = urlunsplit((parsed.scheme, parsed.netloc, '/', '', ''))
+            if method == 'HEAD' and ('GET', root) in self.cache:
+                return ('GET', root)
+            return (method, root)
+        return (method, url)
+
     def _read(self, url, method):
         path = urlsplit(url).path
         require(method in METHODS, 'GET or HEAD', method)
         require(self.allowed(url, method), 'allowlisted same-origin read', path)
-        key = (method, url)
+        key = self._cache_key(url, method)
         if key not in self.cache:
             require(self.attempts < REQUEST_LIMIT, f'at most {REQUEST_LIMIT} upstream reads',
                     f'budget exhausted before {path}')
