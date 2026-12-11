@@ -56,6 +56,8 @@ GitHub 的 `23 * * * *` 定时实际常隔三四小时才运行。网站在收�
 - 工作流每小时第 41 分钟运行：凭短时 OIDC 调 `/api/drive-archive` 领取、取原件并核对 sha256，用 Drive 凭据上传，核对 Drive 返回的 md5/sha256 与大小，确认文件没有 anyone/domain 共享，最后回传文件 ID（记在 `library:drive:<sha256>`）。崩溃重跑按 `appProperties.xinzhiSha256` 复用已上传文件。
 - 文件名为「题名 [DOI 中 / 换成 _].pdf」。
 
+2026-12-04 增补的自动二进制归档方案（本变更起）：`drive-archive` 的手动运行可填 `doi` + `sha256`，用已核验全文直接优先归档该篇，不等待按 sha256 排序的队列；标题不可得时目标文件名为 `[DOI].pdf`，正常队列仍用题名。仓库 Variables 可新增 `GDRIVE_EXTRA_FOLDER_IDS`（逗号分隔的额外 Drive 文件夹 ID）；主文件夹仍是私有 Muse 收件箱并继续强制拒绝 anyone/domain 权限，额外文件夹按管理员显式配置的企业归档目的地复制同一份二进制并核对 md5/sha256/大小，共享 ACL 由该目的地自身管理。文件夹 ID 只放 Actions Variables，不进公开仓库。
+
 一次性配置（未配置时工作流只给出警告，不报错）：
 
 1. Google Cloud 项目启用 Drive API；OAuth 同意屏幕选「内部」（dryz.info Workspace，刷新令牌不会 7 天过期）；创建「桌面应用」OAuth 客户端。

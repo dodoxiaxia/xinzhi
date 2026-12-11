@@ -10,7 +10,7 @@ async function api(h,body,claims = {},workflow = 'drive-archive.yml') {
 const env = {GITHUB_EVENT_NAME:'schedule',ACTIONS_ID_TOKEN_REQUEST_URL:'https://unit.actions.githubusercontent.com/token',ACTIONS_ID_TOKEN_REQUEST_TOKEN:'synthetic-runtime-token',
   GDRIVE_CLIENT_ID:'client',GDRIVE_CLIENT_SECRET:'client-secret',GDRIVE_REFRESH_TOKEN:'refresh-secret',GDRIVE_FOLDER_ID:'folderInbox0123456789'};
 function fakeDrive(h, options = {}) {
-  const drive = {uploads:[],queries:[],files:options.files || []};
+  const drive = {uploads:[],copies:[],queries:[],files:options.files || []};
   drive.http = async (target,init = {}) => {
     const u = new URL(target);
     if (u.hostname === 'unit.actions.githubusercontent.com') return Response.json({value:await token(h,url,'drive-archive.yml',{event_name:drive.event || 'schedule'})});
@@ -20,10 +20,20 @@ function fakeDrive(h, options = {}) {
     if (u.pathname === '/upload/drive/v3/files') {
       const body = Buffer.from(init.body), meta = JSON.parse(body.toString('latin1').split('\r\n\r\n')[1].split('\r\n')[0]);
       assert.deepEqual(meta.parents,['folderInbox0123456789']); assert.equal(meta.appProperties.xinzhiSha256,sha); assert(body.includes(pdf));
-      const file = {id:'driveFileUploaded' + drive.uploads.length + '0123',size:String(pdf.length),md5Checksum:crypto.createHash('md5').update(pdf).digest('hex'),sha256Checksum:sha,appSha:sha};
+      const file = {id:'driveFileUploaded' + drive.uploads.length + '0123',size:String(pdf.length),md5Checksum:crypto.createHash('md5').update(pdf).digest('hex'),sha256Checksum:sha,appSha:sha,parents:meta.parents};
       drive.uploads.push(meta); drive.files.push(file); return Response.json(file);
     }
-    if (u.pathname === '/drive/v3/files') { drive.queries.push(u.searchParams.get('q')); return Response.json({files:drive.files.filter(f => u.searchParams.get('q').includes(f.appSha))}); }
+    if (u.pathname === '/drive/v3/files') {
+      const q = u.searchParams.get('q'), folder = (q.match(/'([^']+)' in parents/) || [])[1];
+      drive.queries.push(q);
+      return Response.json({files:drive.files.filter(f => q.includes(f.appSha) && (!folder || !f.parents || f.parents.includes(folder)))});
+    }
+    if (u.pathname.endsWith('/copy')) {
+      const meta = JSON.parse(init.body), source = drive.files.find(f => u.pathname === '/drive/v3/files/' + f.id + '/copy');
+      assert(source); assert.deepEqual(meta.appProperties,{xinzhiSha256:sha,xinzhiDoi:doi});
+      const file = {id:'driveFileCopy' + drive.copies.length + '0123456',size:String(pdf.length),md5Checksum:crypto.createHash('md5').update(pdf).digest('hex'),sha256Checksum:sha,appSha:sha,parents:meta.parents};
+      drive.copies.push(meta); drive.files.push(file); return Response.json(file);
+    }
     if (u.pathname.startsWith('/drive/v3/files/')) return Response.json({permissions:options.public ? [{type:'user'},{type:'anyone'}] : [{type:'user'}]});
     throw new Error('unexpected request ' + target);
   };
@@ -72,5 +82,12 @@ function fakeDrive(h, options = {}) {
   await assert.rejects(runArchive({...env,DRIVE_BACKFILL:'true'},drive.http,() => {},async () => {}),/invalid_backfill/);
   drive.event = 'workflow_dispatch';
   assert.equal(await runArchive({...env,DRIVE_BACKFILL:'true',GITHUB_EVENT_NAME:'workflow_dispatch'},drive.http,() => {},async () => {}),1);
-  console.log('Drive archive: OIDC-only access, pending index, backfill, dedupe, integrity and private-ACL checks passed');
+
+
+  h = await setup(); seed(h); drive = fakeDrive(h);
+  assert.equal(await runArchive({...env,GDRIVE_EXTRA_FOLDER_IDS:'folderInboxExtraA123456,folderInboxExtraB123456',DRIVE_TARGET_DOI:doi,DRIVE_TARGET_SHA256:sha},drive.http,() => {},async () => {}),1);
+  assert.equal(drive.uploads.length,1); assert.equal(drive.copies.length,2);
+  assert.deepEqual(drive.copies.map(x => x.parents[0]),['folderInboxExtraA123456','folderInboxExtraB123456']);
+  assert(drive.copies.every(x => x.name === driveName({title:'',doi})));
+  console.log('Drive archive: OIDC-only access, pending index, backfill, targeted archive, extra-folder copies, dedupe, integrity and private-ACL checks passed');
 })().catch(e => { console.error(e); process.exit(1); });
