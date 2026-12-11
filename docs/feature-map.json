@@ -3304,6 +3304,22 @@
         "notes": ""
       },
       {
+        "id": "nav-knowledge-base",
+        "label": "知识库",
+        "selector": "#knowledgeBaseLink",
+        "kind": "link",
+        "visible": "always",
+        "viewports": [
+          "mobile",
+          "tablet",
+          "desktop"
+        ],
+        "condition": "进入本栏目",
+        "setup": [],
+        "stable": true,
+        "notes": "新标签页打开 /kb；服务端密码校验后才返回手册，未配置时显示未启用提示"
+      },
+      {
         "id": "search-toggle-btn",
         "label": "搜索",
         "selector": "#searchToggleBtn",

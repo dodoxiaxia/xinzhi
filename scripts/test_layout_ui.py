@@ -198,7 +198,7 @@ def main():
                     page.goto(base + f'?mode={mode}&style=a', wait_until='load')
                     overflow(page, f'header/{mode}/{width}')
                     if width < 721:
-                        check(page.locator('.header-nav .nav-tab-btn').evaluate_all('nodes=>nodes.length===4 && nodes.every(e=>{const r=e.getBoundingClientRect();return r.x>=0&&r.right<=innerWidth&&e.scrollWidth<=e.clientWidth+1})'), f'{mode}/{width}: all four navigation entries fit without clipping')
+                        check(page.locator('.header-nav .nav-tab-btn').evaluate_all('nodes=>nodes.length===5 && nodes.every(e=>{const r=e.getBoundingClientRect();return r.x>=0&&r.right<=innerWidth&&e.scrollWidth<=e.clientWidth+1})'), f'{mode}/{width}: all five navigation entries fit without clipping')
                     page.locator('#sourceStatusBtn').click()
                     expect(page.locator('#sourcesSection')).to_be_visible()
                     expect(page.locator('#sourceStatusBtn')).to_have_attribute('aria-pressed', 'true')
