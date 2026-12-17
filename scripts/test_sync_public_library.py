@@ -682,5 +682,44 @@ class RetirementTests(unittest.TestCase):
         self.assertIsNone(sync.load_identity_approvals(None))
 
 
+class PreviousManifestContinuityTests(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = {'generatedAt': '2026-10-07T00:00:00Z', 'papers': [{'id': 'kept'}], 'feeds': [], 'stats': {}}
+        self.raw = (json.dumps(self.snapshot, ensure_ascii=False, indent=2) + chr(10)).encode()
+        import hashlib
+        self.sha = hashlib.sha256(self.raw).hexdigest()
+        ids = hashlib.sha256(b'retired-old\n').hexdigest()
+        self.v2 = {'schemaVersion': 2, 'snapshotSha256': self.sha, 'retiredIds': ['retired-old']}
+        self.v1 = {'schemaVersion': 1, 'snapshotSha256': self.sha}
+
+    def test_previous_manifest_must_pin_previous_snapshot_bytes(self):
+        with self.assertRaisesRegex(sync.SyncError, 'previous_manifest_snapshot_mismatch'):
+            sync.verify_previous_manifest_continuity(self.v2, self.raw + b' ', None)
+
+    def test_next_round_must_carry_prior_tombstones(self):
+        self.assertEqual(sync.verify_previous_manifest_continuity(
+            self.v2, self.raw, {'newlyRetiredIds': [], 'retiredIds': ['retired-old'],
+                                'previousSnapshotSha256': self.sha}), ['retired-old'])
+        for plan in (None, {'newlyRetiredIds': [], 'retiredIds': []}):
+            with self.subTest(plan=plan), self.assertRaisesRegex(sync.SyncError, 'retired_ids_not_cumulative'):
+                sync.verify_previous_manifest_continuity(self.v2, self.raw, plan)
+
+    def test_next_round_previous_snapshot_sha_must_match(self):
+        with self.assertRaisesRegex(sync.SyncError, 'previous_snapshot_sha_mismatch'):
+            sync.verify_previous_manifest_continuity(
+                self.v2, self.raw, {'newlyRetiredIds': [], 'retiredIds': ['retired-old'],
+                                    'previousSnapshotSha256': '0' * 64})
+
+    def test_next_round_cannot_add_unrelated_cumulative_tombstone(self):
+        with self.assertRaisesRegex(sync.SyncError, 'retired_ids_not_cumulative'):
+            sync.verify_previous_manifest_continuity(
+                self.v2, self.raw, {'newlyRetiredIds': [], 'retiredIds': ['retired-old', 'state-only']})
+
+    def test_v1_previous_manifest_has_no_prior_tombstones(self):
+        self.assertEqual(sync.verify_previous_manifest_continuity(self.v1, self.raw, None), [])
+        self.assertEqual(sync.verify_previous_manifest_continuity(
+            self.v1, self.raw, {'newlyRetiredIds': ['lost'], 'retiredIds': ['lost']}), [])
+
+
 if __name__ == '__main__':
     unittest.main()

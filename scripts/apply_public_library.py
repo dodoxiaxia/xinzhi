@@ -171,8 +171,14 @@ MANIFEST_LIMIT = 1024 * 1024
 V1_FIELDS = {'schemaVersion', 'snapshotSha256', 'snapshotCount', 'previousCount',
              'previousIds', 'previousIdsSha256'}
 V2_REQUIRED = V1_FIELDS | {'retiredIds', 'retiredIdsSha256', 'retiredCount',
-                           'newlyRetiredIds', 'newlyRetiredIdsSha256'}
-V2_OPTIONAL = {'previousSnapshotSha256', 'approvedIdentityChanges', 'approvedIdentityChangesSha256'}
+                           'newlyRetiredIds', 'newlyRetiredIdsSha256', 'previousSnapshotSha256'}
+V2_OPTIONAL = {'approvedIdentityChanges', 'approvedIdentityChangesSha256'}
+BASELINE = 'data/public_library_apply_baseline.json'
+BASELINE_FIELDS = {'schemaVersion', 'appliedSnapshotSha256', 'retiredIds', 'retiredIdsSha256'}
+# The last v1 snapshot (773b3cf). A v2 manifest applied to state that carries no
+# baseline must be the direct successor of this snapshot; any later v2 relies on
+# the baseline written by the preceding apply.
+LEGACY_V1_SNAPSHOT_SHA256 = '0ab90009add955d93997c19ff6e9bda53e27fd039a20a05be871dc36b1d2a388'
 APPROVED_CHANGE_FIELDS = {'id', 'action', 'beforeSha256', 'afterSha256', 'reason'}
 
 
@@ -265,8 +271,8 @@ def load_snapshot_bundle(root=ROOT):
                 _hold('manifest_schema')
             if ids_sha256(values) != manifest[key]:
                 _hold('retired_ids_hash_mismatch')
-        if 'previousSnapshotSha256' in manifest and not _sha(manifest['previousSnapshotSha256']):
-            _hold('manifest_schema')
+        if not _sha(manifest.get('previousSnapshotSha256')):
+            _hold('previous_snapshot_sha_required')
         if not set(newly) <= set(retired) or not set(newly) <= set(old):
             _hold('newly_retired_ids_not_cumulative')
     raw = _read(root, SNAPSHOT, 32 * 1024 * 1024)
@@ -306,6 +312,86 @@ def load_snapshot(root=ROOT):
     return load_snapshot_bundle(root).snapshot
 
 
+def _load_baseline(root):
+    path = Path(root) / BASELINE
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = _json(_read(root, BASELINE, MANIFEST_LIMIT))
+    if (not isinstance(data, dict) or set(data) != BASELINE_FIELDS
+            or type(data['schemaVersion']) is not int or data['schemaVersion'] != 1
+            or not _sha(data['appliedSnapshotSha256']) or not _sha(data['retiredIdsSha256'])):
+        _hold('apply_baseline_schema')
+    retired = _id_list(data['retiredIds'], 'apply_baseline_schema')
+    if ids_sha256(retired) != data['retiredIdsSha256']:
+        _hold('apply_baseline_hash_mismatch')
+    return {'appliedSnapshotSha256': data['appliedSnapshotSha256'], 'retiredIds': frozenset(retired)}
+
+
+def check_continuity(bundle, library, root=ROOT):
+    """Cross-period check for manifest v2 against the baseline recorded in state.
+
+    The baseline names the snapshot last applied to this state and the cumulative
+    tombstones at that time. A new v2 manifest must descend from exactly that
+    snapshot and keep every earlier tombstone. v1 manifests are unchanged.
+    """
+    if bundle.manifest['schemaVersion'] != 2:
+        return None
+    manifest = bundle.manifest
+    baseline = _load_baseline(root)
+    current = set(_ids(library.get('papers'))) if isinstance(library, dict) else set()
+    retired = set(bundle.retired_ids)
+    newly = set(bundle.newly_retired_ids)
+    previous = set(manifest['previousIds'])
+    approved = {p['id'] for p in bundle.snapshot['papers']}
+    if baseline is not None:
+        if baseline['appliedSnapshotSha256'] == manifest['snapshotSha256']:
+            # Re-applying the snapshot that produced this baseline (idempotent replay).
+            if retired != set(baseline['retiredIds']):
+                _hold('retired_ids_changed_for_same_snapshot')
+            return baseline
+        if manifest['previousSnapshotSha256'] != baseline['appliedSnapshotSha256']:
+            _hold('previous_snapshot_sha_mismatch')
+        prior = set(baseline['retiredIds'])
+    else:
+        if manifest['previousSnapshotSha256'] != LEGACY_V1_SNAPSHOT_SHA256:
+            _hold('apply_baseline_missing')
+        prior = set()
+    if retired != prior | newly:
+        _hold('retired_ids_not_cumulative')
+    if prior & approved:
+        _hold('retired_id_in_snapshot')
+    return baseline
+
+
+def _baseline_bytes(bundle):
+    retired = sorted(bundle.retired_ids)
+    data = {'schemaVersion': 1, 'appliedSnapshotSha256': bundle.manifest['snapshotSha256'],
+            'retiredIds': retired, 'retiredIdsSha256': ids_sha256(retired)}
+    return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()
+
+
+def _write_baseline(root, bundle):
+    if bundle.manifest['schemaVersion'] != 2:
+        return False
+    directory = Path(root) / 'data'
+    target = directory / Path(BASELINE).name
+    if directory.is_symlink() or not directory.is_dir() or target.is_symlink():
+        _hold('unsafe_output_file')
+    raw = _baseline_bytes(bundle)
+    if target.exists() and target.read_bytes() == raw:
+        return False
+    fd, name = tempfile.mkstemp(prefix='.baseline-', suffix='.tmp', dir=directory)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, target)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return True
+
+
 def require_snapshot(library, root=ROOT):
     """HOLD a public build if state has silently reverted approved bibliography."""
     bundle = load_snapshot_bundle(root)
@@ -326,7 +412,8 @@ def require_snapshot(library, root=ROOT):
     return library
 
 
-def merge_snapshot(library, snapshot, generated_at=None, *, retired_ids=frozenset(), approved_changes=None):
+def merge_snapshot(library, snapshot, generated_at=None, *, retired_ids=frozenset(), approved_changes=None,
+                   block_unapproved_holds=False):
     if not isinstance(library, dict):
         _hold('library_schema')
     retired = frozenset(retired_ids or ())
@@ -342,6 +429,11 @@ def merge_snapshot(library, snapshot, generated_at=None, *, retired_ids=frozense
             verdict = identity.validate_identity_transition(previous, paper, approvals.get(identifier))
             if verdict['action'] == 'reject':
                 _hold('state_identity_discontinuous')
+            if verdict['action'] == 'hold' and block_unapproved_holds:
+                # Manifest v2: an identity change that needs review is never applied
+                # unless the manifest binds an approval to exactly these before/after
+                # fingerprints. (A bound approval yields 'approved_change'.)
+                _hold('state_identity_change_unapproved')
         same_identity = all((previous.get(k) or '') == (paper[k] or '')
                             for k in ('doi', 'pmid', 'title', 'journal'))
         papers.append({**(_derived(previous) if same_identity else {}), **paper})
@@ -374,8 +466,10 @@ def apply_snapshot(root=ROOT, generated_at=None):
     bundle = load_snapshot_bundle(root)
     snapshot = bundle.snapshot
     library = _json(_read(root, 'data/library.json', 32 * 1024 * 1024))
+    check_continuity(bundle, library, root)
     merged = merge_snapshot(library, snapshot, generated_at, retired_ids=bundle.retired_ids,
-                            approved_changes=bundle.approved_changes)
+                            approved_changes=bundle.approved_changes,
+                            block_unapproved_holds=bundle.manifest['schemaVersion'] == 2)
     require_snapshot(merged, root)
     # Preserve an already correct library's exact JSON formatting and mtime. JS is
     # checked semantically too; a missing or stale browser file is repaired below.
@@ -383,10 +477,13 @@ def apply_snapshot(root=ROOT, generated_at=None):
     if merged == library and js_raw.startswith(b'window.LIBRARY=') and js_raw.rstrip().endswith(b';'):
         try:
             if _json(js_raw[len(b'window.LIBRARY='):].rstrip()[:-1].replace(b'<\\/', b'</')) == merged:
+                _write_baseline(root, bundle)
                 return False
         except SnapshotError:
             pass
-    return _write_pair(root, merged)
+    changed = _write_pair(root, merged)
+    _write_baseline(root, bundle)
+    return changed
 
 
 def _write_pair(root, data):

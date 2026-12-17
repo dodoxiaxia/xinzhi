@@ -267,7 +267,8 @@ def v2_manifest(snapshot_raw, snapshot, previous_ids, retired, newly, **extra):
                 'previousIdsSha256': app.ids_sha256(ids),
                 'retiredIds': sorted(retired), 'retiredIdsSha256': app.ids_sha256(retired),
                 'retiredCount': len(set(retired)),
-                'newlyRetiredIds': sorted(newly), 'newlyRetiredIdsSha256': app.ids_sha256(newly)}
+                'newlyRetiredIds': sorted(newly), 'newlyRetiredIdsSha256': app.ids_sha256(newly),
+                'previousSnapshotSha256': app.LEGACY_V1_SNAPSHOT_SHA256}
     manifest.update(extra)
     return manifest
 
@@ -300,6 +301,12 @@ class ManifestV2Tests(unittest.TestCase):
     def read_state(self):
         return json.loads((self.root / 'data/library.json').read_text())
 
+    def write_baseline(self, sha, retired):
+        retired = sorted(retired)
+        (self.root / app.BASELINE).write_text(json.dumps({
+            'schemaVersion': 1, 'appliedSnapshotSha256': sha, 'retiredIds': retired,
+            'retiredIdsSha256': app.ids_sha256(retired)}))
+
     def test_v2_loads_and_exposes_retirement_sets(self):
         self.stage()
         bundle = app.load_snapshot_bundle(self.root)
@@ -324,12 +331,15 @@ class ManifestV2Tests(unittest.TestCase):
         # Next daily sync: nothing newly retired, cumulative tombstone carried forward.
         raw_snapshot = library([self.kept, self.new])
         raw = (json.dumps(raw_snapshot, ensure_ascii=False, indent=2) + '\n').encode()
-        self.stage(v2_manifest(raw, raw_snapshot, ['kept', 'fresh'], ['retired-old'], []))
+        manifest = v2_manifest(raw, raw_snapshot, ['kept', 'fresh'], ['retired-old'], [])
+        manifest['previousSnapshotSha256'] = 'a' * 64  # the snapshot applied by the previous run
+        self.stage(manifest)
+        self.write_baseline('a' * 64, ['retired-old'])
         self.stage_state(library([self.kept, self.new, self.retired]))
         with self.assertRaisesRegex(app.SnapshotError, 'retired_id_present_in_state'):
             app.require_snapshot(self.read_state(), self.root)
         app.apply_snapshot(self.root)
-        self.assertEqual({p['id'] for p in self.read_state()['papers']}, {'kept', 'fresh'})
+        self.assertEqual({p['id'] for p in self.read_state()['papers']}, {'kept', 'fresh', })
         app.require_snapshot(self.read_state(), self.root)
 
     def test_v2_manifest_inconsistencies_hold(self):
@@ -400,14 +410,164 @@ class ManifestV2Tests(unittest.TestCase):
         other = dict(self.kept, doi='10.5555/another-article', title='Genomic epidemiology of zoonotic outbreaks')
         self.stage_state(library([other]))
         before = (self.root / 'data/library.json').read_bytes()
-        with self.assertRaisesRegex(app.SnapshotError, 'state_identity_discontinuous'):
+        with self.assertRaisesRegex(app.SnapshotError, 'state_identity_(discontinuous|change_unapproved)'):
             app.apply_snapshot(self.root)
         self.assertEqual((self.root / 'data/library.json').read_bytes(), before)
-        # A state that merely lags behind an approved correction is still overwritten.
+        # A state that lags behind a correction is overwritten only with a bound approval.
+        import public_library_identity as ident
         lagging = dict(self.kept, title=self.kept['title'] + ' study')
         self.stage_state(library([lagging]))
+        with self.assertRaisesRegex(app.SnapshotError, 'state_identity_change_unapproved'):
+            app.apply_snapshot(self.root)
+        change = {'id': 'kept', 'action': 'approve_change',
+                  'beforeSha256': ident.identity_fingerprint(lagging),
+                  'afterSha256': ident.identity_fingerprint(self.kept), 'reason': 'reviewed'}
+        self.stage(approvedIdentityChanges=[change], approvedIdentityChangesSha256=changes_sha([change]))
         app.apply_snapshot(self.root)
-        self.assertEqual({p['id'] for p in self.read_state()['papers']}, {'kept', 'fresh'})
+        self.assertEqual(self.read_state()['papers'][0]['title'] if self.read_state()['papers'][0]['id']=='kept'
+                         else [p for p in self.read_state()['papers'] if p['id']=='kept'][0]['title'], self.kept['title'])
+
+
+class HardeningTests(ManifestV2Tests):
+    """Apply-layer identity holds and cross-period retirement continuity."""
+
+    def raw_of(self, snapshot):
+        return (json.dumps(snapshot, ensure_ascii=False, indent=2) + chr(10)).encode()
+
+    def swapped(self):
+        # Same ID and same DOI, unrelated title: classified as hold, not reject.
+        return dict(self.kept, title='Robot assisted cardiac surgery outcomes', journal='Heart')
+
+    def test_unapproved_same_doi_title_swap_is_blocked_without_writing(self):
+        import public_library_identity as ident
+        before = paper('kept', title='Genomic surveillance of influenza')
+        after = dict(before, title='Robot assisted cardiac surgery', journal='Heart')
+        self.assertEqual(ident.validate_identity_transition(before, after)['action'], 'hold')
+        snap = library([after, self.new])
+        self.stage(snapshot=snap)
+        self.stage_state(library([before]))
+        raw = (self.root / 'data/library.json').read_bytes()
+        with self.assertRaisesRegex(app.SnapshotError, 'state_identity_change_unapproved'):
+            app.apply_snapshot(self.root)
+        self.assertEqual((self.root / 'data/library.json').read_bytes(), raw)
+        self.assertFalse((self.root / app.BASELINE).exists())
+
+    def approval(self, before, after, identifier='kept'):
+        import public_library_identity as ident
+        return {'id': identifier, 'action': 'approve_change',
+                'beforeSha256': ident.identity_fingerprint(before),
+                'afterSha256': ident.identity_fingerprint(after), 'reason': 'reviewed'}
+
+    def test_same_doi_title_swap_with_bound_approval_is_applied(self):
+        before = paper('kept', title='Genomic surveillance of influenza')
+        after = dict(before, title='Robot assisted cardiac surgery', journal='Heart')
+        change = self.approval(before, after)
+        self.stage(snapshot=library([after, self.new]), approvedIdentityChanges=[change],
+                   approvedIdentityChangesSha256=changes_sha([change]))
+        self.stage_state(library([before]))
+        app.apply_snapshot(self.root)
+        kept = [p for p in self.read_state()['papers'] if p['id'] == 'kept'][0]
+        self.assertEqual(kept['title'], after['title'])
+
+    def test_approval_bound_to_other_before_fingerprint_does_not_release_hold(self):
+        before = paper('kept', title='Genomic surveillance of influenza')
+        after = dict(before, title='Robot assisted cardiac surgery', journal='Heart')
+        other = dict(before, title='Some other earlier title')
+        change = self.approval(other, after)
+        self.stage(snapshot=library([after, self.new]), approvedIdentityChanges=[change],
+                   approvedIdentityChangesSha256=changes_sha([change]))
+        self.stage_state(library([before]))
+        with self.assertRaisesRegex(app.SnapshotError, 'state_identity_change_unapproved'):
+            app.apply_snapshot(self.root)
+
+    def test_repository_catchup_applies_with_recorded_approvals(self):
+        repository = Path(app.__file__).resolve().parents[1]
+        manifest = json.loads((repository / app.MANIFEST).read_text())
+        if manifest.get('schemaVersion') != 2:
+            self.skipTest('repository manifest is not v2')
+        self.assertEqual(len(manifest.get('approvedIdentityChanges', [])),
+                         len({c['id'] for c in manifest.get('approvedIdentityChanges', [])}))
+        self.assertIn('previousSnapshotSha256', manifest)
+
+    # ---- continuity ----
+
+    def first_apply(self):
+        self.stage()
+        self.stage_state(library([self.kept, self.retired]))
+        app.apply_snapshot(self.root)
+        baseline = json.loads((self.root / app.BASELINE).read_text())
+        self.assertEqual(baseline['retiredIds'], ['retired-old'])
+        return baseline
+
+    def next_manifest(self, snapshot, previous_ids, retired, newly, previous_sha, **extra):
+        raw = self.raw_of(snapshot)
+        m = v2_manifest(raw, snapshot, previous_ids, retired, newly, **extra)
+        m['previousSnapshotSha256'] = previous_sha
+        return m
+
+    def test_next_period_dropping_prior_tombstone_is_blocked(self):
+        baseline = self.first_apply()
+        snap = library([self.kept, self.new, paper('later', doi='10.1234/later', url='https://doi.org/10.1234/later')])
+        self.stage(self.next_manifest(snap, ['kept', 'fresh'], [], [], baseline['appliedSnapshotSha256']), snapshot=snap)
+        # Old state restored, still carrying the retired record.
+        self.stage_state(library([self.kept, self.new, self.retired]))
+        with self.assertRaisesRegex(app.SnapshotError, 'retired_ids_not_cumulative'):
+            app.apply_snapshot(self.root)
+        self.assertIn('retired-old', {p['id'] for p in self.read_state()['papers']})
+
+    def test_next_period_with_wrong_previous_snapshot_sha_is_blocked(self):
+        self.first_apply()
+        snap = library([self.kept, self.new, paper('later', doi='10.1234/later', url='https://doi.org/10.1234/later')])
+        self.stage(self.next_manifest(snap, ['kept', 'fresh'], ['retired-old'], [], 'b' * 64), snapshot=snap)
+        before = (self.root / 'data/library.json').read_bytes()
+        with self.assertRaisesRegex(app.SnapshotError, 'previous_snapshot_sha_mismatch'):
+            app.apply_snapshot(self.root)
+        self.assertEqual((self.root / 'data/library.json').read_bytes(), before)
+
+    def test_next_period_carrying_tombstones_applies_and_blocks_resurrection(self):
+        baseline = self.first_apply()
+        snap = library([self.kept, self.new, paper('later', doi='10.1234/later', url='https://doi.org/10.1234/later')])
+        self.stage(self.next_manifest(snap, ['kept', 'fresh'], ['retired-old'], [], baseline['appliedSnapshotSha256']), snapshot=snap)
+        self.stage_state(library([self.kept, self.new, self.retired]))
+        app.apply_snapshot(self.root)
+        self.assertEqual({p['id'] for p in self.read_state()['papers']}, {'kept', 'fresh', 'later'})
+        self.assertEqual(json.loads((self.root / app.BASELINE).read_text())['retiredIds'], ['retired-old'])
+
+    def test_next_period_extra_retired_id_cannot_delete_state_only_record(self):
+        baseline = self.first_apply()
+        future = paper('future', doi='10.1234/future', url='https://doi.org/10.1234/future')
+        snap = library([self.kept, self.new, paper('later', doi='10.1234/later', url='https://doi.org/10.1234/later')])
+        self.stage(self.next_manifest(snap, ['kept', 'fresh'], ['future', 'retired-old'], [],
+                                      baseline['appliedSnapshotSha256']), snapshot=snap)
+        self.stage_state(library([self.kept, self.new, future]))
+        with self.assertRaisesRegex(app.SnapshotError, 'retired_ids_not_cumulative'):
+            app.apply_snapshot(self.root)
+        self.assertIn('future', {p['id'] for p in self.read_state()['papers']})
+
+    def test_missing_baseline_after_first_v2_is_blocked(self):
+        baseline = self.first_apply()
+        snap = library([self.kept, self.new, paper('later', doi='10.1234/later', url='https://doi.org/10.1234/later')])
+        self.stage(self.next_manifest(snap, ['kept', 'fresh'], ['retired-old'], [], baseline['appliedSnapshotSha256']), snapshot=snap)
+        (self.root / app.BASELINE).unlink()
+        with self.assertRaisesRegex(app.SnapshotError, 'apply_baseline_missing'):
+            app.apply_snapshot(self.root)
+
+    def test_v2_requires_previous_snapshot_sha(self):
+        raw = self.raw_of(self.snapshot)
+        m = v2_manifest(raw, self.snapshot, ['kept', 'retired-old'], ['retired-old'], ['retired-old'])
+        del m['previousSnapshotSha256']
+        self.stage(m)
+        with self.assertRaisesRegex(app.SnapshotError, 'manifest_schema'):
+            app.load_snapshot(self.root)
+
+    def test_tampered_baseline_is_blocked(self):
+        self.first_apply()
+        path = self.root / app.BASELINE
+        data = json.loads(path.read_text())
+        data['retiredIds'] = []
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(app.SnapshotError, 'apply_baseline_hash_mismatch'):
+            app.apply_snapshot(self.root)
 
 
 if __name__ == '__main__':

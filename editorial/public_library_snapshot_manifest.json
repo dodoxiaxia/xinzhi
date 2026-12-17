@@ -1497,5 +1497,421 @@
     "fb7a878e725d5d61",
     "fc84c2d2d86d9194"
   ],
-  "newlyRetiredIdsSha256": "3b80c111c2a3beaff13192f3715e98b6dd98c8aaef3459a3790ac577eb357a9b"
+  "newlyRetiredIdsSha256": "3b80c111c2a3beaff13192f3715e98b6dd98c8aaef3459a3790ac577eb357a9b",
+  "approvedIdentityChanges": [
+    {
+      "id": "0a57c2bbe65ac9ff",
+      "action": "approve_change",
+      "beforeSha256": "d0f0d41c88dc9cbbecb7173b99923f1e9fe898288747a3257147ef355fdcfc5a",
+      "afterSha256": "964af6d517c97915bdcb0998566f389359e5eb250ca5d38b723e4a15ab000574",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "0ac005169fc948f0",
+      "action": "approve_change",
+      "beforeSha256": "5f8644cd968b444395b3e5003f8cb895ca7930b41827b2a9b3d588bdb5fd23e0",
+      "afterSha256": "0bfc2ed006e1dad64918d6797875e65908fd78a03196f82d4f7078d1c165de9e",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "0ccd33af35d8424d",
+      "action": "approve_change",
+      "beforeSha256": "ff587ad134333940c342cf41c992681181d705dbf625fdc715ed0811d484900d",
+      "afterSha256": "8eb70555e056c21d956360da17b353cf0e8358f60c5cb178e260b6effcef02e9",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "134291c70fe4356c",
+      "action": "approve_change",
+      "beforeSha256": "6c62252991953efe5bb1799996bcbdb5b11869e023e7cd6f9ab9873c7383d9a1",
+      "afterSha256": "76ee654fd2671a0528fc103c552972d290d626b73743201eb0d9c2edfcfd7a52",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "14ac10d88baa1cf1",
+      "action": "approve_change",
+      "beforeSha256": "8ef74524060568474e27c6de210a88a5b047b6f293312e0289c780886eb48465",
+      "afterSha256": "a47cc0570eac6e14076c3a5200cf4ef37fbf2386560bec155934694d7cfe96f7",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "17f1212cd515f9ad",
+      "action": "approve_change",
+      "beforeSha256": "54bb065175335320269cc6323064cf82d25297f588aa588d79aa9a36e4e8512e",
+      "afterSha256": "f978f2fdbf158c205bd010bc93dd423b93468d0b85f0f12f75ebb78f5d1b01fc",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "210786a80401e24f",
+      "action": "approve_change",
+      "beforeSha256": "3447d3782f60f6bd5229cf76b68d3a09060474f00d9bb67f3bd5a5a7b28a7855",
+      "afterSha256": "0823687954d6bd504bef9f0cdd745ed681ed5ec5934797b166fde5c8da832d3d",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "27bd84687ee26e77",
+      "action": "approve_change",
+      "beforeSha256": "2fe4efca3f7934263106f167d27efb44183da8dfb06b650b396b18368a786a11",
+      "afterSha256": "bb40ca2020cd0efd57a8d37e6d0a375c1bc808a6847a61ae0c4dc370e3d895c5",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "296f22719a91e01e",
+      "action": "approve_change",
+      "beforeSha256": "28cf12b6caef0d7741dca9ced7be27e7864cf5baf85654170733da7b17912010",
+      "afterSha256": "7afaee234ca7c9e25f1d5625aff45698652284bfeec7627dca53d648bc447d12",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "2ab0aaed8f0338a6",
+      "action": "approve_change",
+      "beforeSha256": "e09730c6b3310fe25fb41e8dd4c34f954736c98538d733090764001d6d0aea7e",
+      "afterSha256": "cfbee7218f6afe4336534104877c805caf555881712156df5c37f6284124f168",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "3416217cf1b24ed7",
+      "action": "approve_change",
+      "beforeSha256": "616312b72ce6a7aef5f94eb0b7c05b6548d592667fa3b0f2a0523f7490a4834b",
+      "afterSha256": "30894d50ea29adc503448e52f2028c148dd0e45f9d3729783c1d5e6a6a0bfc38",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "38e57b97926cbb51",
+      "action": "approve_change",
+      "beforeSha256": "fc50019c1a57832ca23d999a778b104d77c4e0cd8a1bbb8d16dab2266d1077dc",
+      "afterSha256": "37164c76ee6758d305d4a9209cd87de519fdd71be057eee97a7a56c3a71b0851",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "3e1dcb3c011f14a8",
+      "action": "approve_change",
+      "beforeSha256": "e9b4f412aa7340a49c79f50e0f39579b19134cb8c551a64d7418b04997ec49b6",
+      "afterSha256": "f6adabd77ea1e72afcd84cb18e365347c04908d22d47673f884bf227583f5063",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "4836895cc484759f",
+      "action": "approve_change",
+      "beforeSha256": "7150a462c84c51e9ecc0563be3115e1834540ddc29097d47247e4b07ce2d9386",
+      "afterSha256": "c555847e04ac6ee245caef2fe06c62401deb03bd95cdd170074dac1462336b98",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "4944fe87d59c5e7b",
+      "action": "approve_change",
+      "beforeSha256": "ce40dc55f1299d8e939a22f870b786d24666a8547932a6c4ed11d7a2cb912d46",
+      "afterSha256": "5b74e12e3d8ea6f74ee9ef03ef70d9f9de18a3b044a39c265a9558469c448cc7",
+      "reason": "reviewed_corrected_identity"
+    },
+    {
+      "id": "570439f21b8b0333",
+      "action": "approve_change",
+      "beforeSha256": "ddb8fe5ae6311711558af153e76e8ac3304d8dce5f82993904462e80422df7b6",
+      "afterSha256": "642f8ce263f7943154b06ded8e3b8c3e950e57bc03854c9e2b9d98eebe4a27f0",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "5a74f7ef8b50bef5",
+      "action": "approve_change",
+      "beforeSha256": "fbc2afe878327ab46215039d5436e970d4ff53de6b04ccd74745a6ca7d1d2208",
+      "afterSha256": "ba05ed4da8267b93fc4be244869c4f9a669cdc47e5059c86471edc21a47773fe",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "5aa7bd3c3a9717e9",
+      "action": "approve_change",
+      "beforeSha256": "c7b0555fa463801cea8dc02722c8290ff71cfc5c4bc579633501143fc6e0cedf",
+      "afterSha256": "7dc3d34d1c478523c0f32e6a1e1ba53e9f2c79631382a508234c56416ef6c993",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "64d7382f06c6991f",
+      "action": "approve_change",
+      "beforeSha256": "b8718a1aca099284d65dc95afbddd86cb9fc968f7c25fd1ed0b12e7f3499c24c",
+      "afterSha256": "d120887daa60ab82edbd24570c548edf4eb1669e116e76d759ded2a5d93328c9",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "6a1669f19e22f2a0",
+      "action": "approve_change",
+      "beforeSha256": "3783e8a9c5b9bf29beb6a59f8bd0576470457d754a711b79567d60e20af8c79e",
+      "afterSha256": "60688edca20e6efc42f17edc654ca26cb4e7d2d0a2254efabdbc282f84b892dc",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "761212546a00b67f",
+      "action": "approve_change",
+      "beforeSha256": "195f6f1bb1449a920915d1ce5677b4097c048cfa92f846a7492d703aee2beaf1",
+      "afterSha256": "0f727f16319c4e3b4408ff5a994576df5a7bab128c62949f5db9131eb7d99155",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "7c554c2cd699037e",
+      "action": "approve_change",
+      "beforeSha256": "a2e711d2ba143e8cde12004e5bfed90dca4e171b7c64f587e61a5e66e01753b6",
+      "afterSha256": "1d5233144ac784ceba49d6818fa87f20bf87769745c467c53008088f8141a3d0",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "7ea4a0b8de8805b6",
+      "action": "approve_change",
+      "beforeSha256": "6cffedb9c17c079ec0a70db7bbeb300b91f46bf19f2fc450c2fce05e92b63cf3",
+      "afterSha256": "cd86f79a47d8ad6bd8ea5b161c97f486854d1dfdded077212b5fd220794367f1",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "864c515ce4eab726",
+      "action": "approve_change",
+      "beforeSha256": "a44f79ba607b3e14a7fcf57225fac479857763efc7c734b7f2f2abc7f33bc2a4",
+      "afterSha256": "8acdeec6089c6fd98790ffacc0a3311049db92fc1f12e3ee61efba5cb3d772e4",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "8ad88c8345e3f99d",
+      "action": "approve_change",
+      "beforeSha256": "f6cb4ae6c00a1586dbfbee9ff9069b5f0efd59a555ac895cff5f308c4777e4d5",
+      "afterSha256": "2a935925837cf69f9b5eb3ad8aaa349372c57e2706745535a29ff334deb001e8",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "8fbcf8c4c4e6964b",
+      "action": "approve_change",
+      "beforeSha256": "e47f364aa9f34151dec2027d97c321acf7277877b70ebd0005d0223cbe1cc35d",
+      "afterSha256": "c2420ef05accccf0c0dd8b6127edbc35271d81107f6f12ec3b3e92ec4fb1edbd",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "902f9222818e7796",
+      "action": "approve_change",
+      "beforeSha256": "9c71b1a5830e2d93afbff934c29cb4d50ecaa36049dd3b5387b7a9366a1b5ddc",
+      "afterSha256": "b56f7ad26b4495d6fcfd6e2a4b85414d3e94e70d63ffcbab0d9524155b5a3d6f",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "98468533d6b37be1",
+      "action": "approve_change",
+      "beforeSha256": "a78b1666c9a403a7281773ba926ef1bfdcc8202f639ee5ec4cd6fef4019ca8c1",
+      "afterSha256": "c68166a67223f5b7757c23d0592bff2bcf472723af000bea88041827d2baaa73",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "9c411f602dbf9e25",
+      "action": "approve_change",
+      "beforeSha256": "303bf1a47cb5429639fd4c054e23e9ee5800b769e916e29b749c077119863491",
+      "afterSha256": "5bad334592588c4bc38ccc2cdb482e1a8cd7c1b1347ee30ef77d587e5523f68c",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "9e19b55a773cdd3e",
+      "action": "approve_change",
+      "beforeSha256": "f95d6c27b0638816fdd85add26b871ce94824ffc6f8369cda76b239a40f55870",
+      "afterSha256": "6bb95bb44f7f3e00449df63ccff44d8e84711b4e54a52d342995a30662fde5d2",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "a29f3c6319a6b6d6",
+      "action": "approve_change",
+      "beforeSha256": "e76e722227eefb4ef518a87338f6a34d3cba948036f59874ec8025d673cd41aa",
+      "afterSha256": "76827b9046978868a0304b629a581b97df11dde57fbb24af0df59d162ae7a9c0",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "a5d728d646e6cf6d",
+      "action": "approve_change",
+      "beforeSha256": "c4caeb966c527528d16ee9ae6afc58ca01ff9458a092ad3e16e02007260a479a",
+      "afterSha256": "d099603d87e77829eff4891321f75c4aca2b7c038481053ac17c1bdb092f3f73",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "b02c6f612d838d57",
+      "action": "approve_change",
+      "beforeSha256": "971235c6601d4edc1b5d20404e744c1a638f1c9a55d15dca129df7c4052ba86b",
+      "afterSha256": "17ce25927bd4a7cf751edcd2884355173a1e38174d8911196490b904eecccf79",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "b4aa5a216d097e45",
+      "action": "approve_change",
+      "beforeSha256": "3c34bce1fa4b24627c32de9947a8b70aaef4eafb797961bee0c583401d096e97",
+      "afterSha256": "4fd21a757e32e9a14674a6ef3f24484560299b69415c77fe3681daa232cfa35e",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "b5a3f1585e3c81f9",
+      "action": "approve_change",
+      "beforeSha256": "ba3746fb8f920589435d057097bd94f9bef087c8d659f5680c4d4972138c5807",
+      "afterSha256": "2c7e0bf0da6d0f93d341b9972e848773d5ef782a89639c53a94af41e5e61d092",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "ba7e49be0f30217e",
+      "action": "approve_change",
+      "beforeSha256": "7f9ba0731da93a65a6b93f321308a341e7336d7f0f89168a43369139bac5800b",
+      "afterSha256": "e11618f66b3ffb82b83dd3d2ed8bedf0200f1ab83d3614b306d66880f553725d",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "be9087f45f6f4890",
+      "action": "approve_change",
+      "beforeSha256": "9e64cb2052041e7cad19a7170f853615a14d4cabdfa6b3fc47222a7f7a652c98",
+      "afterSha256": "db39d258b3ca29472a07720d340ff842b8f2d15e8d667772f7318764fa1d8739",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "c1ef0f2cbdc63f48",
+      "action": "approve_change",
+      "beforeSha256": "0ed53141bcdf95f91620646943f07a196d1473edae742846d0c1255199a2efbc",
+      "afterSha256": "10b4111d225cd4fc85f87bb7671f0e03107b8875490f6fcf4be0d00cbf2df8e5",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "c59254f2da15c9e8",
+      "action": "approve_change",
+      "beforeSha256": "71dc2accf17ce7200662571109d133cf60152188797b4544014d35e202f9b055",
+      "afterSha256": "2831f8a58855bbc61f4711ec9896a730bf7cedb878d45687bf5f9e77a3001147",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "c6d097f75c8a7ce9",
+      "action": "approve_change",
+      "beforeSha256": "4ef239d79c591034ae17da47907af747a081b7e781e19e7fd025494194dce0e0",
+      "afterSha256": "64a4c4f35f5f52fcf8bc63bf3363f5e1b2ee4413d8a8c07b7ef10340198936ee",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "d4ce382bc77be647",
+      "action": "approve_change",
+      "beforeSha256": "0f6e32a141683a5bfce656ef246efa972991d27414180c2779f5011ca378d8e2",
+      "afterSha256": "62ed9bd8f64c1d6093a6e586c5745cb5533b880d5bdbf1e503ef6bb3a52a69de",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "d6f2bc9283561539",
+      "action": "approve_change",
+      "beforeSha256": "bf9084e905715281bf55c7a5194691df3c450a3d47ee8ccd6eb649415dcae202",
+      "afterSha256": "ef8271ad75ad2e98084609026e047653b0dc3c98b17aca38e1653d905a934717",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "d7826aa86401d059",
+      "action": "approve_change",
+      "beforeSha256": "64ec92631f3c1148b5ac2be814032cbfd790df5a3a5b11e0796025029a4997f3",
+      "afterSha256": "53445227f86bb38eafaaf9ffab1adfcc1617ee61e9e1be997cad8b0acae4aeb3",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "dd95e04e3a5c413a",
+      "action": "approve_change",
+      "beforeSha256": "9735f8a54d1a0cc3ead64cc9eb8794e4caa61d2f18d76524a8f36884e6ced7ec",
+      "afterSha256": "f03c38b39a20f2af3ac330b7484259f8887888aa2d84c751c672f19a5df30245",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "dea80544c290a631",
+      "action": "approve_change",
+      "beforeSha256": "4547ee964e771add3283c5264d51e75a7da88b3447b4dbf659376aef23bb0ff0",
+      "afterSha256": "17762d2481c8f2edb7e16a9590e8603db5c61ff1f8391a584eb17f8fa37dfa48",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "e15b3cca2eb997ce",
+      "action": "approve_change",
+      "beforeSha256": "fc202a95303fc0e51ec81d536728a2393d8d562fd609d772f444d244ba66cdaa",
+      "afterSha256": "6f46546a4fb6d6e6da8989769e6798982d9cd8b75cdad0df61c666e8ff3f20f9",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "e2cb91b49545c04e",
+      "action": "approve_change",
+      "beforeSha256": "e76f5b215dc3392bcc5c2eae2eed4cb5e62693a1a60995a708cb40f3fa10dc32",
+      "afterSha256": "ae7a4f37d85f00538795215f40adc6496197e5f698e8ccaf41b2bfb3b62dc8c8",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "e5afc4813533b891",
+      "action": "approve_change",
+      "beforeSha256": "9595145566ba168de17a0058fbd7f42a52eeeec24bbc500f062aea658f520f97",
+      "afterSha256": "d0f76d9c31e2ef089bd6e1ec924694fb0de8ef6ea53d8d9d0332640e18cbec45",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "e641a1d632ec13fe",
+      "action": "approve_change",
+      "beforeSha256": "89cfe2b315b612000ec216906e0d103336ba23141d55e394656a46f0de6a796c",
+      "afterSha256": "2955a5cdaa034cf365e9d335b5c26d9ae11ab8d6748a4afed45e979bbd00f48e",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "e794f8db8572c2c3",
+      "action": "approve_change",
+      "beforeSha256": "1660e44e4e301e40a37438f52ca153bf9157809e3a7792de0760fa25ede3558f",
+      "afterSha256": "a8a3eb5ea5c6cd8016d1dc6bbc687c5a89e5905daff0eb7a4e56e591853d4d06",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "eac9187b3c5ede8c",
+      "action": "approve_change",
+      "beforeSha256": "af24447bf50b29ea3f49bf4a820f548999dfa0ece645b2c446a2e68968e86bce",
+      "afterSha256": "583b712c9cf586474f848d90cf5d340210e40b3242fce37b2abea137329f570b",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "f6416c5684500956",
+      "action": "approve_change",
+      "beforeSha256": "9e5eb6b25ea3a81ad6267b200fc710175872b2a902f6b465317e9638a86bcb77",
+      "afterSha256": "01bf57db02538f350b0e2b25b568b2e96a7e90c58bccfea9b67440f1005260d0",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "f65a2eb5afdfbd39",
+      "action": "approve_change",
+      "beforeSha256": "73e6a6849318f7cbb98095c7b13c0a5d8179b877e424b95078e94be6c9252eda",
+      "afterSha256": "53775f41c736cc5c0051748311cf110d0767d7b9f462b6cad2f9655e4a0e5129",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "f95d27af85bff614",
+      "action": "approve_change",
+      "beforeSha256": "ad8f98c8ad56a7b8998c59f2f3c1f60783cd884c5197780e6e0b88f3a50e3e53",
+      "afterSha256": "814ea0c6e95b9e81eb12fe44b7768dc3f753de2075935387c65a0dd20c9b16f6",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "f9ec900b36cb76d5",
+      "action": "approve_change",
+      "beforeSha256": "a57f7605e694a43014df818351419db2a1bfb663ea74f20f5c4c2aa1c9df2ce5",
+      "afterSha256": "60c1ba5b1465d3b1a0cb43b2ec1f77da43888ebddbfba3e195cd62108bd9ecf3",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "fbbb89dde75ae04a",
+      "action": "approve_change",
+      "beforeSha256": "202cafa67e6b324966bcf41609986185fd1fa12671b73b0655f8fe6dc2063ab9",
+      "afterSha256": "33710caf75833e4e1ea530f68d1f1a1080a020bd76021fc866d6baa247cdf917",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "fcb747587f32ffd5",
+      "action": "approve_change",
+      "beforeSha256": "c52e0e75f8287999be9e8f41f04d2a7e8b27a594eb20a1f39c8425ee2aebe041",
+      "afterSha256": "109c3622aaf48b68ad373df0b90549e505cf9c5be67052b5e38433872517a1ac",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "fe05962ada34bd84",
+      "action": "approve_change",
+      "beforeSha256": "b7183028344e9646102a6b5dbdb41f6c2ad5faef35eb6fe0a19e4be148c0ef94",
+      "afterSha256": "b6f060e12f5273e96ea8c124740d6d96c3960a34682f4656e4c92f9db020edb3",
+      "reason": "approved_identity_change"
+    },
+    {
+      "id": "ff675e7f93c288e1",
+      "action": "approve_change",
+      "beforeSha256": "551d5297e838e630ee47ea30f8bfa6739e589f4e6a7e302d854ac7e410005fbc",
+      "afterSha256": "1e3a2fb0b42e8590d44f18ee568d2fdf749994efdd30c61d972a4c046ae8d63f",
+      "reason": "approved_identity_change"
+    }
+  ],
+  "approvedIdentityChangesSha256": "3ac600c5972443f7eb4f85c4830a4eca189fe272d17f8546eb1401579d4c0d47"
 }

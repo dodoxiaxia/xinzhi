@@ -678,6 +678,35 @@ def _private_json(path, limit=1024 * 1024):
         raise SyncError('private_review_input_invalid_json') from None
 
 
+def verify_previous_manifest_continuity(previous_manifest, previous_snapshot_raw, retirements):
+    """Cross-period continuity of the retirement ledger against the previous approved manifest.
+
+    previous_manifest is the manifest that pins the currently approved snapshot;
+    previous_snapshot_raw its exact bytes. The next round must name that snapshot in
+    previousSnapshotSha256 (when it declares one) and carry every earlier tombstone:
+    cumulative retiredIds == previous cumulative retiredIds | newlyRetiredIds.
+    Returns the previous cumulative retired IDs.
+    """
+    if not isinstance(previous_manifest, dict) or type(previous_manifest.get('schemaVersion')) is not int:
+        raise SyncError('previous_manifest_schema')
+    version = previous_manifest['schemaVersion']
+    if version not in (1, 2):
+        raise SyncError('previous_manifest_schema')
+    digest = hashlib.sha256(previous_snapshot_raw).hexdigest()
+    if previous_manifest.get('snapshotSha256') != digest:
+        raise SyncError('previous_manifest_snapshot_mismatch')
+    prior = sorted(previous_manifest.get('retiredIds', [])) if version == 2 else []
+    plan = retirements or {'newlyRetiredIds': [], 'retiredIds': []}
+    declared = plan.get('previousSnapshotSha256')
+    if declared is not None and declared != digest:
+        raise SyncError('previous_snapshot_sha_mismatch')
+    newly = set(plan.get('newlyRetiredIds', []))
+    cumulative = set(plan.get('retiredIds', [])) | newly
+    if cumulative != set(prior) | newly:
+        raise SyncError('retired_ids_not_cumulative')
+    return prior
+
+
 def load_retirements(path):
     """Private reviewed retirement plan; absent means no new retirements."""
     if path is None:
@@ -755,6 +784,10 @@ def main(argv=None):
                         help='Reviewed public bibliographic decisions pinned to the source SHA')
     parser.add_argument('--retirements', type=Path,
                         help='Private reviewed retirement plan JSON; default: no new retirements')
+    parser.add_argument('--previous-manifest', type=Path,
+                        help='Previously approved manifest (default: editorial/public_library_snapshot_manifest.json)')
+    parser.add_argument('--previous-snapshot', type=Path,
+                        help='Previously approved snapshot (default: editorial/public_library_snapshot.json)')
     parser.add_argument('--identity-approvals', type=Path,
                         help='Private reviewed identity-change approvals JSON bound to before/after fingerprints')
     args = parser.parse_args(argv)
@@ -771,6 +804,15 @@ def main(argv=None):
             migrations, evidence = source_identity_migrations(old_rows, rows, previous['papers'])
             provenance['previousSourceCommit'] = args.previous_source_commit
         retirements = load_retirements(args.retirements)
+        manifest_path = args.previous_manifest or ROOT / 'editorial/public_library_snapshot_manifest.json'
+        snapshot_path = args.previous_snapshot or ROOT / 'editorial/public_library_snapshot.json'
+        if args.previous_manifest or manifest_path.exists():
+            try:
+                previous_manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                previous_snapshot_raw = snapshot_path.read_bytes()
+            except (OSError, ValueError):
+                raise SyncError('previous_manifest_unreadable') from None
+            verify_previous_manifest_continuity(previous_manifest, previous_snapshot_raw, retirements)
         approvals = load_identity_approvals(args.identity_approvals)
         data, report = stage_library(rows, previous, provenance, tree, lfs, source_final=args.source_final,
                                      identity_migrations=migrations, migration_evidence=evidence,
