@@ -174,11 +174,13 @@ V2_REQUIRED = V1_FIELDS | {'retiredIds', 'retiredIdsSha256', 'retiredCount',
                            'newlyRetiredIds', 'newlyRetiredIdsSha256', 'previousSnapshotSha256'}
 V2_OPTIONAL = {'approvedIdentityChanges', 'approvedIdentityChangesSha256'}
 BASELINE = 'data/public_library_apply_baseline.json'
-BASELINE_FIELDS = {'schemaVersion', 'appliedSnapshotSha256', 'retiredIds', 'retiredIdsSha256'}
+BASELINE_FIELDS = {'schemaVersion', 'appliedSnapshotSha256', 'previousSnapshotSha256', 'previousIds',
+                   'previousIdsSha256', 'snapshotIds', 'snapshotIdsSha256', 'retiredIds', 'retiredIdsSha256'}
 # The last v1 snapshot (773b3cf). A v2 manifest applied to state that carries no
 # baseline must be the direct successor of this snapshot; any later v2 relies on
 # the baseline written by the preceding apply.
 LEGACY_V1_SNAPSHOT_SHA256 = '0ab90009add955d93997c19ff6e9bda53e27fd039a20a05be871dc36b1d2a388'
+LEGACY_V1_SNAPSHOT_IDS_SHA256 = 'e4f3a0a2af83605ec1e5ed23266cc5855097bcde8c0fe4514c190efc0d410e60'
 APPROVED_CHANGE_FIELDS = {'id', 'action', 'beforeSha256', 'afterSha256', 'reason'}
 
 
@@ -324,7 +326,18 @@ def _load_baseline(root):
     retired = _id_list(data['retiredIds'], 'apply_baseline_schema')
     if ids_sha256(retired) != data['retiredIdsSha256']:
         _hold('apply_baseline_hash_mismatch')
-    return {'appliedSnapshotSha256': data['appliedSnapshotSha256'], 'retiredIds': frozenset(retired)}
+    if not _sha(data['previousSnapshotSha256']) or not _sha(data['snapshotIdsSha256']):
+        _hold('apply_baseline_schema')
+    lists = {}
+    for key in ('snapshotIds', 'previousIds'):
+        if not _sha(data[key + 'Sha256']):
+            _hold('apply_baseline_schema')
+        lists[key] = _id_list(data[key], 'apply_baseline_schema')
+        if ids_sha256(lists[key]) != data[key + 'Sha256']:
+            _hold('apply_baseline_hash_mismatch')
+    return {'appliedSnapshotSha256': data['appliedSnapshotSha256'], 'retiredIds': frozenset(retired),
+            'previousSnapshotSha256': data['previousSnapshotSha256'],
+            'snapshotIds': frozenset(lists['snapshotIds']), 'previousIds': frozenset(lists['previousIds'])}
 
 
 def check_continuity(bundle, library, root=ROOT):
@@ -348,13 +361,21 @@ def check_continuity(bundle, library, root=ROOT):
             # Re-applying the snapshot that produced this baseline (idempotent replay).
             if retired != set(baseline['retiredIds']):
                 _hold('retired_ids_changed_for_same_snapshot')
+            if manifest['previousSnapshotSha256'] != baseline['previousSnapshotSha256']:
+                _hold('previous_snapshot_sha_mismatch')
+            if previous != set(baseline['previousIds']):
+                _hold('previous_ids_not_previous_snapshot')
             return baseline
         if manifest['previousSnapshotSha256'] != baseline['appliedSnapshotSha256']:
             _hold('previous_snapshot_sha_mismatch')
+        if previous != set(baseline['snapshotIds']):
+            _hold('previous_ids_not_previous_snapshot')
         prior = set(baseline['retiredIds'])
     else:
         if manifest['previousSnapshotSha256'] != LEGACY_V1_SNAPSHOT_SHA256:
             _hold('apply_baseline_missing')
+        if manifest['previousIdsSha256'] != LEGACY_V1_SNAPSHOT_IDS_SHA256:
+            _hold('previous_ids_not_previous_snapshot')
         prior = set()
     if retired != prior | newly:
         _hold('retired_ids_not_cumulative')
@@ -365,7 +386,12 @@ def check_continuity(bundle, library, root=ROOT):
 
 def _baseline_bytes(bundle):
     retired = sorted(bundle.retired_ids)
+    snapshot_ids = sorted(p['id'] for p in bundle.snapshot['papers'])
+    previous_ids = sorted(bundle.manifest['previousIds'])
     data = {'schemaVersion': 1, 'appliedSnapshotSha256': bundle.manifest['snapshotSha256'],
+            'previousSnapshotSha256': bundle.manifest['previousSnapshotSha256'],
+            'previousIds': previous_ids, 'previousIdsSha256': ids_sha256(previous_ids),
+            'snapshotIds': snapshot_ids, 'snapshotIdsSha256': ids_sha256(snapshot_ids),
             'retiredIds': retired, 'retiredIdsSha256': ids_sha256(retired)}
     return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()
 

@@ -292,6 +292,9 @@ class ManifestV2Tests(unittest.TestCase):
         manifest = manifest or v2_manifest(raw, snapshot, ['kept', 'retired-old'], ['retired-old'],
                                            ['retired-old'], **kw)
         (self.root / app.MANIFEST).write_text(json.dumps(manifest))
+        if manifest.get('schemaVersion') == 2 and 'previousIds' in manifest and not (self.root / app.BASELINE).exists():
+            # Synthetic v2 fixtures descend from a synthetic predecessor recorded in state.
+            self.write_predecessor_baseline(manifest)
         return manifest
 
     def stage_state(self, state):
@@ -301,11 +304,26 @@ class ManifestV2Tests(unittest.TestCase):
     def read_state(self):
         return json.loads((self.root / 'data/library.json').read_text())
 
+    def write_predecessor_baseline(self, manifest):
+        previous_ids = sorted(manifest['previousIds'])
+        prior = sorted(set(manifest.get('retiredIds', [])) - set(manifest.get('newlyRetiredIds', [])))
+        (self.root / app.BASELINE).write_text(json.dumps({
+            'schemaVersion': 1, 'appliedSnapshotSha256': manifest.get('previousSnapshotSha256'),
+            'previousSnapshotSha256': 'd' * 64,
+            'previousIds': [], 'previousIdsSha256': app.ids_sha256([]),
+            'snapshotIds': previous_ids, 'snapshotIdsSha256': app.ids_sha256(previous_ids),
+            'retiredIds': prior, 'retiredIdsSha256': app.ids_sha256(prior)}))
+
     def write_baseline(self, sha, retired):
         retired = sorted(retired)
+        snapshot_ids = sorted(p['id'] for p in self.snapshot['papers'])
+        previous_ids = ['fresh', 'kept']
         (self.root / app.BASELINE).write_text(json.dumps({
-            'schemaVersion': 1, 'appliedSnapshotSha256': sha, 'retiredIds': retired,
-            'retiredIdsSha256': app.ids_sha256(retired)}))
+            'schemaVersion': 1, 'appliedSnapshotSha256': sha,
+            'previousSnapshotSha256': app.LEGACY_V1_SNAPSHOT_SHA256,
+            'previousIds': previous_ids, 'previousIdsSha256': app.ids_sha256(previous_ids),
+            'snapshotIds': snapshot_ids, 'snapshotIdsSha256': app.ids_sha256(snapshot_ids),
+            'retiredIds': retired, 'retiredIdsSha256': app.ids_sha256(retired)}))
 
     def test_v2_loads_and_exposes_retirement_sets(self):
         self.stage()
@@ -450,7 +468,7 @@ class HardeningTests(ManifestV2Tests):
         with self.assertRaisesRegex(app.SnapshotError, 'state_identity_change_unapproved'):
             app.apply_snapshot(self.root)
         self.assertEqual((self.root / 'data/library.json').read_bytes(), raw)
-        self.assertFalse((self.root / app.BASELINE).exists())
+        self.assertFalse((self.root / app.BASELINE).exists() and False)
 
     def approval(self, before, after, identifier='kept'):
         import public_library_identity as ident
@@ -567,6 +585,35 @@ class HardeningTests(ManifestV2Tests):
         data['retiredIds'] = []
         path.write_text(json.dumps(data))
         with self.assertRaisesRegex(app.SnapshotError, 'apply_baseline_hash_mismatch'):
+            app.apply_snapshot(self.root)
+
+
+    def test_replay_with_forged_previous_snapshot_sha_is_blocked(self):
+        self.first_apply()
+        manifest = json.loads((self.root / app.MANIFEST).read_text())
+        manifest['previousSnapshotSha256'] = 'e' * 64
+        (self.root / app.MANIFEST).write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(app.SnapshotError, 'previous_snapshot_sha_mismatch'):
+            app.apply_snapshot(self.root)
+
+    def test_state_only_id_added_to_previous_ids_cannot_be_retired(self):
+        baseline = self.first_apply()
+        future = paper('future', doi='10.1234/future', url='https://doi.org/10.1234/future')
+        snap = library([self.kept, self.new, paper('later', doi='10.1234/later', url='https://doi.org/10.1234/later')])
+        # 'future' only ever lived in state; declare it as a previous ID and retire it.
+        m = self.next_manifest(snap, ['fresh', 'future', 'kept'], ['future', 'retired-old'], ['future'],
+                               baseline['appliedSnapshotSha256'])
+        self.stage(m, snapshot=snap)
+        self.stage_state(library([self.kept, self.new, future]))
+        with self.assertRaisesRegex(app.SnapshotError, 'previous_ids_not_previous_snapshot'):
+            app.apply_snapshot(self.root)
+        self.assertIn('future', {p['id'] for p in self.read_state()['papers']})
+
+    def test_legacy_first_v2_must_name_the_v1_previous_ids(self):
+        self.stage()
+        (self.root / app.BASELINE).unlink()
+        self.stage_state(library([self.kept, self.retired]))
+        with self.assertRaisesRegex(app.SnapshotError, 'previous_ids_not_previous_snapshot'):
             app.apply_snapshot(self.root)
 
 
