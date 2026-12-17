@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from build_data import clean, classify
+import public_library_identity as identity
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_PATH = '文献索引/文献索引.csv'
@@ -328,17 +329,50 @@ def source_identity_migrations(previous_rows, final_rows, previous_public):
     return migrations, [evidence[key] for key in sorted(evidence)]
 
 
+def retained_bibliography(paper):
+    """Keep an already schema-valid published bibliography byte-for-byte on HOLD.
+
+    Falls back to previous_bibliography() for legacy records whose fields are not
+    canonical public values, so a HOLD never introduces its own changes.
+    """
+    keys = ('title', 'journal', 'doi', 'pmid', 'date', 'datePrecision', 'dateBasis')
+    if all(isinstance(paper.get(k), str) for k in keys):
+        try:
+            canonical = (public_text(paper['title']) == paper['title'] and bool(paper['title'])
+                         and public_text(paper['journal']) == paper['journal']
+                         and normalize_doi(paper['doi']) == paper['doi']
+                         and normalize_pmid(paper['pmid']) == paper['pmid'])
+        except SyncError:
+            canonical = False
+        if canonical:
+            return {k: paper[k] for k in keys}
+    return previous_bibliography(paper)
+
+
 def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, source_final=False,
-                  identity_migrations=None, migration_evidence=None, adjudications=None):
-    """Strict row whitelist, DOI/PMID dedup, stable public IDs and no silent deletion."""
+                  identity_migrations=None, migration_evidence=None, adjudications=None,
+                  quality_policy=None, identity_approvals=None, retirements=None):
+    """Strict row whitelist, DOI/PMID dedup, stable public IDs and no silent deletion.
+
+    Existing public IDs pass an identity gate before a candidate bibliography is
+    adopted; unresolved substantive changes keep the published bibliography.
+    Previously published IDs may disappear only through an explicit retirement plan.
+    """
     if not isinstance(previous, dict) or not isinstance(previous.get('papers'), list):
         raise SyncError('previous_library_required')
     if type(source_final) is not bool:
         raise SyncError('invalid_source_final_status')
     identity_migrations = identity_migrations or {}
     adjudications = adjudications or {}
+    identity_approvals = identity_approvals or {}
+    retirements = retirements or {'newlyRetiredIds': [], 'retiredIds': [], 'priorRetiredIds': [],
+                                  'reasons': {}, 'successors': {}, 'previousSnapshotSha256': None,
+                                  'sourceCommit': None}
     if identity_migrations and not source_final:
         raise SyncError('source_migrations_require_final_confirmation')
+    if retirements.get('sourceCommit') and provenance.get('sourceCommit') \
+            and retirements['sourceCommit'] != provenance['sourceCommit']:
+        raise SyncError('retirement_source_commit_mismatch')
     old = previous['papers']
     identities, titles, old_ids = {}, collections.defaultdict(list), {}
     for paper in old:
@@ -354,6 +388,13 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
                     raise SyncError('previous_library_duplicate_identity')
                 identities[key] = paper
         titles[title_key(paper.get('title', ''), paper.get('journal', ''))].append(paper)
+    newly_retired = set(retirements['newlyRetiredIds'])
+    cumulative_retired = set(retirements['retiredIds'])
+    prior_retired = cumulative_retired - newly_retired
+    if quality_policy is None:
+        # Direct callers get the reviewed pins too; pass {} only to disable pins deliberately.
+        quality_policy = _quality_policy()
+    registry = identity.build_identity_registry(old, quality_policy, retired_ids=cumulative_retired)
     groups = collections.defaultdict(list)
     doi_by_pmid = {}
     for row in rows:
@@ -379,8 +420,6 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
         groups[key].append({'title': title, 'journal': journal, 'doi': doi, 'pmid': pmid,
                             'date': date, 'datePrecision': precision, 'dateBasis': basis,
                             '_row': row_number})
-    papers, matched_ids, used_ids = [], set(), set()
-    metadata_conflicts, corrections, pmids = [], [], {}
     source_dois = {p['doi'] for copies in groups.values() for p in copies if p['doi']}
     source_pmids = {p['pmid'] for copies in groups.values() for p in copies if p['pmid']}
     public_title_identities = collections.defaultdict(set)
@@ -388,6 +427,9 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
         for p in copies:
             if p['doi'] or p['pmid']:
                 public_title_identities[title_key(p['title'], p['journal'])].add((p['doi'], p['pmid']))
+
+    # Phase 1: resolve every source group to a candidate record and a provisional match.
+    entries = []
     for key, copies in sorted(groups.items()):
         if len({p['pmid'] for p in copies if p['pmid']}) > 1:
             raise SyncError('duplicate_identity_conflict')
@@ -412,20 +454,21 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
             record.update(official)
             metadata_status = 'official_bibliography_checked'
             evidence = decision['evidence']
-        match = identities.get('doi:' + record['doi']) if record['doi'] else None
+        match, method = identities.get('doi:' + record['doi']) if record['doi'] else None, 'doi'
         migrated_id = identity_migrations.get(key)
         if migrated_id:
             if migrated_id not in old_ids or (match and match['id'] != migrated_id):
                 raise SyncError('source_migration_identity_conflict')
-            match = old_ids[migrated_id]
+            match, method = old_ids[migrated_id], 'migration'
         pmid_match = identities.get('pmid:' + record['pmid']) if record['pmid'] else None
         if match and pmid_match and match['id'] != pmid_match['id']:
             raise SyncError('previous_library_identity_conflict')
-        match = match or pmid_match
+        if not match and pmid_match:
+            match, method = pmid_match, 'pmid'
         if match is None and key.startswith('sha:'):
             # Legacy public IDs hashed the source checksum. Use that relationship
             # only to retain an ID already published; never emit a new private hash.
-            match = old_ids.get(hashlib.sha256(key[4:].encode()).hexdigest()[:16])
+            match, method = old_ids.get(hashlib.sha256(key[4:].encode()).hexdigest()[:16]), 'sha'
         fallback = titles.get(title_key(record['title'], record['journal']), [])
         if match is None and len(fallback) == 1:
             candidate = fallback[0]
@@ -436,7 +479,66 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
             doi_claimed = old_doi and old_doi != record['doi'] and old_doi in source_dois
             pmid_claimed = old_pmid and old_pmid != record['pmid'] and old_pmid in source_pmids
             if not doi_claimed and not pmid_claimed:
-                match = candidate
+                match, method = candidate, 'title'
+        entries.append({'key': key, 'copies': copies, 'record': record, 'decision': decision,
+                        'held_rows': held_rows, 'evidence': evidence, 'conflict': conflict,
+                        'metadata_status': metadata_status, 'match': match,
+                        'method': method if match else None, 'quarantined': None})
+
+    # Phase 2: reviewed reserved DOIs (quality-corrected identities) claim their historical ID
+    # before any new ID is generated, independent of group order.
+    identity_reassignments = []
+    by_match = collections.defaultdict(list)
+    for entry in entries:
+        if entry['match']:
+            by_match[entry['match']['id']].append(entry)
+    for entry in entries:
+        doi = entry['record']['doi']
+        owner = identity.reserved_owner(registry, doi) if doi else None
+        if not owner or owner not in old_ids or owner in newly_retired:
+            continue
+        if entry['match'] and entry['match']['id'] == owner:
+            continue
+        if entry['match'] and identity.doi_relationship(registry, doi, entry['match']['id']) != identity.MISBOUND:
+            identity_reassignments.append({'id': owner, 'status': 'reserved_doi_matched_other_published_id',
+                                           'otherId': entry['match']['id']})
+            continue
+        displaced = entry['match']
+        for other in by_match.get(owner, []):
+            if other is entry:
+                continue
+            relation = identity.doi_relationship(registry, other['record']['doi'], owner)
+            other_verdict = identity.classify_identity_change(old_ids[owner], other['record'], registry,
+                                                              identifier=owner)
+            if relation == identity.MISBOUND or other_verdict['action'] == 'hold':
+                other['match'], other['method'] = None, None
+                other['quarantined'] = {'id': owner, 'status': 'quarantined_misbound_source_record',
+                                        'doi': other['record']['doi'], 'title': other['record']['title']}
+            else:
+                identity_reassignments.append({'id': owner, 'status': 'reserved_doi_conflicts_with_other_match'})
+                displaced = 'conflict'
+                break
+        if displaced == 'conflict':
+            continue
+        if displaced is not None:
+            identity_reassignments.append({'id': displaced['id'], 'status': 'source_row_released_reserved_doi_owner',
+                                           'reservedFor': owner})
+        entry['match'], entry['method'] = old_ids[owner], 'reserved'
+        by_match[owner] = [entry]
+        identity_reassignments.append({'id': owner, 'status': 'reserved_corrected_doi_reuses_historical_id',
+                                       'doi': doi})
+
+    # Phase 3: identity gate and emission.
+    papers, matched_ids, used_ids = [], set(), set()
+    metadata_conflicts, corrections, pmids = [], [], {}
+    identity_holds, enrichments, reviewed_changes, quarantined = [], [], [], []
+    for entry in entries:
+        key, copies, record = entry['key'], entry['copies'], entry['record']
+        decision, held_rows, evidence = entry['decision'], entry['held_rows'], entry['evidence']
+        conflict, metadata_status, match = entry['conflict'], entry['metadata_status'], entry['match']
+        if entry['quarantined']:
+            quarantined.append(entry['quarantined'])
+            continue
         public_key = ('doi:' + record['doi'] if record['doi'] else 'pmid:' + record['pmid'] if record['pmid']
                       else 'title:' + title_key(record['title'], record['journal']))
         identifier = match.get('id') if match else hashlib.sha256(public_key.encode()).hexdigest()[:16]
@@ -453,8 +555,30 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
                                            'reason': decision['reason'] if decision else 'unreviewed_source_metadata_conflict',
                                            'evidence': evidence})
                 continue
-            record = previous_bibliography(match)
+            record = retained_bibliography(match)
             metadata_status = 'hold_bibliography_review'
+        identity_hold = False
+        proposed_doi = record['doi']
+        if match:
+            reviewed = entry['method'] == 'migration' or bool(decision and decision['action'] == 'official')
+            verdict = identity.classify_identity_change(
+                match, record, registry, match_method=entry['method'],
+                approval=identity_approvals.get(match['id']), reviewed=reviewed and not hold,
+                identifier=match['id'])
+            audit = dict(verdict['audit'], matchMethod=entry['method'],
+                         pinnedRules=identity.pinned_rules(registry, match['id']))
+            if verdict['action'] == 'reject':
+                raise SyncError(verdict['code'])
+            if verdict['action'] == 'hold':
+                identity_holds.append(audit)
+                if not hold:
+                    record = retained_bibliography(match)
+                    metadata_status = 'hold_bibliography_review'
+                hold, identity_hold = True, True
+            elif verdict['action'] == 'approved_change':
+                reviewed_changes.append(audit)
+            elif verdict['action'] == 'enrichment':
+                enrichments.append(audit)
         used_ids.add(identifier)
         if record['pmid']:
             if record['pmid'] in pmids:
@@ -463,7 +587,10 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
         if match:
             matched_ids.add(match['id'])
             before = normalize_doi(match.get('doi', ''))
-            if before != record['doi']:
+            # A held DOI correction is still reported for review; the published DOI is kept.
+            if before != proposed_doi:
+                corrections.append({'id': identifier, 'oldDoi': before, 'newDoi': proposed_doi})
+            elif before != record['doi']:
                 corrections.append({'id': identifier, 'oldDoi': before, 'newDoi': record['doi']})
         if conflict or decision:
             metadata_conflicts.append({'doi': record['doi'], 'copies': len(copies),
@@ -471,6 +598,13 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
                                        'heldSourceRows': held_rows,
                                        'reason': decision['reason'] if decision else 'unreviewed_source_metadata_conflict',
                                        'evidence': evidence})
+        elif identity_hold:
+            metadata_conflicts.append({'doi': record['doi'], 'copies': len(copies),
+                                       'status': 'hold_previous_public_record',
+                                       'heldSourceRows': [{'row': p['_row'], 'title': p['title'],
+                                                           'journal': p['journal'],
+                                                           'status': 'hold_identity_change'} for p in copies],
+                                       'reason': 'published_identity_change_requires_review', 'evidence': []})
         record.update(id=identifier, url='https://doi.org/' + quote(record['doi'], safe='/():;') if record['doi'] else
                       'https://pubmed.ncbi.nlm.nih.gov/' + record['pmid'] + '/' if record['pmid'] else '',
                       ingestedAt=None, metadataStatus=metadata_status, fulltextStatus='not_verified',
@@ -481,8 +615,20 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
         if set(record) != PUBLIC_FIELDS:
             raise SyncError('public_field_allowlist')
         papers.append(record)
-    if any(p.get('id') not in matched_ids for p in old):
+    unmatched = {p['id'] for p in old} - matched_ids
+    if unmatched - newly_retired:
         raise SyncError('previous_public_records_unmatched')
+    if newly_retired - unmatched:
+        raise SyncError('retirement_not_unmatched')
+    if newly_retired & used_ids:
+        raise SyncError('retired_id_reused')
+    if prior_retired & used_ids:
+        raise SyncError('retired_id_resurrected')
+    if cumulative_retired & (used_ids - matched_ids):
+        # A new public ID must never be generated onto a tombstoned identifier.
+        raise SyncError('retired_id_reused' if cumulative_retired & (used_ids - matched_ids) & newly_retired
+                        else 'retired_id_resurrected')
+    graph_problems = identity.validate_identity_graph(papers, registry, retired_ids=cumulative_retired)
     papers.sort(key=lambda p: (p['date'], p['id']), reverse=True)
     generated_at = generated_at or datetime.datetime.now(datetime.timezone.utc).isoformat()
     if papers == old:
@@ -491,13 +637,25 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
     data = {'generatedAt': generated_at, 'papers': papers, 'feeds': feeds,
             'stats': {'papers': len(papers), 'journalLabels': len({p['journal'] for p in papers}),
                       'feedCount': len(feeds), 'enabledFeeds': sum(f.get('enabled') is True for f in feeds)}}
+    unresolved = [p for p in graph_problems]
     report = {**provenance, 'sourceRows': len(rows), 'sourceChecksumCounts': dict(checksum_counts),
               'publicPapersBefore': len(old), 'publicPapersAfter': len(papers), 'matchedExisting': len(matched_ids),
-              'added': len(papers) - len(matched_ids), 'removed': 0, 'identifierCorrections': corrections,
+              'added': len(papers) - len(matched_ids), 'removed': len(newly_retired), 'identifierCorrections': corrections,
               'sourceMetadataConflicts': metadata_conflicts, 'pdfAudit': pdf_audit(rows, tree, lfs),
               'sourceIdentityMigrations': migration_evidence or [],
-              'requiresPublicMetadataReview': bool(corrections or migration_evidence) or any(c['status'].startswith('hold_') or c['heldSourceRows']
-                                                 for c in metadata_conflicts),
+              'retiredIds': sorted(cumulative_retired), 'newlyRetiredIds': sorted(newly_retired),
+              'retirementReasons': {k: retirements['reasons'][k] for k in sorted(retirements['reasons'])},
+              'retirementSuccessors': {k: retirements['successors'][k] for k in sorted(retirements['successors'])},
+              'identityHolds': sorted(identity_holds, key=lambda a: a['id']),
+              'identityEnrichments': sorted(enrichments, key=lambda a: a['id']),
+              'reviewedIdentityChanges': sorted(reviewed_changes, key=lambda a: a['id']),
+              'identityReassignments': identity_reassignments,
+              'quarantinedSourceRecords': quarantined,
+              'unresolvedIdentityConflicts': unresolved,
+              'requiresPublicMetadataReview': bool(corrections or migration_evidence or identity_holds
+                                                   or quarantined or unresolved or newly_retired)
+                                             or any(c['status'].startswith('hold_') or c['heldSourceRows']
+                                                    for c in metadata_conflicts),
               'heldSourceRows': sum(len(c['heldSourceRows']) for c in metadata_conflicts),
               'sameTitleDistinctIdentifiers': [
                   {'dois': sorted({doi for doi, _ in identities if doi}),
@@ -505,7 +663,68 @@ def stage_library(rows, previous, provenance, tree, lfs, generated_at=None, sour
                   for _, identities in sorted(public_title_identities.items()) if len(identities) > 1],
               'ingestedAtKnown': 0, 'publicFulltextAvailable': 0, 'published': False,
               'sourceIsFinal': source_final, 'requiresFinalSourceRevalidation': not source_final}
+    report['promotionEligible'] = bool(source_final) and not report['requiresPublicMetadataReview']
     return data, report
+
+
+
+def _private_json(path, limit=1024 * 1024):
+    raw = Path(path).read_bytes()
+    if len(raw) > limit:
+        raise SyncError('private_review_input_too_large')
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise SyncError('private_review_input_invalid_json') from None
+
+
+def verify_previous_manifest_continuity(previous_manifest, previous_snapshot_raw, retirements):
+    """Cross-period continuity of the retirement ledger against the previous approved manifest.
+
+    previous_manifest is the manifest that pins the currently approved snapshot;
+    previous_snapshot_raw its exact bytes. The next round must name that snapshot in
+    previousSnapshotSha256 (when it declares one) and carry every earlier tombstone:
+    cumulative retiredIds == previous cumulative retiredIds | newlyRetiredIds.
+    Returns the previous cumulative retired IDs.
+    """
+    if not isinstance(previous_manifest, dict) or type(previous_manifest.get('schemaVersion')) is not int:
+        raise SyncError('previous_manifest_schema')
+    version = previous_manifest['schemaVersion']
+    if version not in (1, 2):
+        raise SyncError('previous_manifest_schema')
+    digest = hashlib.sha256(previous_snapshot_raw).hexdigest()
+    if previous_manifest.get('snapshotSha256') != digest:
+        raise SyncError('previous_manifest_snapshot_mismatch')
+    prior = sorted(previous_manifest.get('retiredIds', [])) if version == 2 else []
+    plan = retirements or {'newlyRetiredIds': [], 'retiredIds': []}
+    declared = plan.get('previousSnapshotSha256')
+    if declared is not None and declared != digest:
+        raise SyncError('previous_snapshot_sha_mismatch')
+    newly = set(plan.get('newlyRetiredIds', []))
+    cumulative = set(plan.get('retiredIds', [])) | newly
+    if cumulative != set(prior) | newly:
+        raise SyncError('retired_ids_not_cumulative')
+    return prior
+
+
+def load_retirements(path):
+    """Private reviewed retirement plan; absent means no new retirements."""
+    if path is None:
+        return None
+    try:
+        return identity.load_retirements(_private_json(path))
+    except identity.IdentityError as error:
+        raise SyncError(str(error)) from None
+
+
+def load_identity_approvals(path):
+    """Private per-ID approvals bound to exact before/after identity fingerprints."""
+    if path is None:
+        return None
+    try:
+        return identity.load_identity_approvals(_private_json(path))
+    except identity.IdentityError as error:
+        raise SyncError(str(error)) from None
 
 
 def write_candidate(data, report, root=ROOT):
@@ -547,6 +766,13 @@ def write_candidate(data, report, root=ROOT):
             temporary.unlink(missing_ok=True)
 
 
+
+def _quality_policy():
+    """Inject reviewed quality pins lazily; quality imports apply, which imports sync."""
+    from public_library_quality import quality_policy
+    return quality_policy()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
@@ -556,6 +782,14 @@ def main(argv=None):
     parser.add_argument('--previous-source-commit', help='Explicit old source SHA for index-identity continuity; requires --source-final')
     parser.add_argument('--adjudications', type=Path, default=ADJUDICATION_PATH,
                         help='Reviewed public bibliographic decisions pinned to the source SHA')
+    parser.add_argument('--retirements', type=Path,
+                        help='Private reviewed retirement plan JSON; default: no new retirements')
+    parser.add_argument('--previous-manifest', type=Path,
+                        help='Previously approved manifest (default: editorial/public_library_snapshot_manifest.json)')
+    parser.add_argument('--previous-snapshot', type=Path,
+                        help='Previously approved snapshot (default: editorial/public_library_snapshot.json)')
+    parser.add_argument('--identity-approvals', type=Path,
+                        help='Private reviewed identity-change approvals JSON bound to before/after fingerprints')
     args = parser.parse_args(argv)
     try:
         previous = json.loads(args.previous_library.read_text(encoding='utf-8'))
@@ -569,9 +803,21 @@ def main(argv=None):
             old_rows, _, _, _ = load_source(args.source, args.previous_source_commit)
             migrations, evidence = source_identity_migrations(old_rows, rows, previous['papers'])
             provenance['previousSourceCommit'] = args.previous_source_commit
+        retirements = load_retirements(args.retirements)
+        manifest_path = args.previous_manifest or ROOT / 'editorial/public_library_snapshot_manifest.json'
+        snapshot_path = args.previous_snapshot or ROOT / 'editorial/public_library_snapshot.json'
+        if args.previous_manifest or manifest_path.exists():
+            try:
+                previous_manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                previous_snapshot_raw = snapshot_path.read_bytes()
+            except (OSError, ValueError):
+                raise SyncError('previous_manifest_unreadable') from None
+            verify_previous_manifest_continuity(previous_manifest, previous_snapshot_raw, retirements)
+        approvals = load_identity_approvals(args.identity_approvals)
         data, report = stage_library(rows, previous, provenance, tree, lfs, source_final=args.source_final,
                                      identity_migrations=migrations, migration_evidence=evidence,
-                                     adjudications=decisions)
+                                     adjudications=decisions, quality_policy=_quality_policy(),
+                                     identity_approvals=approvals, retirements=retirements)
         write_candidate(data, report)
     except SyncError as error:
         print(json.dumps({'error': str(error)}), file=sys.stderr)

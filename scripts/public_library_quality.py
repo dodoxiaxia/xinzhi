@@ -140,6 +140,24 @@ DOI_REVIEW = {
 }
 
 
+def quality_policy():
+    """Read-only copy of the reviewed pin tables for the shared identity layer.
+
+    Injected by callers (sync CLI) so public_library_identity never imports this module.
+    """
+    import copy
+    return {
+        'navigation': copy.deepcopy(NAVIGATION),
+        'agentic': {'ids': tuple(AGENTIC_IDS), 'doi': AGENTIC_DOI, 'title': AGENTIC_TITLE,
+                    'fragment': AGENTIC_FRAGMENT, 'oldDois': dict(AGENTIC_OLD_DOIS), 'pmid': '41966941'},
+        'duplicates': copy.deepcopy(DUPLICATES),
+        'pdfBindingHolds': dict(PDF_BINDING_HOLDS),
+        'doiReview': copy.deepcopy(DOI_REVIEW),
+        'topicHides': dict(TOPIC_HIDES),
+        'onlineCorrections': dict(ONLINE_CORRECTIONS),
+    }
+
+
 def _hold(code):
     raise ValueError('public_library_quality_hold:' + code)
 

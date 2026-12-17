@@ -14,13 +14,14 @@ import build_public as builder
 import public_library_quality as quality
 from package_release import public_payloads
 from test_release_build import synthetic_root
+from public_library_test_fixture import doi_review_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def originals():
-    papers = json.loads((ROOT / 'editorial/public_library_snapshot.json').read_text())['papers']
-    return [p for p in papers if p['id'] in quality.DOI_REVIEW]
+    """Frozen historical DOI_REVIEW bibliography, independent of later retirements."""
+    return doi_review_fixture()
 
 
 class DoiReviewTests(unittest.TestCase):
@@ -197,7 +198,13 @@ class ReviewBuildTests(unittest.TestCase):
                 builder.main()
             bundle = bundle_text(root / "public")
             library, _ = json.JSONDecoder().raw_decode(bundle.split('window.LIBRARY=', 1)[1])
-            self.assertEqual(len(library['papers']), 1167)
+            source = json.loads((ROOT / 'editorial/public_library_snapshot.json').read_text())['papers']
+            projected, audit = quality.project_public_library(source)
+            self.assertEqual(len(library['papers']), len(projected))
+            self.assertEqual({p['id'] for p in library['papers']}, {p['id'] for p in projected})
+            source_ids = {p['id'] for p in source}
+            manifest = json.loads((ROOT / 'editorial/public_library_snapshot_manifest.json').read_text())
+            self.assertTrue(source_ids.isdisjoint(set(manifest.get('retiredIds', []))))
             worker = (root / 'public/_worker.js').read_text()
             for identifier in quality.DOI_REVIEW:
                 self.assertNotIn(identifier, worker)

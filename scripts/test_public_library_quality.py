@@ -13,12 +13,23 @@ import build_public as builder
 import public_library_quality as quality
 from package_release import public_payloads
 from test_release_build import synthetic_root
+from public_library_test_fixture import quality_regression_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def snapshot():
+    """Frozen historical bibliography of reviewed pin targets (independent of the live snapshot)."""
+    return quality_regression_fixture()
+
+
+def repository_snapshot():
     return json.loads((ROOT / 'editorial/public_library_snapshot.json').read_text())['papers']
+
+
+def repository_retired():
+    manifest = json.loads((ROOT / 'editorial/public_library_snapshot_manifest.json').read_text())
+    return set(manifest.get('retiredIds', []))
 
 
 class QualityTests(unittest.TestCase):
@@ -36,8 +47,8 @@ class QualityTests(unittest.TestCase):
                 self.assertTrue(set(entry['record']) <= quality.AUDIT_FIELDS)
         no_identity_before = {p['id'] for p in raw if not p['doi'] and not p['url']}
         no_identity_after = {p['id'] for p in projected if not p['doi'] and not p['url']}
-        self.assertEqual(len(no_identity_before), 220)  # 245 before 25 DOI-less records received verified DOIs
-        self.assertEqual(len(no_identity_after), 194)
+        self.assertEqual(audit['withoutDoiOrUrlBefore'], len(no_identity_before))
+        self.assertEqual(audit['withoutDoiOrUrlAfter'], len(no_identity_after))
         self.assertEqual(no_identity_after,
                          (no_identity_before - quality.NAVIGATION.keys() - quality.DUPLICATES.keys()
                           - quality.TOPIC_HIDES.keys()) | {'a97bbb0a11844693', '814b860e19382e2f'})
@@ -86,7 +97,7 @@ class QualityTests(unittest.TestCase):
             with self.subTest(duplicate=duplicate):
                 self.assertIn(canonical, shown)                  # original stays listed
                 self.assertNotIn(duplicate, shown)               # duplicate is not shown
-                self.assertIn(duplicate, in_snapshot)            # snapshot record is not deleted
+                self.assertIn(duplicate, in_snapshot)            # fixture record is not deleted
                 self.assertEqual(in_snapshot[duplicate]['title'], title)
                 self.assertEqual(aliases[duplicate]['canonicalId'], canonical)
                 self.assertEqual(aliases[duplicate]['status'], 'public_bibliographic_duplicate')
@@ -148,9 +159,13 @@ class QualityTests(unittest.TestCase):
         second, _ = quality.project_public_library(first)
         self.assertEqual(first, reversed_result)
         self.assertEqual(first, second)
-        self.assertEqual((audit['inputCount'], audit['outputCount']), (1268, 1167))
-        self.assertEqual((len(audit['quarantined']), len(audit['aliases']), len(audit['corrections'])), (3, 7, 4))
-        self.assertEqual(len(audit['topicHides']), 91)
+        input_ids = {p['id'] for p in raw}
+        excluded = ({q['record']['id'] for q in audit['quarantined']} | {a['record']['id'] for a in audit['aliases']}
+                    | {t['record']['id'] for t in audit['topicHides']})
+        self.assertEqual((audit['inputCount'], audit['outputCount']), (len(raw), len(first)))
+        self.assertEqual({p['id'] for p in first}, input_ids - excluded)
+        self.assertEqual(len(audit['quarantined']), len(quality.NAVIGATION.keys() & input_ids))
+        self.assertEqual(len(audit['topicHides']), len(quality.TOPIC_HIDES.keys() & input_ids))
         self.assertEqual(audit['privatePdfBodiesRead'], 0)
 
     def test_changed_target_identity_holds_instead_of_deleting_or_rebinding(self):
@@ -212,11 +227,15 @@ class QualityTests(unittest.TestCase):
                 builder.main()
             bundle = bundle_text(root / "public")
             library, _ = json.JSONDecoder().raw_decode(bundle.split('window.LIBRARY=', 1)[1])
-            self.assertEqual(len(library['papers']), 1167)
-            self.assertEqual(json.loads((root / 'docs/public-manifest.json').read_text())['counts']['library'], 1167)
+            projected, expected_audit = quality.project_public_library(repository_snapshot())
+            self.assertEqual(len(library['papers']), len(projected))
+            self.assertEqual({p['id'] for p in library['papers']}, {p['id'] for p in projected})
+            self.assertEqual(json.loads((root / 'docs/public-manifest.json').read_text())['counts']['library'],
+                             len(projected))
             audit = json.loads((root / 'docs/public-library-quality-audit.json').read_text())
-            self.assertEqual(len(audit['quarantined']), 3)
-            self.assertEqual(len(audit['topicHides']), 91)
+            self.assertEqual(len(audit['quarantined']), len(expected_audit['quarantined']))
+            self.assertEqual(len(audit['topicHides']), len(expected_audit['topicHides']))
+            self.assertTrue({p['id'] for p in library['papers']}.isdisjoint(repository_retired()))
             self.assertNotIn('quarantined', bundle)
             worker = (root / 'public/_worker.js').read_text()
             for identifier in (*quality.NAVIGATION, *quality.AGENTIC_IDS, *quality.DUPLICATES, *quality.TOPIC_HIDES):
@@ -255,6 +274,39 @@ class QualityTests(unittest.TestCase):
         for identifier in ('8df1104bbf8da115', 'd5e6765952d1e264', 'ed458e90359ee85b',
                            '073274ec0b04bbb1', 'cc0db6a315499f7d'):
             self.assertIn(identifier, shown)
+        live = repository_snapshot()
+        live_ids = {p['id'] for p in live}
+        live_shown = {p['id'] for p in quality.project_public_library(live)[0]}
+        present = [i for i in ('8df1104bbf8da115', 'd5e6765952d1e264', 'ed458e90359ee85b',
+                               '073274ec0b04bbb1', 'cc0db6a315499f7d') if i in live_ids]
+        self.assertTrue(present)
+        for identifier in present:
+            self.assertIn(identifier, live_shown)
+
+    def test_repository_snapshot_projection_invariants_and_pins_when_present(self):
+        raw = repository_snapshot()
+        before = copy.deepcopy(raw)
+        projected, audit = quality.project_public_library(raw)
+        input_ids = {p['id'] for p in raw}
+        excluded = ({q['record']['id'] for q in audit['quarantined']} | {a['record']['id'] for a in audit['aliases']}
+                    | {t['record']['id'] for t in audit['topicHides']})
+        self.assertEqual({p['id'] for p in projected}, input_ids - excluded)
+        self.assertEqual(audit['inputCount'], len(input_ids))
+        self.assertEqual(audit['outputCount'], len(projected))
+        self.assertEqual(quality.project_public_library(projected)[0], projected)
+        self.assertEqual(raw, before)
+        self.assertTrue(input_ids.isdisjoint(repository_retired()))
+        by_id = {p['id']: p for p in raw}
+        shown = {p['id'] for p in projected}
+        for duplicate, (canonical, doi, title) in quality.DUPLICATES.items():
+            if duplicate in by_id:
+                self.assertEqual(by_id[duplicate]['title'], title)
+                self.assertNotIn(duplicate, shown)
+                self.assertIn(canonical, shown)
+        for identifier, (_doi, title, _category) in quality.TOPIC_HIDES.items():
+            if identifier in by_id:
+                self.assertEqual(by_id[identifier]['title'], title)
+                self.assertNotIn(identifier, shown)
 
     def test_changed_topic_hide_identity_holds_and_absent_id_is_skipped(self):
         for identifier, change in [('02812acb29e11998', {'title': 'A different title'}),
@@ -267,8 +319,11 @@ class QualityTests(unittest.TestCase):
                 quality.project_public_library(raw)
         raw = [p for p in snapshot() if p['id'] != '0fe528d72fd56af2']
         projected, audit = quality.project_public_library(raw)
-        self.assertEqual(len(projected), 1167)
-        self.assertEqual(len(audit['topicHides']), 90)
+        self.assertEqual(len(audit['topicHides']), len(quality.TOPIC_HIDES.keys() & {p['id'] for p in raw}))
+        input_ids = {p['id'] for p in raw}
+        excluded = ({q['record']['id'] for q in audit['quarantined']} | {a['record']['id'] for a in audit['aliases']}
+                    | {t['record']['id'] for t in audit['topicHides']})
+        self.assertEqual({p['id'] for p in projected}, input_ids - excluded)
         self.assertNotIn('0fe528d72fd56af2', {entry['record']['id'] for entry in audit['topicHides']})
 
     def test_malformed_topic_hides_config_raises_clear_error(self):
