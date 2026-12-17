@@ -69,7 +69,7 @@ class RequestLoopTest(unittest.TestCase):
             git = lambda *args: subprocess.check_output(['git', *args], cwd=root, text=True).strip()
             git('init', '-q')
             (root / 'scripts').mkdir()
-            for name in ('request_loop', 'enrich_metadata', 'sync_public_library', 'backfill_library_metadata',
+            for name in ('request_loop', 'enrich_metadata', 'sync_public_library', 'public_library_identity', 'backfill_library_metadata',
                          'ai_column', 'scope_filter', 'pdf_identity', 'build_data', 'publication_status'):
                 shutil.copyfile(ROOT / 'scripts' / f'{name}.py', root / 'scripts' / f'{name}.py')
             (root / 'editorial').mkdir()

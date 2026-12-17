@@ -174,54 +174,240 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(self.file_state(), before)
         self.assertEqual(len(list((self.root / 'data').iterdir())), 2)
 
-    def test_real_public_1219_to_1268_and_repeat_and_future(self):
+    def test_repository_snapshot_contract_and_idempotent_apply(self):
         repository = Path(app.__file__).resolve().parents[1]
         snapshot_path = Path(os.environ['PUBLIC_LIBRARY_SNAPSHOT_TEST']) if os.environ.get('PUBLIC_LIBRARY_SNAPSHOT_TEST') else repository / app.SNAPSHOT
         if not snapshot_path.exists():
             self.skipTest('approved repository snapshot not installed in isolated test checkout')
+        # Read the repository's own manifest bytes; never rebuild it for this test.
         snapshot_raw = snapshot_path.read_bytes()
-        snapshot = json.loads(snapshot_raw)
+        manifest_raw = (snapshot_path.parent / Path(app.MANIFEST).name).read_bytes()
+        (self.root / app.SNAPSHOT).write_bytes(snapshot_raw)
+        (self.root / app.MANIFEST).write_bytes(manifest_raw)
+        bundle = app.load_snapshot_bundle(self.root)
+        snapshot, manifest = bundle.snapshot, bundle.manifest
+        P = set(manifest['previousIds'])
+        S = {p['id'] for p in snapshot['papers']}
+        R = set(bundle.retired_ids)
+        N = set(bundle.newly_retired_ids)
+        self.assertEqual(len(P), manifest['previousCount'])
+        self.assertEqual(len(S), manifest['snapshotCount'])
+        self.assertEqual(len(S), len(snapshot['papers']))
+        self.assertTrue(R.isdisjoint(S))
+        self.assertTrue(N <= R)
+        self.assertEqual(P - S, N)
+        self.assertTrue(P - R <= S)
+        self.assertEqual(len(S), len(P) - len(N) + len(S - P))
+        dois = [p['doi'] for p in snapshot['papers'] if p['doi']]
+        self.assertEqual(len(dois), len(set(dois)))
+
         if os.environ.get('PUBLIC_LIBRARY_PREVIOUS_TEST'):
             previous = json.loads(Path(os.environ['PUBLIC_LIBRARY_PREVIOUS_TEST']).read_bytes())
         else:
-            # CI needs only the checked-in approved snapshot and manifest. All
-            # historical IDs come from that reviewed public manifest, with stale
-            # availability deliberately set to reproduce a restored legacy state.
-            app.load_snapshot(repository)
-            manifest = json.loads((repository / app.MANIFEST).read_bytes())
-            old_ids = set(manifest['previousIds'])
+            # Simulate a restored legacy state: every historical baseline ID, stale availability.
+            by_id = {p['id']: p for p in snapshot['papers']}
+            template = snapshot['papers'][0]
+            papers = []
+            for index, identifier in enumerate(sorted(P)):
+                if identifier in by_id:
+                    papers.append(dict(by_id[identifier], localAvailable=True))
+                else:
+                    # Retired historical record still present in old state.
+                    papers.append(dict(template, id=identifier, doi='10.9999/retired-' + str(index),
+                                       url='', localAvailable=True))
             previous = copy.deepcopy(snapshot)
-            previous['papers'] = [dict(p, localAvailable=True) for p in previous['papers'] if p['id'] in old_ids]
+            previous['papers'] = papers
             previous['generatedAt'] = '2026-09-29T00:00:00Z'
-        self.assertEqual(len(previous['papers']), 1219)
-        self.assertEqual(len(snapshot['papers']), 1268)
-        old_ids = sorted(p['id'] for p in previous['papers'])
-        self.stage_snapshot(snapshot, old_ids)
-        # Use the exact reviewed bytes for the integration hash test.
-        (self.root / app.SNAPSHOT).write_bytes(snapshot_raw)
-        manifest_path = self.root / app.MANIFEST
-        manifest = json.loads(manifest_path.read_text())
-        manifest['snapshotSha256'] = hashlib.sha256(snapshot_raw).hexdigest()
-        manifest_path.write_text(json.dumps(manifest))
+        C = {p['id'] for p in previous['papers']}
         self.stage_state(previous)
-        self.assertTrue(app.apply_snapshot(self.root, '2026-10-07T12:00:00Z'))
+        app.apply_snapshot(self.root, '2026-10-07T12:00:00Z')
         state = self.read_state()
-        self.assertEqual(len(state['papers']), 1268)
-        self.assertTrue(set(old_ids) <= {p['id'] for p in state['papers']})
+        M = {p['id'] for p in state['papers']}
+        self.assertEqual(M, S | (C - R))
+        self.assertTrue(M.isdisjoint(R))
+        merged = {p['id']: p for p in state['papers']}
+        for approved in snapshot['papers']:
+            self.assertEqual({k: merged[approved['id']][k] for k in app.PUBLIC_FIELDS},
+                             {k: approved[k] for k in app.PUBLIC_FIELDS})
         self.assertTrue(all(p['localAvailable'] is False for p in state['papers']))
         self.assertTrue(all(p['ingestedAt'] is None for p in state['papers']))
+        self.assertEqual(state['stats']['papers'], len(state['papers']))
         app.require_snapshot(state, self.root)
         before = self.file_state()
         self.assertFalse(app.apply_snapshot(self.root))
         self.assertEqual(self.file_state(), before)
-        future = paper('future', doi='10.1234/future', url='https://doi.org/10.1234/future')
+
+        future = paper('future-state-only', doi='10.1234/future', url='https://doi.org/10.1234/future')
         state['papers'].append(future)
+        # An old state restored again may carry retired records; they must be dropped again.
+        resurrected = [dict(snapshot['papers'][0], id=identifier, doi='', url='') for identifier in sorted(R)]
+        state['papers'].extend(resurrected)
         self.stage_state(state)
         app.apply_snapshot(self.root)
-        self.assertEqual(len(self.read_state()['papers']), 1269)
+        after = self.read_state()
+        self.assertEqual({p['id'] for p in after['papers']}, S | {'future-state-only'})
+        app.require_snapshot(after, self.root)
+        if resurrected:
+            with self.assertRaisesRegex(app.SnapshotError, 'retired_id_present_in_state'):
+                app.require_snapshot(state, self.root)
+        if not (P - R) <= C:
+            with self.assertRaises(app.SnapshotError):
+                app.require_snapshot(previous, self.root)
+
+
+def changes_sha(changes):
+    return hashlib.sha256(json.dumps(changes, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')).encode()).hexdigest()
+
+
+def v2_manifest(snapshot_raw, snapshot, previous_ids, retired, newly, **extra):
+    ids = sorted(previous_ids)
+    manifest = {'schemaVersion': 2, 'snapshotSha256': hashlib.sha256(snapshot_raw).hexdigest(),
+                'snapshotCount': len(snapshot['papers']), 'previousCount': len(ids), 'previousIds': ids,
+                'previousIdsSha256': app.ids_sha256(ids),
+                'retiredIds': sorted(retired), 'retiredIdsSha256': app.ids_sha256(retired),
+                'retiredCount': len(set(retired)),
+                'newlyRetiredIds': sorted(newly), 'newlyRetiredIdsSha256': app.ids_sha256(newly)}
+    manifest.update(extra)
+    return manifest
+
+
+class ManifestV2Tests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1])
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / 'editorial').mkdir()
+        (self.root / 'data').mkdir()
+        self.kept = paper('kept')
+        self.new = paper('fresh', doi='10.1234/fresh', url='https://doi.org/10.1234/fresh')
+        self.retired = paper('retired-old', doi='10.1234/retired', url='https://doi.org/10.1234/retired')
+        self.snapshot = library([self.kept, self.new])
+
+    def stage(self, manifest=None, snapshot=None, **kw):
+        snapshot = snapshot or self.snapshot
+        raw = (json.dumps(snapshot, ensure_ascii=False, indent=2) + '\n').encode()
+        (self.root / app.SNAPSHOT).write_bytes(raw)
+        manifest = manifest or v2_manifest(raw, snapshot, ['kept', 'retired-old'], ['retired-old'],
+                                           ['retired-old'], **kw)
+        (self.root / app.MANIFEST).write_text(json.dumps(manifest))
+        return manifest
+
+    def stage_state(self, state):
+        (self.root / 'data/library.json').write_text(json.dumps(state, ensure_ascii=False))
+        (self.root / 'data/library.js').write_text('window.LIBRARY=' + json.dumps(state, ensure_ascii=False) + ';')
+
+    def read_state(self):
+        return json.loads((self.root / 'data/library.json').read_text())
+
+    def test_v2_loads_and_exposes_retirement_sets(self):
+        self.stage()
+        bundle = app.load_snapshot_bundle(self.root)
+        self.assertEqual(bundle.retired_ids, {'retired-old'})
+        self.assertEqual(bundle.newly_retired_ids, {'retired-old'})
+        self.assertEqual(app.load_snapshot(self.root), bundle.snapshot)
+
+    def test_v2_apply_retires_state_record_keeps_future_and_is_idempotent(self):
+        self.stage()
+        future = paper('future', doi='10.1234/future', url='https://doi.org/10.1234/future')
+        self.stage_state(library([self.kept, self.retired, future]))
+        self.assertTrue(app.apply_snapshot(self.root, '2026-10-07T12:00:00Z'))
+        ids = {p['id'] for p in self.read_state()['papers']}
+        self.assertEqual(ids, {'kept', 'fresh', 'future'})
+        files = {n: ((self.root / 'data' / n).read_bytes(), (self.root / 'data' / n).stat().st_mtime_ns)
+                 for n in ('library.json', 'library.js')}
+        self.assertFalse(app.apply_snapshot(self.root))
+        self.assertEqual(files, {n: ((self.root / 'data' / n).read_bytes(), (self.root / 'data' / n).stat().st_mtime_ns)
+                                 for n in ('library.json', 'library.js')})
+
+    def test_cumulative_tombstone_prevents_resurrection_from_old_state(self):
+        # Next daily sync: nothing newly retired, cumulative tombstone carried forward.
+        raw_snapshot = library([self.kept, self.new])
+        raw = (json.dumps(raw_snapshot, ensure_ascii=False, indent=2) + '\n').encode()
+        self.stage(v2_manifest(raw, raw_snapshot, ['kept', 'fresh'], ['retired-old'], []))
+        self.stage_state(library([self.kept, self.new, self.retired]))
+        with self.assertRaisesRegex(app.SnapshotError, 'retired_id_present_in_state'):
+            app.require_snapshot(self.read_state(), self.root)
+        app.apply_snapshot(self.root)
+        self.assertEqual({p['id'] for p in self.read_state()['papers']}, {'kept', 'fresh'})
         app.require_snapshot(self.read_state(), self.root)
-        with self.assertRaises(app.SnapshotError):
-            app.require_snapshot(previous, self.root)
+
+    def test_v2_manifest_inconsistencies_hold(self):
+        raw = (json.dumps(self.snapshot, ensure_ascii=False, indent=2) + '\n').encode()
+        base = v2_manifest(raw, self.snapshot, ['kept', 'retired-old'], ['retired-old'], ['retired-old'])
+        cases = {
+            'retired_ids_hash_mismatch': {**base, 'retiredIdsSha256': '0' * 64},
+            'retired_count_mismatch': {**base, 'retiredCount': 2},
+            'retirement_set_mismatch': {**base, 'newlyRetiredIds': [],
+                                        'newlyRetiredIdsSha256': app.ids_sha256([])},
+            'newly_retired_ids_not_cumulative': {**base, 'retiredIds': [], 'retiredCount': 0,
+                                                 'retiredIdsSha256': app.ids_sha256([])},
+            'retired_ids_schema': {**base, 'retiredIds': ['retired-old', 'retired-old']},
+            'manifest_schema': {**base, 'unexpected': 1},
+        }
+        for code, manifest in cases.items():
+            self.stage(manifest)
+            with self.subTest(code=code), self.assertRaisesRegex(app.SnapshotError, code):
+                app.load_snapshot(self.root)
+        # A retired ID that is still in the snapshot is refused.
+        snap = library([self.kept, self.new, self.retired])
+        raw2 = (json.dumps(snap, ensure_ascii=False, indent=2) + '\n').encode()
+        self.stage(v2_manifest(raw2, snap, ['kept', 'retired-old'], ['retired-old'], []), snapshot=snap)
+        with self.assertRaisesRegex(app.SnapshotError, 'retired_id_in_snapshot'):
+            app.load_snapshot(self.root)
+
+    def test_v1_manifest_still_loads_and_cannot_drop_previous_ids(self):
+        raw = (json.dumps(self.snapshot, ensure_ascii=False, indent=2) + '\n').encode()
+        (self.root / app.SNAPSHOT).write_bytes(raw)
+        manifest = {'schemaVersion': 1, 'snapshotSha256': hashlib.sha256(raw).hexdigest(),
+                    'snapshotCount': 2, 'previousCount': 2, 'previousIds': ['kept', 'retired-old'],
+                    'previousIdsSha256': app.ids_sha256(['kept', 'retired-old'])}
+        (self.root / app.MANIFEST).write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(app.SnapshotError, 'previous_ids_missing_from_snapshot'):
+            app.load_snapshot(self.root)
+        manifest.update(previousIds=['kept'], previousIdsSha256=app.ids_sha256(['kept']), previousCount=1)
+        (self.root / app.MANIFEST).write_text(json.dumps(manifest))
+        self.assertEqual(app.load_snapshot_bundle(self.root).retired_ids, frozenset())
+
+    def test_manifest_limit_is_one_mib_and_oversize_is_refused(self):
+        self.assertEqual(app.MANIFEST_LIMIT, 1024 * 1024)
+        manifest = self.stage()
+        path = self.root / app.MANIFEST
+        text = json.dumps(manifest)
+        padded = text[:-1] + ' ' * (300 * 1024) + '}'
+        path.write_text(padded)
+        app.load_snapshot(self.root)  # Above the old 256 KiB limit, below 1 MiB.
+        path.write_text(text[:-1] + ' ' * (1024 * 1024) + '}')
+        with self.assertRaisesRegex(app.SnapshotError, 'input_too_large'):
+            app.load_snapshot(self.root)
+
+    def test_approved_identity_changes_must_bind_snapshot_identity(self):
+        import public_library_identity as ident
+        change = {'id': 'kept', 'action': 'approve_change', 'beforeSha256': 'a' * 64,
+                  'afterSha256': ident.identity_fingerprint(self.kept), 'reason': 'reviewed'}
+        self.stage(approvedIdentityChanges=[change], approvedIdentityChangesSha256=changes_sha([change]))
+        self.assertEqual(len(app.load_snapshot_bundle(self.root).approved_changes), 1)
+        bad = {**change, 'afterSha256': 'b' * 64}
+        self.stage(approvedIdentityChanges=[bad], approvedIdentityChangesSha256=changes_sha([bad]))
+        with self.assertRaisesRegex(app.SnapshotError, 'approved_identity_change_mismatch'):
+            app.load_snapshot(self.root)
+        self.stage(approvedIdentityChanges=[change], approvedIdentityChangesSha256='0' * 64)
+        with self.assertRaisesRegex(app.SnapshotError, 'approved_identity_changes_hash_mismatch'):
+            app.load_snapshot(self.root)
+
+    def test_discontinuous_state_identity_holds_without_writing(self):
+        self.stage()
+        other = dict(self.kept, doi='10.5555/another-article', title='Genomic epidemiology of zoonotic outbreaks')
+        self.stage_state(library([other]))
+        before = (self.root / 'data/library.json').read_bytes()
+        with self.assertRaisesRegex(app.SnapshotError, 'state_identity_discontinuous'):
+            app.apply_snapshot(self.root)
+        self.assertEqual((self.root / 'data/library.json').read_bytes(), before)
+        # A state that merely lags behind an approved correction is still overwritten.
+        lagging = dict(self.kept, title=self.kept['title'] + ' study')
+        self.stage_state(library([lagging]))
+        app.apply_snapshot(self.root)
+        self.assertEqual({p['id'] for p in self.read_state()['papers']}, {'kept', 'fresh'})
 
 
 if __name__ == '__main__':
