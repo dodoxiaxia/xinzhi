@@ -617,5 +617,20 @@ class HardeningTests(ManifestV2Tests):
             app.apply_snapshot(self.root)
 
 
+    def test_v1_manifest_cannot_be_applied_after_v2_baseline(self):
+        self.first_apply()
+        raw = self.raw_of(self.snapshot)
+        ids = ['fresh', 'kept']
+        (self.root / app.SNAPSHOT).write_bytes(raw)
+        (self.root / app.MANIFEST).write_text(json.dumps({
+            'schemaVersion': 1, 'snapshotSha256': __import__('hashlib').sha256(raw).hexdigest(),
+            'snapshotCount': 2, 'previousCount': 2, 'previousIds': ids,
+            'previousIdsSha256': app.ids_sha256(ids)}))
+        self.stage_state(library([self.kept, self.new, self.retired]))
+        with self.assertRaisesRegex(app.SnapshotError, 'manifest_downgrade_to_v1'):
+            app.apply_snapshot(self.root)
+        self.assertIn('retired-old', {p['id'] for p in self.read_state()['papers']})
+
+
 if __name__ == '__main__':
     unittest.main()

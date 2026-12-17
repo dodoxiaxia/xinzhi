@@ -347,10 +347,14 @@ def check_continuity(bundle, library, root=ROOT):
     tombstones at that time. A new v2 manifest must descend from exactly that
     snapshot and keep every earlier tombstone. v1 manifests are unchanged.
     """
+    baseline = _load_baseline(root)
     if bundle.manifest['schemaVersion'] != 2:
+        # Once a v2 snapshot has been applied to this state, a v1 manifest may not
+        # be applied again: it carries no tombstones and would resurrect retired IDs.
+        if baseline is not None:
+            _hold('manifest_downgrade_to_v1')
         return None
     manifest = bundle.manifest
-    baseline = _load_baseline(root)
     current = set(_ids(library.get('papers'))) if isinstance(library, dict) else set()
     retired = set(bundle.retired_ids)
     newly = set(bundle.newly_retired_ids)
