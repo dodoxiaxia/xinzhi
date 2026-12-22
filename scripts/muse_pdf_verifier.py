@@ -470,7 +470,7 @@ def verify(path, doi, title, release_sha256=None):
         if released and (not re.fullmatch(r'[a-f0-9]{64}', str(release_sha256)) or result['sha256'] != release_sha256):
             result['reason'] = 'identity_mismatch'
             return result
-        if not 51200 <= len(data) <= 20 * 1024 * 1024 or not data.startswith(b'%PDF-') or not re.search(rb'%%EOF\s*$', data[-1024:]):  # must match LIBRARY_MAX_PDF_BYTES
+        if not 51200 <= len(data) <= 50 * 1024 * 1024 or not data.startswith(b'%PDF-') or not re.search(rb'%%EOF\s*$', data[-1024:]):  # must match LIBRARY_MAX_PDF_BYTES
             return result
         if not re.fullmatch(r'10\.\d{4,9}/[^\s<>?#@\\]{1,200}', doi) or doi != doi.lower() or len(normalized(title)) < 5:
             result['reason'] = 'invalid_identity'
