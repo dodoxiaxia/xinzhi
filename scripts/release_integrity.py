@@ -66,6 +66,7 @@ INPUTS = (
     'scripts/publication_dates.py',
     'scripts/public_library_quality.py', 'scripts/pdf_identity.py', 'config/pdf_index_keys.json',
     'scripts/apply_public_library.py',
+    'scripts/public_library_identity.py',
     'editorial/public_library_snapshot.json', 'editorial/public_library_snapshot_manifest.json',
     'index.html', 'app.js', 'citation-export.js', 'style.css', 'icon.png', 'demo-reading.html', 'edge/_worker.js', 'requirements-ci.txt',
     'journal-metrics.js', 'journal-tiers.js', 'config/journal-metrics.json', 'scripts/journal_metrics.py',

@@ -15,6 +15,7 @@ import build_public as builder
 import pdf_identity
 import apply_public_library as snapshot_apply
 import sync_public_library as library_sync
+import public_library_identity
 from package_release import PUBLIC, public_payloads
 from public_library_test_fixture import write_public_library_fixture
 
@@ -27,7 +28,7 @@ def synthetic_root(root):
                  'publication_dates.py', 'journal_metrics.py', 'publication_status.py',
                  'scope_filter.py', 'scope_uncertain_export.py'):
         shutil.copyfile(Path(builder.__file__).parent / name, root / 'scripts' / name)
-    for module in (snapshot_apply, library_sync):
+    for module in (snapshot_apply, library_sync, public_library_identity):
         source = Path(module.__file__)
         shutil.copyfile(source, root / 'scripts' / source.name)
     shutil.copyfile(Path(builder.__file__).parents[1] / 'editorial/legacy_published_guides.json',

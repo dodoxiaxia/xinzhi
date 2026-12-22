@@ -465,5 +465,261 @@ class AdjudicationTests(unittest.TestCase):
         self.assertEqual(provenance['adjudicationCheckedAt'], '2026-10-07')
 
 
+IDENTITY_POLICY = {
+    'duplicates': {'alias-dup': ('canon-dup', '10.1001/canon', 'Pinned duplicate title about physicians')},
+    'pdfBindingHolds': {'alias-dup': 'registered_doi_identifies_unrelated_article'},
+    'doiReview': {
+        'hist-correct': {'original': ('Fragment of corrected article', '10.1016/wrong', 'JAMA Internal Medicine'),
+                         'action': 'correct', 'title': 'Corrected full title of the reviewed article',
+                         'doi': '10.1001/correct'},
+        'hist-held': {'original': ('Held preprint title', '10.1145/nnnnnnn.nnnnnnn', 'arXiv'),
+                      'action': 'hold_link'},
+    },
+}
+
+
+def public(identifier, title, doi, journal='Heart', **updates):
+    return {**{'id': identifier, 'title': title, 'journal': journal, 'doi': doi, 'pmid': '',
+               'date': '2026-09-17', 'datePrecision': 'day',
+               'dateBasis': 'Crossref published-online（索引记录，未复核）'}, **updates}
+
+
+class IdentityGateTests(unittest.TestCase):
+    def stage(self, rows, previous, **kw):
+        kw.setdefault('quality_policy', IDENTITY_POLICY)
+        return sync.stage_library(rows, {'papers': previous}, {'sourceCommit': 'c' * 40}, {}, set(),
+                                  generated_at='2026-10-07T00:00:00Z', **kw)
+
+    def by_id(self, data):
+        return {p['id']: p for p in data['papers']}
+
+    def test_same_doi_unrelated_title_holds_existing_identity(self):
+        old = public('stable', 'Deep learning for cardiac imaging outcomes', '10.1234/trial')
+        data, report = self.stage([row(题名='Zoonotic spillover surveillance in bats')], [old])
+        paper = self.by_id(data)['stable']
+        self.assertEqual((paper['title'], paper['journal'], paper['doi']),
+                         (old['title'], old['journal'], old['doi']))
+        self.assertEqual(paper['metadataStatus'], 'hold_bibliography_review')
+        self.assertEqual([h['id'] for h in report['identityHolds']], ['stable'])
+        self.assertTrue(report['requiresPublicMetadataReview'])
+        self.assertFalse(report['promotionEligible'])
+
+    def test_pinned_duplicate_cannot_be_stolen_by_doi(self):
+        old = [public('alias-dup', 'Pinned duplicate title about physicians', '10.1234/trial', 'JAMA'),
+               public('canon-dup', 'Pinned duplicate title about physicians', '10.1001/canon', 'JAMA')]
+        data, report = self.stage([row(题名='Physician autonomy in the face of AI', 期刊='Frontiers in Medicine'),
+                                   row(题名='Pinned duplicate title about physicians', 期刊='JAMA',
+                                       DOI='10.1001/canon', SHA256='b' * 64)], old)
+        papers = self.by_id(data)
+        self.assertEqual(papers['alias-dup']['title'], 'Pinned duplicate title about physicians')
+        self.assertEqual(papers['alias-dup']['journal'], 'JAMA')
+        hold = next(h for h in report['identityHolds'] if h['id'] == 'alias-dup')
+        self.assertEqual(hold['code'], 'pinned_identity_conflict')
+        self.assertIn('duplicates', hold['pinnedRules'])
+
+    def test_reserved_corrected_doi_reuses_historical_id(self):
+        old = [public('hist-correct', 'Fragment of corrected article', '10.1016/wrong', 'JAMA Internal Medicine')]
+        rows = [row(题名='Breast cancer screening triaging study', DOI='10.1016/wrong',
+                    期刊='Lancet Digital Health'),
+                row(题名='Corrected full title of the reviewed article', DOI='10.1001/correct',
+                    期刊='JAMA Internal Medicine', SHA256='b' * 64)]
+        for ordered in (rows, list(reversed(rows))):
+            data, report = self.stage(ordered, old)
+            papers = self.by_id(data)
+            self.assertEqual(set(papers), {'hist-correct'})
+            self.assertEqual(papers['hist-correct']['doi'], '10.1001/correct')
+            self.assertEqual(papers['hist-correct']['title'], 'Corrected full title of the reviewed article')
+            self.assertEqual(len(report['quarantinedSourceRecords']), 1)
+            self.assertIn('reserved_corrected_doi_reuses_historical_id',
+                          [r['status'] for r in report['identityReassignments']])
+
+    def test_pinned_doi_rewrite_requires_explicit_review(self):
+        old = [public('hist-held', 'Held preprint title', '10.1145/nnnnnnn.nnnnnnn', 'arXiv')]
+        data, report = self.stage([row(题名='Held preprint title', DOI='10.48550/arxiv.2603.02097', 期刊='arXiv')], old)
+        self.assertEqual(self.by_id(data)['hist-held']['doi'], '10.1145/nnnnnnn.nnnnnnn')
+        self.assertEqual(report['identityHolds'][0]['code'], 'pinned_identity_conflict')
+
+    def test_title_formatting_is_safe_enrichment(self):
+        old = [public('stable', 'A clinical trial', '10.1234/trial')]
+        data, report = self.stage([row(题名='A clinical trial.')], old)
+        self.assertEqual(self.by_id(data)['stable']['title'], 'A clinical trial.')
+        self.assertEqual([e['id'] for e in report['identityEnrichments']], ['stable'])
+        self.assertEqual(report['identityHolds'], [])
+
+    def approval(self, before, after, action='approve_enrichment'):
+        import public_library_identity as ident
+        return {before['id']: {'id': before['id'], 'action': action,
+                               'beforeSha256': ident.identity_fingerprint(before),
+                               'afterSha256': ident.identity_fingerprint(after),
+                               'reason': 'ocr_fragment_replaced', 'evidenceType': 'official_bibliography'}}
+
+    def test_severe_ocr_enrichment_requires_exact_approval(self):
+        old = public('stable', 'Deep learning for cardiac', '10.1234/trial')
+        target = public('stable', 'Deep learning for cardiac imaging: a multicentre outcome study', '10.1234/trial')
+        rows = [row(题名=target['title'])]
+        data, report = self.stage(rows, [old])
+        self.assertEqual(self.by_id(data)['stable']['title'], old['title'])
+        data, report = self.stage(rows, [old], identity_approvals=self.approval(old, target))
+        self.assertEqual(self.by_id(data)['stable']['title'], target['title'])
+        self.assertEqual([c['id'] for c in report['reviewedIdentityChanges']], ['stable'])
+
+    def test_stale_approval_does_not_match_changed_target(self):
+        old = public('stable', 'Deep learning for cardiac', '10.1234/trial')
+        approved = public('stable', 'Deep learning for cardiac imaging outcomes', '10.1234/trial')
+        data, report = self.stage([row(题名='Unrelated genomic surveillance of pathogens')], [old],
+                                  identity_approvals=self.approval(old, approved))
+        self.assertEqual(self.by_id(data)['stable']['title'], old['title'])
+        self.assertIn('stale_approval', report['identityHolds'][0]['reasons'])
+
+    def test_source_final_cannot_bypass_identity_hold(self):
+        old = [public('stable', 'Deep learning for cardiac imaging outcomes', '10.1234/trial')]
+        data, report = self.stage([row(题名='Zoonotic spillover surveillance in bats')], old, source_final=True)
+        self.assertEqual(self.by_id(data)['stable']['title'], old[0]['title'])
+        self.assertEqual(len(report['identityHolds']), 1)
+        self.assertFalse(report['promotionEligible'])
+
+    def test_migration_cannot_override_quality_pin(self):
+        old_row = row(DOI='10.1234/wrong', 题名='Pinned duplicate title about physicians', 期刊='JAMA')
+        final = row(DOI='10.1234/correct', 题名='Different article entirely', 期刊='JAMA')
+        previous = [public('alias-dup', 'Pinned duplicate title about physicians', '10.1234/wrong', 'JAMA'),
+                    public('canon-dup', 'Pinned duplicate title about physicians', '10.1001/canon', 'JAMA')]
+        migrations, evidence = sync.source_identity_migrations([old_row], [final, row(
+            DOI='10.1001/canon', 题名='Pinned duplicate title about physicians', 期刊='JAMA', SHA256='b' * 64)], previous)
+        self.assertEqual(migrations and set(migrations.values()), {'alias-dup'})
+        data, report = self.stage([final, row(DOI='10.1001/canon', 题名='Pinned duplicate title about physicians',
+                                              期刊='JAMA', SHA256='b' * 64)], previous, source_final=True,
+                                  identity_migrations=migrations, migration_evidence=evidence)
+        self.assertEqual(self.by_id(data)['alias-dup']['title'], 'Pinned duplicate title about physicians')
+        self.assertEqual(self.by_id(data)['alias-dup']['doi'], '10.1234/wrong')
+
+    def test_month_precision_cannot_be_invented(self):
+        old = [public('stable', 'A clinical trial', '10.1234/trial', date='2026-11', datePrecision='month',
+                      dateBasis='PDF 出版信息（索引记录，未复核）')]
+        data, report = self.stage([row(实际出版日期='2026-11-01', 日期来源='Crossref published-online')], old)
+        paper = self.by_id(data)['stable']
+        self.assertEqual((paper['date'], paper['datePrecision']), ('2026-11', 'month'))
+        self.assertEqual(report['identityHolds'][0]['code'], 'date_precision_hold')
+
+    def test_group_order_does_not_change_identity_resolution(self):
+        old = [public('stable', 'Deep learning for cardiac imaging outcomes', '10.1234/trial'),
+               public('other', 'Another paper', '10.1234/other')]
+        rows = [row(题名='Zoonotic spillover surveillance in bats'), row(DOI='10.1234/other', 题名='Another paper'),
+                row(DOI='10.1234/new', 题名='Brand new paper', SHA256='c' * 64)]
+        first, r1 = self.stage(rows, old)
+        second, r2 = self.stage(list(reversed(rows)), list(reversed(old)))
+        self.assertEqual(first, second)
+        self.assertEqual(r1['identityHolds'], r2['identityHolds'])
+
+    def test_hold_cannot_inherit_candidate_content(self):
+        old = public('stable', 'Deep learning for cardiac imaging outcomes', '10.1234/trial',
+                     date='2026-08', datePrecision='month', dateBasis='Crossref published-print（索引记录，未复核）')
+        data, _ = self.stage([row(题名='Zoonotic spillover surveillance in bats', 期刊='Other Journal')], [old])
+        paper = self.by_id(data)['stable']
+        for key in ('title', 'journal', 'doi', 'date', 'datePrecision', 'dateBasis'):
+            self.assertEqual(paper[key], old[key], key)
+        self.assertEqual(set(paper), sync.PUBLIC_FIELDS)
+        self.assertFalse(paper['localAvailable'])
+
+    def test_unapproved_title_doi_correction_is_reported_but_not_adopted(self):
+        old = [public('stable', 'A clinical trial', '10.1234/old')]
+        data, report = self.stage([row()], old)
+        self.assertEqual(self.by_id(data)['stable']['doi'], '10.1234/old')
+        self.assertEqual(report['identifierCorrections'],
+                         [{'id': 'stable', 'oldDoi': '10.1234/old', 'newDoi': '10.1234/trial'}])
+        self.assertEqual(len(report['identityHolds']), 1)
+
+
+class RetirementTests(unittest.TestCase):
+    def plan(self, newly, cumulative=None):
+        import public_library_identity as ident
+        data = {'schemaVersion': 1, 'newlyRetiredIds': sorted(newly)}
+        if cumulative is not None:
+            data['retiredIds'] = sorted(cumulative)
+        return ident.load_retirements(data)
+
+    def stage(self, rows, previous, retirements=None):
+        return sync.stage_library(rows, {'papers': previous}, {'sourceCommit': 'c' * 40}, {}, set(),
+                                  generated_at='2026-10-07T00:00:00Z', retirements=retirements)
+
+    def test_unmatched_previous_record_requires_explicit_retirement(self):
+        previous = [public('lost', 'Unrelated', '10.1234/lost', 'Other'), public('kept', 'A clinical trial', '10.1234/trial')]
+        with self.assertRaisesRegex(sync.SyncError, 'previous_public_records_unmatched'):
+            self.stage([row()], previous)
+        data, report = self.stage([row()], previous, self.plan(['lost']))
+        self.assertEqual({p['id'] for p in data['papers']}, {'kept'})
+        self.assertEqual((report['removed'], report['newlyRetiredIds'], report['retiredIds']), (1, ['lost'], ['lost']))
+        self.assertTrue(report['requiresPublicMetadataReview'])
+
+    def test_retirement_of_still_matched_record_is_rejected(self):
+        previous = [public('kept', 'A clinical trial', '10.1234/trial')]
+        with self.assertRaisesRegex(sync.SyncError, 'retirement_not_unmatched'):
+            self.stage([row()], previous, self.plan(['kept']))
+
+    def test_retired_id_cannot_be_regenerated_or_resurrected(self):
+        import hashlib
+        regenerated = hashlib.sha256(b'doi:10.1234/trial').hexdigest()[:16]
+        # Retiring an ID that was never in the baseline is not an unmatched retirement.
+        with self.assertRaisesRegex(sync.SyncError, 'retirement_not_unmatched'):
+            self.stage([row()], [], self.plan([regenerated]))
+        # A tombstoned ID regenerated as a brand-new public ID is refused.
+        with self.assertRaisesRegex(sync.SyncError, 'retired_id_resurrected'):
+            self.stage([row()], [], self.plan([], [regenerated]))
+        with self.assertRaisesRegex(sync.SyncError, 'retired_id_resurrected'):
+            self.stage([row()], [], self.plan([], [regenerated]))
+        previous = [public(regenerated, 'A clinical trial', '10.1234/trial')]
+        with self.assertRaisesRegex(sync.SyncError, 'retired_id_resurrected'):
+            self.stage([row()], previous, self.plan([], [regenerated]))
+
+    def test_retirement_plan_loader_and_default_cli_behaviour(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'retire.json'
+            path.write_text(json.dumps({'schemaVersion': 1, 'newlyRetiredIds': ['a']}))
+            self.assertEqual(sync.load_retirements(path)['retiredIds'], ['a'])
+            path.write_text('{bad')
+            with self.assertRaisesRegex(sync.SyncError, 'private_review_input_invalid_json'):
+                sync.load_retirements(path)
+        self.assertIsNone(sync.load_retirements(None))
+        self.assertIsNone(sync.load_identity_approvals(None))
+
+
+class PreviousManifestContinuityTests(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = {'generatedAt': '2026-10-07T00:00:00Z', 'papers': [{'id': 'kept'}], 'feeds': [], 'stats': {}}
+        self.raw = (json.dumps(self.snapshot, ensure_ascii=False, indent=2) + chr(10)).encode()
+        import hashlib
+        self.sha = hashlib.sha256(self.raw).hexdigest()
+        ids = hashlib.sha256(b'retired-old\n').hexdigest()
+        self.v2 = {'schemaVersion': 2, 'snapshotSha256': self.sha, 'retiredIds': ['retired-old']}
+        self.v1 = {'schemaVersion': 1, 'snapshotSha256': self.sha}
+
+    def test_previous_manifest_must_pin_previous_snapshot_bytes(self):
+        with self.assertRaisesRegex(sync.SyncError, 'previous_manifest_snapshot_mismatch'):
+            sync.verify_previous_manifest_continuity(self.v2, self.raw + b' ', None)
+
+    def test_next_round_must_carry_prior_tombstones(self):
+        self.assertEqual(sync.verify_previous_manifest_continuity(
+            self.v2, self.raw, {'newlyRetiredIds': [], 'retiredIds': ['retired-old'],
+                                'previousSnapshotSha256': self.sha}), ['retired-old'])
+        for plan in (None, {'newlyRetiredIds': [], 'retiredIds': []}):
+            with self.subTest(plan=plan), self.assertRaisesRegex(sync.SyncError, 'retired_ids_not_cumulative'):
+                sync.verify_previous_manifest_continuity(self.v2, self.raw, plan)
+
+    def test_next_round_previous_snapshot_sha_must_match(self):
+        with self.assertRaisesRegex(sync.SyncError, 'previous_snapshot_sha_mismatch'):
+            sync.verify_previous_manifest_continuity(
+                self.v2, self.raw, {'newlyRetiredIds': [], 'retiredIds': ['retired-old'],
+                                    'previousSnapshotSha256': '0' * 64})
+
+    def test_next_round_cannot_add_unrelated_cumulative_tombstone(self):
+        with self.assertRaisesRegex(sync.SyncError, 'retired_ids_not_cumulative'):
+            sync.verify_previous_manifest_continuity(
+                self.v2, self.raw, {'newlyRetiredIds': [], 'retiredIds': ['retired-old', 'state-only']})
+
+    def test_v1_previous_manifest_has_no_prior_tombstones(self):
+        self.assertEqual(sync.verify_previous_manifest_continuity(self.v1, self.raw, None), [])
+        self.assertEqual(sync.verify_previous_manifest_continuity(
+            self.v1, self.raw, {'newlyRetiredIds': ['lost'], 'retiredIds': ['lost']}), [])
+
+
 if __name__ == '__main__':
     unittest.main()
