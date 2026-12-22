@@ -238,7 +238,7 @@ async function review(h, body) {
   assert.equal(protocol.limits.listLimitDefault, 20);
   assert.equal(protocol.limits.listLimitMax, 50);
   assert.equal(protocol.limits.minPdfBytes, 51200);
-  assert.equal(protocol.limits.maxPdfBytes, 20 * 1024 * 1024);
+  assert.equal(protocol.limits.maxPdfBytes, 50 * 1024 * 1024);
   assert.equal(protocol.limits.oversizeError, 'file_too_large');
   assert(!JSON.stringify(protocol).includes(dsh));
   assert(!JSON.stringify(protocol).includes(museKey));
@@ -255,12 +255,13 @@ async function review(h, body) {
   const broken = await (await h.context.worker.fetch(new Request(base + '/api/machine/protocol'), h.env)).json();
   assert.equal(broken.configured, false);
 
-  // Size gates only: 10,773,309 bytes (the hrthm.2026.11.011 class) is under 20 MiB;
-  // a Content-Length or body above 20 MiB is 413 file_too_large. Undersize stays muse_bad_pdf.
+  // Size gates only: 10,773,309 bytes (the hrthm.2026.11.011 class) and 23,460,055 bytes
+  // (the NEJM AI original class) are under 50 MiB; a Content-Length or body above 50 MiB
+  // is 413 file_too_large. Undersize stays muse_bad_pdf.
   // Built in memory; no large file is committed.
   h = await create();
   const run = code => vm.runInContext(code, h.context);
-  const maxPdf = 20 * 1024 * 1024, midBytes = 10773309;
+  const maxPdf = 50 * 1024 * 1024, midBytes = 10773309, overOldLimitBytes = 23460055;
   function bodyRequest(declared, bytes) {
     const payload = bytes || new Uint8Array(0);
     let sent = false;
@@ -275,6 +276,10 @@ async function review(h, body) {
   }
   const midBody = await run('machineReadBody')(bodyRequest(midBytes, new Uint8Array(midBytes)), maxPdf);
   assert.equal(midBody.length, midBytes);
+  const overOldBody = await run('machineReadBody')(bodyRequest(overOldLimitBytes, new Uint8Array(overOldLimitBytes)), maxPdf);
+  assert.equal(overOldBody.length, overOldLimitBytes);
+  const atMaxBody = await run('machineReadBody')(bodyRequest(maxPdf, new Uint8Array(maxPdf)), maxPdf);
+  assert.equal(atMaxBody.length, maxPdf);
   await expectLibraryFail(run('machineReadBody')(bodyRequest(maxPdf + 1, new Uint8Array(1)), maxPdf), 413, 'file_too_large');
   await expectLibraryFail(run('machineReadBody')(bodyRequest('nope', new Uint8Array(100)), maxPdf), 413, 'muse_bad_pdf');
   function sizeGatePdf(size) {
@@ -286,6 +291,11 @@ async function review(h, body) {
   assert.notEqual(midUpload.status, 413);
   const midUploadBody = await midUpload.json();
   assert.notEqual(midUploadBody.error, 'file_too_large');
+  const overOldUpload = await upload(h, sizeGatePdf(overOldLimitBytes), doi);
+  assert.notEqual(overOldUpload.status, 413);
+  const overOldUploadBody = await overOldUpload.json();
+  assert.notEqual(overOldUploadBody.error, 'file_too_large');
+  await error(await upload(h, sizeGatePdf(maxPdf + 1), doi), 413, 'file_too_large');
   await error(await upload(h, sizeGatePdf(100), doi), 413, 'muse_bad_pdf');
 
   h = await create();
