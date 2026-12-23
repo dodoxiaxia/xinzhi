@@ -10,6 +10,16 @@ on:
         required: false
         type: boolean
         default: false
+      doi:
+        description: '可选：优先归档此 DOI（需同时填 sha256）'
+        required: false
+        type: string
+        default: ''
+      sha256:
+        description: '可选：优先归档原件的 SHA-256（需同时填 DOI）'
+        required: false
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
@@ -42,5 +52,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           GDRIVE_FOLDER_ID: ${{ vars.GDRIVE_FOLDER_ID }}
+          GDRIVE_EXTRA_FOLDER_IDS: ${{ vars.GDRIVE_EXTRA_FOLDER_IDS }}
           DRIVE_BACKFILL: ${{ inputs.backfill && 'true' || 'false' }}
+          DRIVE_TARGET_DOI: ${{ inputs.doi || '' }}
+          DRIVE_TARGET_SHA256: ${{ inputs.sha256 || '' }}
         run: node scripts/drive_archive_runner.cjs
