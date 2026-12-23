@@ -350,6 +350,7 @@
 | nav-weekly | 近7天榜 | `[data-mode="weekly"]` | tab | always · mobile/tablet/desktop · 进入本栏目 | 是 |
 | nav-candidates | 文献雷达 | `[data-mode="candidates"]` | tab | always · mobile/tablet/desktop · 进入本栏目 | 是 |
 | nav-library | 文献库 | `[data-mode="library"]` | tab | always · mobile/tablet/desktop · 进入本栏目 | 是 |
+| nav-knowledge-base | 知识库 | `#knowledgeBaseLink` | link | always · mobile/tablet/desktop · 进入本栏目 | 是 |
 | search-toggle-btn | 搜索 | `#searchToggleBtn` | toggle | always · mobile/tablet/desktop · 进入本栏目 | 是 |
 | theme-toggle | 切换深色/浅色 | `#themeToggle` | toggle | always · mobile/tablet/desktop · 进入本栏目 | 是 |
 | source-status-btn | 信源状态 | `#sourceStatusBtn` | button | always · mobile/tablet/desktop · 进入本栏目 | 是 |
@@ -499,6 +500,7 @@
 
 <details><summary>入口操作与备注</summary>
 
+- **nav-knowledge-base**：`[]`；新标签页打开 /kb；服务端密码校验后才返回手册，未配置时显示未启用提示
 - **searchpanel**：`[{"click":"#searchToggleBtn"}]`
 - **globalsearch**：`[{"click":"#searchToggleBtn"}]`
 - **clear-search**：`[{"click":"#searchToggleBtn"},{"fill":["#globalSearch","房颤"]}]`

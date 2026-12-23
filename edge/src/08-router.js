@@ -64,6 +64,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/ai') {
       try { return await handleAI(request, env); } catch (e) { return json({ ok: false, error: 'server' }, 500); }
     }
+    if (url.pathname === '/kb' || url.pathname === '/kb/') return handleKnowledgeBase(request, env);
     if (url.pathname === '/scope-uncertain.json') return new Response('Not found', {status:404,headers:{'cache-control':'no-store'}});
     return env.ASSETS.fetch(request);
 }

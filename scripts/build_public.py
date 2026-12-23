@@ -787,7 +787,7 @@ def main():
     files={
         'index.html':public_index,
         '404.html':make_404_page(),
-        'robots.txt':'User-agent: *\nDisallow: /api/\nSitemap: https://learn.dryz.info/sitemap.xml\n',
+        'robots.txt':'User-agent: *\nDisallow: /api/\nDisallow: /kb\nSitemap: https://learn.dryz.info/sitemap.xml\n',
         'sitemap.xml':make_sitemap(built_at),
         'feed.xml':make_feed(candidates['items'],ql,built_at),
         'demo-reading.html':(ROOT/'demo-reading.html').read_text(),
