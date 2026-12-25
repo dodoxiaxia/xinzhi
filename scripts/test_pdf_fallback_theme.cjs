@@ -37,7 +37,7 @@ function contrastRatio(fgHex, bgHex) {
   ];
 
   const oldBeigeBurgundy = ['#f5f2ea', '#ece8dd', '#fffdf8', '#ddd6c6', '#c9c1ae', '#9b2335', '#7e1a29', '#f3e2df', '#14120f', '#1c1a16', '#1a1814', '#e0707a', '#f08c94'];
-  const mainSiteBlue = ['#eef2f7', '#1b4f9c', '#143d7a', '#ffffff', '#0e1520', '#78aeff', '#a0c5ff'];
+  const mainSiteBlue = ['#f4f4f4', '#0f62fe', '#0043ce', '#ffffff', '#161616', '#78a9ff', '#a6c8ff'];
 
   for (const [label, response] of pages) {
     const html = await response.text();
@@ -53,10 +53,10 @@ function contrastRatio(fgHex, bgHex) {
   }
 
   // Verify button text vs background contrast >= 4.5:1 in both light and dark modes.
-  assert(contrastRatio('#ffffff', '#1b4f9c') >= 4.5, 'light primary button contrast >= 4.5:1');
-  assert(contrastRatio('#ffffff', '#143d7a') >= 4.5, 'light primary button hover contrast >= 4.5:1');
-  assert(contrastRatio('#0e1520', '#78aeff') >= 4.5, 'dark primary button contrast >= 4.5:1');
-  assert(contrastRatio('#0e1520', '#a0c5ff') >= 4.5, 'dark primary button hover contrast >= 4.5:1');
+  assert(contrastRatio('#ffffff', '#0f62fe') >= 4.5, 'light primary button contrast >= 4.5:1');
+  assert(contrastRatio('#ffffff', '#0043ce') >= 4.5, 'light primary button hover contrast >= 4.5:1');
+  assert(contrastRatio('#161616', '#78a9ff') >= 4.5, 'dark primary button contrast >= 4.5:1');
+  assert(contrastRatio('#161616', '#a6c8ff') >= 4.5, 'dark primary button hover contrast >= 4.5:1');
 
   console.log('Fallback page theme test passed: main-site blue/light-blue-gray palette applied in light/dark modes with >= 4.5:1 button contrast.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

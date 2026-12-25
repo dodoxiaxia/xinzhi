@@ -93,10 +93,10 @@ def run_viewport(browser, origin, shards, width, height):
         def saw(name):
             return any(url.endswith('/' + shards[name]) or shards[name] in url for url in requested)
 
-        with page.expect_request(lambda request: shards['dec'] in request.url):
-            page.goto(origin + '/', wait_until='domcontentloaded')
+        page.goto(origin + '/', wait_until='domcontentloaded')
         expect(page.get_by_role('button', name='十二月题名')).to_be_visible()
-        assert saw('dec'), requested
+        page.wait_for_function('() => window.XINZHI_DATA_READY === true')
+        assert not saw('dec'), requested
         assert not saw('oct'), requested
         assert not saw('old'), requested
         page.locator('.lane-chip[data-day="2026-10-02"]').click()

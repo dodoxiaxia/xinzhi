@@ -17,8 +17,8 @@ const scripts = {
 let checks = 0;
 const eq = (actual, expected, label) => { assert.deepStrictEqual(actual, expected, label); checks++; };
 // One interface style ("a") remains; an old saved choice or ?style= is ignored.
-const colors = { light: { a: '#eef2f7' }, dark: { a: '#0e1520' } };
-const accent = { light: { a:'#1b4f9c' }, dark:{ a:'#78aeff' } };
+const colors = { light: { a: '#f4f4f4' }, dark: { a: '#161616' } };
+const accent = { light: { a:'#0f62fe' }, dark:{ a:'#78a9ff' } };
 const rgb = hex => 'rgb(' + hex.slice(1).match(/../g).map(x => parseInt(x,16)).join(', ') + ')';
 async function snapshot(page) {
   return page.evaluate(() => ({ style:document.documentElement.dataset.style, theme:document.documentElement.dataset.theme,
@@ -89,7 +89,7 @@ async function run() {
       if(options.toggleAppearance) {
         await page.click('#themeToggle');
         const changed=await snapshot(page), t=expected.theme==='light'?'dark':'light';
-        eq([changed.theme,changed.style,changed.scheme,changed.background,changed.body,changed.bar],[t,'a',t,rgb(colors[t].a),rgb(colors[t].a),{light:'#ffffff',dark:'#141d2b'}[t]],name+' theme toggle keeps root canvas consistent');
+        eq([changed.theme,changed.style,changed.scheme,changed.background,changed.body,changed.bar],[t,'a',t,rgb(colors[t].a),rgb(colors[t].a),{light:'#ffffff',dark:'#262626'}[t]],name+' theme toggle keeps root canvas consistent');
       }
       if(options.savedStyleCleared) eq(await page.evaluate(()=>localStorage.getItem('xz-style')),null,name+' old saved style is dropped');
       eq(errors,[],name+' no page errors');

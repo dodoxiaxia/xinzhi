@@ -399,7 +399,7 @@
     if (typeof DEFERRED !== 'undefined' && DEFERRED && typeof partsReady === 'function' && !partsReady('feeds', 'radar')) return;
     shardsNeeded().forEach(shard => {
       const key = shardKey(shard);
-      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key) || radarQueue.some(queued => shardKey(queued) === key)) return;
+      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key) || RADAR_LOAD.failed.has(key) || radarQueue.some(queued => shardKey(queued) === key)) return;
       radarQueue.push(shard);
     });
     updateRadarState();
@@ -463,11 +463,15 @@
     const doi = typeof exactDoi === 'function' && exactDoi(state.search);
     if (doi) add(all);
     else if (state.mode === 'curated') {
+      const days = typeof curatedDays === 'function' ? curatedDays() : [];
+      const latest = days[0] && days[0][0];
+      const day = typeof curatedDay === 'function' ? curatedDay(days) : '';
       if (searching) {
-        const days = typeof curatedDays === 'function' ? curatedDays() : [];
-        const dates = days.map(row => row[0]).filter(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+        const dates = days.map(row => row[0]).filter(item => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)).sort();
         addSpan(dates[0] || today, dates[dates.length - 1] || today);
-      } else addSpan((typeof curatedDay === 'function' && curatedDay()) || today, (typeof curatedDay === 'function' && curatedDay()) || today);
+      } else if (!day || (latest && day !== latest) || state.reading === 'quicklook' || state.activeDrawerPaper) {
+        addSpan(day || today, day || today);
+      }
     } else if (state.mode === 'candidates' || state.mode === 'library') {
       if (state.range === 'all') add(placed);
       else addSpan(typeof rangeStart === 'function' ? rangeStart() : '', today);
@@ -485,7 +489,14 @@
     if (typeof exactDoi === 'function' && exactDoi(state.search)) return true;
     if (state.search && String(state.search).trim()) return true;
     if (state.reading === 'quicklook' || state.activeDrawerPaper) return true;
-    return state.mode === 'curated' || state.mode === 'candidates' || state.mode === 'library' || state.mode === 'weekly';
+    if (state.mode === 'candidates' || state.mode === 'library' || state.mode === 'weekly') return true;
+    if (state.mode === 'curated') {
+      const days = typeof curatedDays === 'function' ? curatedDays() : [];
+      const latest = days[0] && days[0][0];
+      const day = typeof curatedDay === 'function' ? curatedDay(days) : '';
+      return !day || !!(latest && day !== latest);
+    }
+    return false;
   }
   function qlShardsPending() {
     if (!qlViewNeedsShards() || typeof PART_STATE === 'undefined' || !('quicklooks' in PART_STATE)) return false;
@@ -1267,11 +1278,15 @@
   const partQueue = [];
   let inFlight = 0;
   const MAX_IN_FLIGHT = 2;
+  // Abstracts stay off the first paint. They load when the reader opens a paper,
+  // searches, or turns on a filter that reads abstract text.
+  const ON_DEMAND_PARTS = new Set(['feedtext', 'radartext']);
 
   function syncDataState() {
     if (!DEFERRED) return;
     window.XINZHI_DATA_STATE = { ...PART_STATE };
-    if (PART_ORDER.every(n => PART_STATE[n] === 'loaded')) {
+    const background = PART_ORDER.filter(n => !ON_DEMAND_PARTS.has(n));
+    if (background.every(n => PART_STATE[n] === 'loaded')) {
       window.XINZHI_DATA_READY = true;
     }
   }
@@ -1354,7 +1369,7 @@
     if (!DEFERRED) return [];
     if (typeof exactDoi === 'function' && exactDoi(state.search)) return ['feeds', 'library', 'quicklooks', 'radar'];
     if (state.mode === 'sources') return ['health'];
-    if (state.mode === 'weekly') return state.weeklyPane === 'reading' ? ['readings'] : [];
+    if (state.mode === 'weekly') return state.weeklyPane === 'reading' ? ['board', 'readings'] : ['board'];
     if (state.search && state.search.trim()) return ['feeds', 'library', 'quicklooks', 'radar'];
     const needQuicklooks = state.reading === 'quicklook';
     if (state.mode === 'candidates') return needQuicklooks ? ['feeds', 'radar', 'quicklooks'] : ['feeds', 'radar'];
@@ -1362,17 +1377,25 @@
     return [];
   }
 
+  function detailPartsNeeded() {
+    if (!DEFERRED) return false;
+    if (state.search && state.search.trim()) return true;
+    if ($('#readerDrawer.open') || state.activeDrawerPaper) return true;
+    if (state.reading === 'abstract') return true;
+    return false;
+  }
+
   function priorityParts() {
     const req = neededParts();
     if (!DEFERRED) return req;
     const extra = [];
-    if (state.search && state.search.trim() && !(typeof exactDoi === 'function' && exactDoi(state.search))) {
+    if (detailPartsNeeded()) {
       extra.unshift('radartext');
       extra.unshift('feedtext');
     }
     if ($('#readerDrawer.open') || state.activeDrawerPaper) {
       extra.push('pregenerated', 'quicklooks', 'feedtext', 'radartext');
-    } else if (state.mode === 'curated' || state.mode === 'library' || state.mode === 'candidates') {
+    } else if (typeof qlViewNeedsShards === 'function' && qlViewNeedsShards()) {
       extra.push('quicklooks');
     }
     if (!extra.length) return req;
@@ -1703,8 +1726,17 @@
     restoreControlStates(fieldStates);
   }
 
+  function enqueueNeededParts() {
+    if (!DEFERRED) return;
+    priorityParts().forEach(name => {
+      if (PART_STATE[name] === 'idle' && !partQueue.includes(name)) partQueue.push(name);
+    });
+  }
+
   function prioritizeParts() {
-    if (!DEFERRED || !partQueue.length) return;
+    if (!DEFERRED) return;
+    enqueueNeededParts();
+    if (!partQueue.length) return;
     const priority = priorityParts();
     partQueue.sort((a, b) => {
       const ai = priority.indexOf(a);
@@ -1756,10 +1788,12 @@
   function pumpPartQueue() {
     if (!DEFERRED) return;
     const needed = new Set(neededParts());
+    const urgent = new Set(priorityParts());
     // While the list is still waiting, do not open another multi-megabyte download beside it.
+    // Reader/search extras stay eligible so an open paper is not stuck on 加载中.
     const blocking = [...needed].some(name => PART_STATE[name] === 'idle' || PART_STATE[name] === 'loading');
     while (inFlight < MAX_IN_FLIGHT && partQueue.length) {
-      const index = partQueue.findIndex(name => PART_STATE[name] === 'idle' && (!blocking || needed.has(name)));
+      const index = partQueue.findIndex(name => PART_STATE[name] === 'idle' && (!blocking || needed.has(name) || urgent.has(name)));
       if (index < 0) return;
       const next = partQueue.splice(index, 1)[0];
       loadPart(next);
@@ -1783,6 +1817,7 @@
   function startDeferredParts() {
     if (!DEFERRED) return;
     PART_ORDER.forEach(n => {
+      if (ON_DEMAND_PARTS.has(n) && !detailPartsNeeded()) return;
       if (PART_STATE[n] === 'idle' && !partQueue.includes(n)) partQueue.push(n);
     });
     prioritizeParts();
@@ -4184,7 +4219,7 @@
     const backdrop = $('#drawerBackdrop');
     if (!drawer || !backdrop) return;
     if (typeof loadQuicklookShards === 'function') loadQuicklookShards();
-    if (DEFERRED && !partsReady('pregenerated', 'quicklooks')) {
+    if (DEFERRED) {
       prioritizeParts();
       pumpPartQueue();
     }

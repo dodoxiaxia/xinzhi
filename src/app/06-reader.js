@@ -14,7 +14,7 @@
     const backdrop = $('#drawerBackdrop');
     if (!drawer || !backdrop) return;
     if (typeof loadQuicklookShards === 'function') loadQuicklookShards();
-    if (DEFERRED && !partsReady('pregenerated', 'quicklooks')) {
+    if (DEFERRED) {
       prioritizeParts();
       pumpPartQueue();
     }

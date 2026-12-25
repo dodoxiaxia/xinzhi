@@ -24,7 +24,7 @@
       let systemTheme = 'light';
       try { if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) systemTheme = 'dark'; } catch (e) {}
       const theme = choose(['light', 'dark'], params.get('theme'), read('xinzhi_theme'), systemTheme);
-      const backgrounds = { light: '#eef2f7', dark: '#0e1520' }, bars = { light: '#ffffff', dark: '#141d2b' };
+      const backgrounds = { light: '#f4f4f4', dark: '#161616' }, bars = { light: '#ffffff', dark: '#262626' };
       function apply(theme) {
         if (!['light', 'dark'].includes(theme)) return;
         if (root.dataset.theme !== theme) root.dataset.theme = theme;

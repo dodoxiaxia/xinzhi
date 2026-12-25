@@ -182,6 +182,7 @@ def check_cards(browser, base, width, evidence):
     ui = Offline(browser, base, width, [])
     page = ui.page
     ui.go('&q=' + quote(PREFIX + 'existing'))
+    page.wait_for_function('() => !window.XINZHI_PARTS || (window.XINZHI_DATA_STATE && window.XINZHI_DATA_STATE.library === "loaded" && window.XINZHI_DATA_STATE.feedtext === "loaded")')
     stream = page.locator('#articlesStream')
     expect(stream.locator('.ft-badge-ready')).to_have_text('库里已有')
     expect(stream.locator('form[data-ft-form]')).to_have_count(0)
@@ -201,6 +202,7 @@ def check_cards(browser, base, width, evidence):
     expect(stream.locator('a[data-ft-download]')).to_have_count(0)
     stale = stream.locator('form[data-ft-form]').evaluate('(form) => form.outerHTML')
     ui.go('&q=' + quote(PREFIX + 'existing'))
+    page.wait_for_function('() => !window.XINZHI_PARTS || (window.XINZHI_DATA_STATE && window.XINZHI_DATA_STATE.library === "loaded" && window.XINZHI_DATA_STATE.feedtext === "loaded")')
     expect(stream.locator('.ft-badge-ready')).to_have_text('库里已有')
     stream.locator('.ft-status').evaluate("""(status, html) => {
       status.insertAdjacentHTML('beforeend', html);

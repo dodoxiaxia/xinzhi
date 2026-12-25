@@ -399,7 +399,7 @@
     if (typeof DEFERRED !== 'undefined' && DEFERRED && typeof partsReady === 'function' && !partsReady('feeds', 'radar')) return;
     shardsNeeded().forEach(shard => {
       const key = shardKey(shard);
-      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key) || radarQueue.some(queued => shardKey(queued) === key)) return;
+      if (RADAR_LOAD.done.has(key) || RADAR_LOAD.pending.has(key) || RADAR_LOAD.failed.has(key) || radarQueue.some(queued => shardKey(queued) === key)) return;
       radarQueue.push(shard);
     });
     updateRadarState();
@@ -463,11 +463,15 @@
     const doi = typeof exactDoi === 'function' && exactDoi(state.search);
     if (doi) add(all);
     else if (state.mode === 'curated') {
+      const days = typeof curatedDays === 'function' ? curatedDays() : [];
+      const latest = days[0] && days[0][0];
+      const day = typeof curatedDay === 'function' ? curatedDay(days) : '';
       if (searching) {
-        const days = typeof curatedDays === 'function' ? curatedDays() : [];
-        const dates = days.map(row => row[0]).filter(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+        const dates = days.map(row => row[0]).filter(item => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)).sort();
         addSpan(dates[0] || today, dates[dates.length - 1] || today);
-      } else addSpan((typeof curatedDay === 'function' && curatedDay()) || today, (typeof curatedDay === 'function' && curatedDay()) || today);
+      } else if (!day || (latest && day !== latest) || state.reading === 'quicklook' || state.activeDrawerPaper) {
+        addSpan(day || today, day || today);
+      }
     } else if (state.mode === 'candidates' || state.mode === 'library') {
       if (state.range === 'all') add(placed);
       else addSpan(typeof rangeStart === 'function' ? rangeStart() : '', today);
@@ -485,7 +489,14 @@
     if (typeof exactDoi === 'function' && exactDoi(state.search)) return true;
     if (state.search && String(state.search).trim()) return true;
     if (state.reading === 'quicklook' || state.activeDrawerPaper) return true;
-    return state.mode === 'curated' || state.mode === 'candidates' || state.mode === 'library' || state.mode === 'weekly';
+    if (state.mode === 'candidates' || state.mode === 'library' || state.mode === 'weekly') return true;
+    if (state.mode === 'curated') {
+      const days = typeof curatedDays === 'function' ? curatedDays() : [];
+      const latest = days[0] && days[0][0];
+      const day = typeof curatedDay === 'function' ? curatedDay(days) : '';
+      return !day || !!(latest && day !== latest);
+    }
+    return false;
   }
   function qlShardsPending() {
     if (!qlViewNeedsShards() || typeof PART_STATE === 'undefined' || !('quicklooks' in PART_STATE)) return false;
