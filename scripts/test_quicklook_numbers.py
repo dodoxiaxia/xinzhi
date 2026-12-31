@@ -14,7 +14,8 @@ CASES = ['HR 0.70 (95% CI 0.51-0.98)', 'RR 0.7，95% CI 0.51–0.98', '3,364 pat
          'NCT02316886', 'mean 8.90 vs 10.90', '8.9 与 10.9', '.5 mg', '0.5 mg', '５０％', '12 May 2024',
          'May 2024', 'in May', '2024-05-01', 'p<0.001', '1.0', 'H3K4me3 KDM5A D18', '٣ cases', 'Ⅱ期',
          'We analyzed 13 238 patients', '(N=137 704; PAD cases=2014)', '1 000 000 people', '13\u2009238 patients',
-         'aged 65 123', '2.5 123 456', '12 3456']
+         'aged 65 123', '2.5 123 456', '12 3456', 'Outcomes after 800 000 implanted leads', '植入80万根导线',
+         '1.2亿人']
 WORKER_TOKENS = r"""
 const fs=require('fs'),vm=require('vm');
 const src=fs.readFileSync(process.argv[1],'utf8').replace('export default {','globalThis.worker = {');
@@ -71,6 +72,11 @@ class QuicklookNumberTests(unittest.TestCase):
         self.assertTrue({'13238', '137704'} <= g.nums(abstract))
         self.assertTrue(g.nums('纳入13238例（137,704人）') <= g.nums(abstract))
         self.assertFalse(g.nums('纳入13239例') <= g.nums(abstract))
+        self.assertEqual(g.number_tokens('Outcomes after 800 000 implanted leads'), ['800000'])
+        g.translation_numbers_ok('植入800000根导线后的结局', 'Outcomes after 800 000 implanted leads')
+        g.translation_numbers_ok('植入80万根导线后的结局', 'Outcomes after 800 000 implanted leads')
+        with self.assertRaisesRegex(ValueError, 'numbers_'):
+            g.translation_numbers_ok('植入80例导线后的结局', 'Outcomes after 800 000 implanted leads')
 
     def test_worker_translation_accepts_digits_for_spelled_counts_once(self):
         def check(title_zh, title):
@@ -81,6 +87,9 @@ class QuicklookNumberTests(unittest.TestCase):
         self.assertEqual(check('一项试验的分析', 'One Trial Analysed'), 'ok')  # words are never required
         self.assertEqual(check('13项研究与13个队列', 'Thirteen Studies'), 'numbers_not_in_source:repeated_number')
         self.assertEqual(check('14项研究', 'Thirteen Studies'), 'numbers_not_in_source:14')
+        self.assertEqual(check('植入800000根导线后的结局', 'Outcomes after 800 000 implanted leads'), 'ok')
+        self.assertEqual(check('植入80万根导线后的结局', 'Outcomes after 800 000 implanted leads'), 'ok')
+        self.assertNotEqual(check('植入80例导线后的结局', 'Outcomes after 800 000 implanted leads'), 'ok')
 
     def test_week_validator_details_follow_production_check_order(self):
         def validate(task, value, title, abstract):

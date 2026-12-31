@@ -94,7 +94,7 @@ class TextHygieneTests(unittest.TestCase):
 
     def test_translation_dry_run_counts_invalid_cache_without_writing(self):
         cache = {'pmid:123': '心脏�病', 'pmid:456': '阈值 &ge; 4', 'pmid:789': None}
-        titles = [self.title_row('pmid:123', 'Heart disease'), self.title_row('pmid:456', 'Threshold'),
+        titles = [self.title_row('pmid:123', 'Heart disease'), self.title_row('pmid:456', 'Threshold 4'),
                   self.title_row('pmid:321', 'New title')]
         with patch.object(translate_titles, 'rj', return_value=cache), patch.object(
             translate_titles, 'collect', return_value=titles
@@ -109,8 +109,8 @@ class TextHygieneTests(unittest.TestCase):
         save.assert_not_called()
 
     def test_translation_invalid_and_new_titles_share_one_batch_limit(self):
-        invalid_titles = [self.title_row(f'pmid:{n}', f'Invalid cached title {n}') for n in range(500)]
-        valid_titles = [self.title_row('pmid:500', 'Valid title'), self.title_row('pmid:501', 'Threshold')]
+        invalid_titles = [self.title_row(f'pmid:{n}', 'Invalid cached title') for n in range(500)]
+        valid_titles = [self.title_row('pmid:500', 'Valid title'), self.title_row('pmid:501', 'Threshold 4')]
         cache = dict.fromkeys((key for key, _, _, _ in invalid_titles), '心脏�病')
         cache.update({'pmid:500': '有效标题', 'pmid:501': '阈值 &ge; 4'})
         # Oldest date puts the new title at the front of the shared batch; invalid rows then follow by key.

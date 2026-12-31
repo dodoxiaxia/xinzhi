@@ -72,10 +72,14 @@ class RunnerIntegration(unittest.TestCase):
             return w.parse_configured_response(envelope)
         remote, l, c, report = self.run_case(model)
         row = next(iter(remote.contents(LEDGER_PATH)['days'].values()))['requests'][0]
-        self.assertEqual(report['blocker'], 'model_output_truncated')
+        self.assertFalse(report['stopped'])
+        self.assertIsNone(report['blocker'])
+        self.assertEqual(row['status'], 'rejected')
+        self.assertEqual(row['failureCode'], 'model_output_truncated')
         self.assertEqual(row['providerUsage'], USAGE)
         self.assertEqual(row['providerFinishReason'], 'length')
         self.assertEqual(len(c['entries']), 0)
+        self.assertNotIn('pausedTasks', remote.contents(LEDGER_PATH))
 
     def test_no_usage_is_explicitly_unknown_not_zero(self):
         remote, l, c, report = self.run_case(lambda _: {'translate': tr(),

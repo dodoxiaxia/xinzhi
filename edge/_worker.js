@@ -6612,10 +6612,19 @@ function numberTokens(value) {
   text = text.replace(/\b(\d{1,2})\s+(January|Jan|February|Feb|March|Mar|April|Apr|May|June|Jun|July|Jul|August|Aug|September|Sept|Sep|October|Oct|November|Nov|December|Dec)\.?\s+(\d{4})\b/gi, (_, day, name, year) => day.replace(/^0+(?=\d)/,'') + ' ' + months[name.toLowerCase()] + ' ' + year);
   text = text.replace(/\b(January|Jan|February|Feb|March|Mar|April|Apr|May|June|Jun|July|Jul|August|Aug|September|Sept|Sep|October|Oct|November|Nov|December|Dec)\.?\s+(\d{1,4})\b/gi, (_, name, date) => String(months[name.toLowerCase()]) + ' ' + (date.length <= 2 ? date.replace(/^0+(?=\d)/,'') : date));
   text = text.replace(/\b(\d{4})-(\d{2})(?:-(\d{2}))?\b/g, (_, year, month, day) => year + ' ' + month.replace(/^0/, '') + (day ? ' ' + day.replace(/^0/, '') : ''));
-  // Some journals (AHA: "13 238 patients", "N=137 704") group thousands with a space. Keep the
-  // parts and also add the joined number, so a correct "13238" or "137,704" is recognised.
-  const grouped = (text.match(/(?<![\d.])\d{1,3}(?: \d{3})+(?![\d.])/g) || []).map(s => s.replace(/ /g, ''));
-  return [...(text.match(/\d+(?:\.\d+)?|\.\d+/g) || []), ...grouped].map(token => {
+  // Some journals (AHA: "13 238 patients", "N=137 704") group thousands with a space.
+  // Join those groups first so "800 000" is one token, not the parts "800" and "000".
+  // Keeping the split parts made translationNumbersOk reject both "800000" and "80万".
+  text = text.replace(/(?<![\d.])\d{1,3}(?: \d{3})+(?![\d.])/g, s => s.replace(/ /g, ''));
+  // Chinese translations may write 800000 as 80万 or 1.2亿. Expand before extracting digits
+  // so the coefficient is not treated as a separate required number.
+  const expandUnit = (n, unit) => {
+    const value = Number(n) * unit;
+    return Number.isFinite(value) ? String(value) : n;
+  };
+  text = text.replace(/(\d+(?:\.\d+)?)\s*亿/g, (_, n) => expandUnit(n, 1e8));
+  text = text.replace(/(\d+(?:\.\d+)?)\s*万/g, (_, n) => expandUnit(n, 1e4));
+  return [...(text.match(/\d+(?:\.\d+)?|\.\d+/g) || [])].map(token => {
     if (!token.includes('.')) return token; // Preserve identifiers such as NCT02316886.
     const [whole, fraction] = token.split('.');
     const left = (whole || '0').replace(/^0+(?=\d)/, '');
