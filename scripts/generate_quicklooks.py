@@ -40,7 +40,7 @@ DIAGNOSTIC = ROOT / '.local/quicklook-diagnostics/last-run.json'
 REJECTIONS = ROOT / 'data/quicklook-rejections.json'
 MAX_REJECTIONS = 2
 # Bump when the checks change, so papers rejected under the old rules get another try.
-CHECK_VERSION = 3  # 2: space-grouped thousands (13 238); 3: spelled-out counts (Thirteen)
+CHECK_VERSION = 4  # 2: space-grouped thousands (13 238); 3: spelled-out counts (Thirteen); 4: joined space thousands and 万/亿
 CARDIO = {'心血管旗舰顶刊', '心律失常与电生理', '心衰与重症心肌', '冠脉介入与结构',
           '心血管影像与表型', '脑血管与高血压', '心血管综合与其他', '定向专病与团队'}
 RECENT_DAYS, MISS_DAYS = 45, 10
@@ -278,6 +278,15 @@ MONTHS = {'january': 1, 'jan': 1, 'february': 2, 'feb': 2, 'march': 3, 'mar': 3,
 MONTH_RE = r'(January|Jan|February|Feb|March|Mar|April|Apr|May|June|Jun|July|Jul|August|Aug|September|Sept|Sep|October|Oct|November|Nov|December|Dec)'
 
 
+def _expand_chinese_units(text):
+    """Port of the 万/亿 expansion in edge/_worker.js numberTokens()."""
+    def expand(match, unit):
+        value = float(match.group(1)) * unit
+        return str(int(value)) if value.is_integer() else str(value)
+    text = re.sub(r'(\d+(?:\.\d+)?)\s*亿', lambda m: expand(m, 100_000_000), text)
+    return re.sub(r'(\d+(?:\.\d+)?)\s*万', lambda m: expand(m, 10_000), text)
+
+
 def number_tokens(value):
     """Port of numberTokens() in edge/_worker.js, the check the site applies: same spelling
     rules (thousands separators, trailing zeros, full-width digits, month names), no
@@ -291,9 +300,11 @@ def number_tokens(value):
                   lambda m: f"{MONTHS[m.group(1).lower()]} {strip(m.group(2)) if len(m.group(2)) <= 2 else m.group(2)}", text, flags=re.I | re.A)
     text = re.sub(r'\b(\d{4})-(\d{2})(?:-(\d{2}))?\b',
                   lambda m: m.group(1) + ' ' + re.sub(r'^0', '', m.group(2)) + (' ' + re.sub(r'^0', '', m.group(3)) if m.group(3) else ''), text, flags=re.A)
-    grouped = [s.replace(' ', '') for s in re.findall(r'(?<![\d.])\d{1,3}(?: \d{3})+(?![\d.])', text, flags=re.A)]
+    # Join space-grouped thousands first so "800 000" is one token, matching the Worker.
+    text = re.sub(r'(?<![\d.])\d{1,3}(?: \d{3})+(?![\d.])', lambda m: m.group(0).replace(' ', ''), text, flags=re.A)
+    text = _expand_chinese_units(text)
     out = []
-    for token in re.findall(r'\d+(?:\.\d+)?|\.\d+', text, flags=re.A) + grouped:
+    for token in re.findall(r'\d+(?:\.\d+)?|\.\d+', text, flags=re.A):
         if '.' not in token:
             out.append(token)  # identifiers such as NCT02316886 keep their zeros
             continue
@@ -323,6 +334,27 @@ def nums(s):
 def allowed_nums(s):
     """Numbers an output may use: digits in the source, plus its spelled-out counts."""
     return nums(s) | set(word_number_tokens(s))
+
+
+def translation_numbers_ok(text, source):
+    """Port of translationNumbersOk() in edge/_worker.js. Raises ValueError on mismatch."""
+    have = allowed_nums(source)
+    bad = [n for n in number_tokens(text) if n not in have]
+    if bad:
+        raise ValueError('numbers_not_in_source:' + ','.join(bad[:5]))
+    remaining = {}
+    for token in number_tokens(text):
+        remaining[token] = remaining.get(token, 0) + 1
+    for token in number_tokens(source):
+        if not remaining.get(token):
+            raise ValueError('numbers_missing_from_translation')
+        remaining[token] -= 1
+    for token in word_number_tokens(source):
+        if remaining.get(token, 0) > 0:
+            remaining[token] -= 1
+    if any(n > 0 for n in remaining.values()):
+        raise ValueError('numbers_not_in_source:repeated_number')
+    return True
 
 
 QUICKLOOK_TEXT = ('title_zh', 'one_line', 'design', 'limits', 'why_read')

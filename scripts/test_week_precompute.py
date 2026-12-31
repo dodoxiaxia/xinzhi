@@ -238,9 +238,32 @@ class CacheAndBudgetTests(unittest.TestCase):
    class Opener:
     def open(self,*args,**kwargs):return response
    with tempfile.TemporaryDirectory() as d,patch.object(w.urllib.request,'build_opener',return_value=Opener()),patch.dict(w.os.environ,{'XINZHI_LLM_ENDPOINT':'https://model.fixture/api','XINZHI_LLM_MODEL':'existing','XINZHI_LLM_API_KEY':'fixture-secret'}):
-    cache={'entries':{}}
-    report=w.configured_batch([self.p],cache,Path(d)/'cache',{'days':{}},Path(d)/'ledger',8)
-    self.assertTrue(report['stopped']);self.assertEqual(report['generatedTasks'],0);self.assertFalse(cache['entries']);self.assertEqual(report['paidRequests'],1)
+    cache={'entries':{}};ledger={'days':{}}
+    report=w.configured_batch([self.p],cache,Path(d)/'cache',ledger,Path(d)/'ledger',8)
+    self.assertFalse(report['stopped']);self.assertEqual(report['generatedTasks'],0);self.assertFalse(cache['entries'])
+    self.assertGreaterEqual(report['paidRequests'],1);self.assertNotIn('pausedTasks',ledger)
+    self.assertEqual(next(iter(ledger['days'].values()))['requests'][0]['status'],'rejected')
+ def test_parse_failure_skips_one_paper_and_continues(self):
+  cache={'entries':{}};ledger={'days':{}};calls=[]
+  other=dict(self.p,paperID='doi:10.1234/other',id='p2',doi='10.1234/other',pmid='9',title='A randomized clinical trial B')
+  other['sourceHash']=w.text_hash(other['title'],other['abstract'])
+  def model(public):
+   calls.append(public['title'])
+   if public['title']==self.p['title']:raise w.Halt('model_output_invalid')
+   return {'translate':tr(),'study':model_structure(),'quicklook':ql()}
+  with tempfile.TemporaryDirectory() as d,patch.dict(w.os.environ,{'XINZHI_LLM_ENDPOINT':'https://model.fixture/api','XINZHI_LLM_MODEL':'existing','XINZHI_LLM_API_KEY':'fixture-secret'}):
+   report=w.configured_batch([self.p,other],cache,Path(d)/'cache',ledger,Path(d)/'ledger',8,model)
+   self.assertFalse(report['stopped']);self.assertIsNone(report['blocker']);self.assertNotIn('pausedTasks',ledger)
+   self.assertGreaterEqual(report.get('skippedParseFailures',0),1)
+   self.assertTrue(all(w.find(cache,other,t)[0] for t in w.TASKS))
+   self.assertTrue(all(row['status']!='failed_or_uncertain' for day in ledger['days'].values() for row in day['requests']))
+   again=w.configured_batch([self.p,other],cache,Path(d)/'cache',ledger,Path(d)/'ledger',8,model)
+   self.assertFalse(again['stopped']);self.assertTrue(all(w.find(cache,other,t)[0] for t in w.TASKS))
+ def test_legacy_parse_pause_still_blocks_until_retired(self):
+  ledger={'days':{},'pausedTasks':{t:'model_output_invalid' for t in w.TASKS}}
+  with tempfile.TemporaryDirectory() as d,patch.dict(w.os.environ,{'XINZHI_LLM_ENDPOINT':'https://model.fixture/api','XINZHI_LLM_MODEL':'existing','XINZHI_LLM_API_KEY':'fixture-secret'}):
+   report=w.configured_batch([self.p],{'entries':{}},Path(d)/'cache',ledger,Path(d)/'ledger',8,lambda *a:self.fail('paused ledger must not call'))
+   self.assertTrue(report['stopped']);self.assertEqual(report['blocker'],'model_output_invalid');self.assertEqual(report['paidRequests'],0)
  def test_identity_checked_source_hydration_preserves_real_publication_day(self):
   from hydrate_week_public_sources import fetch
   source={'resultList':{'result':[{'doi':self.p['doi'],'pmid':self.p['pmid'],'title':self.p['title'],'firstPublicationDate':'2026-09-17','abstractText':ABSTRACT}]}}

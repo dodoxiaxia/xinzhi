@@ -2,6 +2,8 @@
 """Chinese title translation cache (中英对照). Private cache: data/translations.json  {"pmid:123"|"doi:10.x": "中文标题"}.
 Only titles are translated here (whole 365-day archive + candidates + library).
 New titles and unusable cached titles share the daily batch limit.
+Weekly-ranking papers are translated before the held backlog. Cached titles
+that fail the same number check as the Worker are treated as invalid and retried.
 
 Config (same as generate_quicklooks.py): .local/llm.json {endpoint, api_key, model} or env XINZHI_LLM_ENDPOINT/API_KEY/MODEL.
   python3 scripts/translate_titles.py                 # dry run: count missing and invalid cached titles
@@ -15,6 +17,7 @@ from resolve_dois import translation_title_key
 from source_title_quality import usable_source_title
 from model_provider import note_provider_failure, note_provider_success
 from text_hygiene import model_text
+from generate_quicklooks import translation_numbers_ok
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'data/translations.json'
@@ -47,6 +50,16 @@ def picked_ids():
     return ids
 
 
+def weekly_ids():
+    try:
+        picks = json.loads((ROOT / 'data/picks.json').read_text())
+    except Exception:
+        picks = {}
+    if not isinstance(picks, dict):
+        picks = {}
+    return set(x for x in picks.get('weekly') or [] if isinstance(x, str))
+
+
 def collect():
     # Unique papers from candidates, library and the radar archive.
     picked, items = picked_ids(), []
@@ -54,6 +67,7 @@ def collect():
         items.append((p.get('id') in picked, p.get('date') or '', keyof(p), p))
     for r in rj(ROOT / 'data/radar-archive.json', {'rows': []})['rows']:
         paper = {'pmid': r['pmid'], 'doi': r.get('doi', ''), 'title': r.get('title', ''), 'date': r.get('date', '')}
+        paper['id'] = 'pmid-%s' % r['pmid']
         items.append(('pmid-%s' % r['pmid'] in picked, r.get('date') or '', 'pmid:%s' % r['pmid'], paper))
     seen, out = set(), []
     for _, d, k, p in items:
@@ -93,6 +107,18 @@ def translated_title(value):
     return ''
 
 
+def usable_cached_title(value, source_title=''):
+    text = translated_title(value)
+    if not text:
+        return ''
+    if source_title:
+        try:
+            translation_numbers_ok(text, source_title)
+        except ValueError:
+            return ''
+    return text
+
+
 def save_cache(have):
     tmp = OUT.with_suffix('.tmp')
     tmp.write_text(json.dumps(have, ensure_ascii=False, separators=(',', ':')),
@@ -106,8 +132,11 @@ def main():
     ap.add_argument('--limit', type=int, default=10)
     a = ap.parse_args()
     have = rj(OUT, {})
-    invalid_cached = {key for key, value in have.items() if not translated_title(value)}
-    rows = [row for row in collect() if row[0] not in have or row[0] in invalid_cached]
+    collected = collect()
+    source_by_key = {key: title for key, title, _, _ in collected}
+    invalid_cached = {key for key, value in have.items()
+                      if not usable_cached_title(value, source_by_key.get(key, ''))}
+    rows = [row for row in collected if row[0] not in have or row[0] in invalid_cached]
     usable, skipped = [], []
     for key, title, date, paper in rows:
         ok, reason = usable_source_title(paper)
@@ -117,11 +146,14 @@ def main():
             skipped.append({'key': key, 'doi': paper.get('doi') or '', 'reason': reason, 'title': title})
     from title_translation_hold import load_ledger
     held_keys = set((load_ledger(ROOT).get('entries') or {}))
-    # Held papers first (they block the public list), then oldest missing so
-    # earlier library gaps are not starved by a fast batch of only newest titles.
+    weekly = weekly_ids()
+    # Weekly-ranking papers first (fast refresh otherwise spends its one batch on
+    # the held backlog), then other held papers, then oldest missing.
     def sort_key(row):
         key, title, date, paper = row
-        return (0 if key in held_keys else 1, date or '9999', key)
+        weekly_rank = 0 if paper.get('id') in weekly else 1
+        held_rank = 0 if key in held_keys else 1
+        return (weekly_rank, held_rank, date or '9999', key)
     todo = [(k, t) for k, t, _, _ in sorted(usable, key=sort_key)]
     if skipped:
         print('skipping unusable source titles:', file=sys.stderr)
@@ -151,11 +183,16 @@ def main():
         rejected = []
         for j, (k, title) in enumerate(chunk):
             raw = res.get(str(j))
-            z = translated_title(raw)
+            z = usable_cached_title(raw, title)
             if z and any('一' <= c <= '鿿' for c in z):
                 translations[k] = z
             else:
-                reason = 'translation_rejected_hygiene' if raw and not z else 'translation_rejected_no_han'
+                if raw and not translated_title(raw):
+                    reason = 'translation_rejected_hygiene'
+                elif translated_title(raw) and not z:
+                    reason = 'translation_rejected_numbers'
+                else:
+                    reason = 'translation_rejected_no_han'
                 rejected.append((k, title, reason))
         if rejected:
             print('translation rejected, will retry:', file=sys.stderr)

@@ -82,6 +82,8 @@ class PipelineCoverageTests(PipelineFixture):
         self.assertEqual(code,0);self.assertEqual(out,[True]);self.assertEqual(report["status"],"success")
         self.assertEqual(report["weeklyContent"]["status"],"partial");self.assertEqual(report["warnings"],["weekly_precompute_partial"])
         self.assertEqual(report["weeklyContent"]["fullyPreparedPapers"],0)
+        self.assertEqual(report["weeklyPrecomputeAlert"]["code"],"weekly_precompute_stopped")
+        self.assertEqual(report["weeklyPrecomputeAlert"]["generationExitCode"],7)
         paid=[args for args in calls if "--run" in args and args[0]=="scripts/week_precompute.py"]
         self.assertEqual(len(paid),1);self.assertEqual(paid[0],["scripts/week_precompute.py","--run","--provider","configured"])
     def test_fast_is_read_only_cache_without_extra_generation(self):
@@ -89,6 +91,16 @@ class PipelineCoverageTests(PipelineFixture):
         self.assertEqual(code,0);self.assertEqual(r["weeklyContent"]["publicationPolicy"]["generationMode"],"cache_only")
         self.assertFalse(any(args[0]=="scripts/week_precompute.py" and "--run" in args for args in calls))
         self.assertEqual(out,[False])
+    def test_blank_weekly_coverage_emits_structured_alert_without_blocking_publish(self):
+        b,m,c=fixture(24,0)
+        (self.root/"public/assets/app.0123456789ab.js").write_text(bundle(b,m))
+        (self.root/"docs/public-manifest.json").write_text(json.dumps({"counts":c}))
+        code,report,out,_=self.invoke(fast=False,run=lambda argv, timeout:(1,'{"run":{"blocker":"model_output_invalid","stopped":true}}','WEEK_PRECOMPUTE_BLOCKED {"blocker": "model_output_invalid"}') if argv[0]=="scripts/week_precompute.py" and "--run" in argv else (0,"",""))
+        self.assertEqual(code,0);self.assertEqual(out,[True]);self.assertEqual(report["status"],"success")
+        self.assertEqual(report["weeklyContent"]["coverage"]["translate"],0)
+        self.assertEqual(report["weeklyPrecomputeAlert"]["code"],"weekly_precompute_blank")
+        self.assertEqual(report["weeklyPrecomputeAlert"]["blocker"],"model_output_invalid")
+        self.assertEqual(report["weeklyPrecomputeAlert"]["selected"],24)
     def test_false_ready_blocks_only_corrupt_publication_and_leaves_failure_receipt(self):
         self.install(lambda b,m,c:b["items"][0].update(precomputeStatus="ready"))
         code,r,out,calls=self.invoke()

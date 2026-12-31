@@ -217,6 +217,61 @@ def weekly_content_status(text, counts, fast):
             'publicationPolicy': policy}
 
 
+def weekly_precompute_alert(report, generation):
+    """Structured signal when weekly precompute stopped, stayed paused, or left 0/N blanks.
+
+    Publishing still continues: other columns can update. The Actions log gets an
+    ::error:: annotation so a green workflow cannot hide an empty weekly board.
+    """
+    weekly = report.get('weeklyContent') or {}
+    coverage = weekly.get('coverage') or {}
+    selected = weekly.get('selected') or 0
+    generation = generation or {}
+    tail = ' '.join(filter(None, [generation.get('tail'), generation.get('error')]))
+    blocker = None
+    if isinstance(tail, str) and 'blocker' in tail:
+        match = re.search(r'"blocker":\s*"([^"]+)"', tail)
+        if match:
+            blocker = match.group(1)
+    failed = generation.get('exitCode') not in (None, 0)
+    blank = selected > 0 and coverage.get('translate', 0) == 0
+    paused = bool(blocker)
+    if not (failed or blank or paused):
+        return None
+    alert = {
+        'code': 'weekly_precompute_blank' if blank else 'weekly_precompute_stopped',
+        'selected': selected,
+        'coverage': {key: coverage.get(key, 0) for key in ('title', 'translate', 'study', 'quicklook')},
+        'generationExitCode': generation.get('exitCode'),
+        'blocker': blocker,
+        'pendingPapers': weekly.get('pendingPapers'),
+        'status': weekly.get('status'),
+    }
+    return alert
+
+
+def emit_weekly_precompute_alert(report, generation):
+    alert = weekly_precompute_alert(report, generation)
+    if not alert:
+        return None
+    report['weeklyPrecomputeAlert'] = alert
+    text = ('WEEKLY_PRECOMPUTE_ALERT code=%s selected=%s translate=%s/%s study=%s quicklook=%s '
+            'exit=%s blocker=%s pending=%s') % (
+        alert['code'], alert['selected'], alert['coverage']['translate'], alert['selected'],
+        alert['coverage']['study'], alert['coverage']['quicklook'],
+        alert['generationExitCode'], alert['blocker'] or '-', alert['pendingPapers'])
+    print(text, file=sys.stderr, flush=True)
+    print('::error::' + text, file=sys.stderr, flush=True)
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        try:
+            with open(summary, 'a', encoding='utf-8') as handle:
+                handle.write(text + '\n')
+        except OSError:
+            pass
+    return alert
+
+
 def record_precompute_pending(root):
     """Persist a finite source-bound queue via the existing state save, without generation."""
     from public_precompute_pending import pending_manifest
@@ -383,6 +438,8 @@ def _refresh(started_at):
         print(('OK  ' if code == 0 else 'FAIL') + ' ' + ' '.join(argv), flush=True)
         if code:
             print(se, file=sys.stderr)
+            if so:
+                print(so[-500:], file=sys.stderr)
         else:
             # Title translation exits 0 after a provider HTTP failure. Keep that exit,
             # but do not drop the only line that names the provider's error code.
@@ -471,6 +528,7 @@ def _refresh(started_at):
         {'outcome': 'not_reached', 'exitCode': None} if generation is None else
         {'outcome': generation.get('outcome') or ('returned_without_generation_guarantee' if generation['exitCode'] == 0 else 'failed'),
          'exitCode': generation['exitCode']})
+    emit_weekly_precompute_alert(report, generation)
     from daily_fulltext import public_readings
     reading_path = ROOT / 'data/deep-readings.json'
     report['deepReadings'] = public_readings(json.loads(reading_path.read_text()) if reading_path.exists() else None)['status']

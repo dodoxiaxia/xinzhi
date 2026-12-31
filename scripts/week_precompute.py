@@ -7,8 +7,10 @@ runaway guard against loops, NOT account quota or a spending decision.
 Runtime requests reserve TWO attempts for the Worker's bounded internal retry.
 An uncertain in-flight attempt, authorization/rate error or transport failure pauses
 only the tasks on that request. A legacy ledger ``paused`` string still pauses every
-task. A request the owner marked abandoned keeps its recorded charge and is not sent
-again. Successful siblings remain readable. Never reads library/PDF/private indexes.
+task. A per-paper JSON/format failure is recorded on that paper only and does not
+pause later papers or later days. A request the owner marked abandoned keeps its
+recorded charge and is not sent again. Successful siblings remain readable. Never
+reads library/PDF/private indexes.
 """
 import argparse, collections, datetime as dt, hashlib, json, os, re, subprocess, sys, time, uuid
 import urllib.error, urllib.parse, urllib.request
@@ -92,7 +94,9 @@ def abandoned_task_keys(ledger):
    for task in row_tasks(row): keys.add((row.get('paperID'), row.get('sourceHash'), task))
  return keys
 # Bump when the shared evidence checks change, so papers rejected under the old rules are retried once.
-EVIDENCE_CHECK_VERSION=3  # 2: spelled-out counts and space-grouped thousands; 3: study re-cite/trim and quicklook finding repair (2026-10-12)
+EVIDENCE_CHECK_VERSION=4  # 2: spelled-out counts and space-grouped thousands; 3: study re-cite/trim and quicklook finding repair (2026-10-12); 4: joined space thousands and 万/亿
+# Known per-paper output failures: skip that paper, do not pause the ledger.
+ITEM_OUTPUT_FAILURES=('model_output_invalid','model_output_truncated','model_output_incomplete')
 MAX_DAILY_OUTPUT_TOKENS=MAX_OUTPUT_TOKENS  # Reservation ceiling only (env XINZHI_WEEK_MAX_CALLS); not a provider billing cap.
 # A task whose output failed the evidence checks this many times (current check version) is not paid for again.
 MAX_TASK_REJECTIONS=2
@@ -395,7 +399,14 @@ def acquire_runtime(selected,cache,cache_path,ledger,ledger_path,limit,run,trans
     def dispatch():
      report['paidRequests']+=1
      return transport(RUNTIME+('/api/ql' if task=='quicklook' else '/api/ai'),ids if task=='quicklook' else {'task':task,**ids})
-    result=checkpoint.run_reserved(ledger,cache,item['requestId'],dispatch) if checkpoint else dispatch()
+    try:
+     result=checkpoint.run_reserved(ledger,cache,item['requestId'],dispatch) if checkpoint else dispatch()
+    except Halt as exc:
+     if str(exc) not in ITEM_OUTPUT_FAILURES and str(exc)!='response_invalid':raise
+     record_usage(item,exc);item['status']='rejected';item['failureCode']=str(exc);atomic(ledger_path,ledger)
+     report['skippedParseFailures']=report.get('skippedParseFailures',0)+1
+     if checkpoint:checkpoint.save(ledger,cache)
+     continue
     record_usage(item,result)
     item['cachedResponse']=result.get('cached') is True
     if item['cachedResponse']:report['confirmedPostCacheHits']+=1
@@ -481,7 +492,21 @@ def configured_batch(selected,cache,cache_path,ledger,ledger_path,limit,model_ca
   def dispatch():
    report['paidRequests']+=1
    return (model_call or call)(public)
-  result=checkpoint.run_reserved(ledger,cache,item['requestId'],dispatch) if checkpoint else dispatch()
+  try:
+   result=checkpoint.run_reserved(ledger,cache,item['requestId'],dispatch) if checkpoint else dispatch()
+  except Halt as exc:
+   if str(exc) not in ITEM_OUTPUT_FAILURES:raise
+   # The provider answered, but this paper's payload was not usable JSON.
+   # Record a terminal rejection for this paper only; later papers still run.
+   record_usage(item,exc)
+   failures={task:str(exc) for task in missing}
+   item['status']='rejected';item['failureCode']=str(exc);item['taskFailures']=failures;item['checkVersion']=EVIDENCE_CHECK_VERSION
+   atomic(ledger_path,ledger)
+   for task in failures:rejected[(p['paperID'],p['sourceHash'],task)]+=1
+   report['rejectedRequests']=report.get('rejectedRequests',0)+1
+   report['skippedParseFailures']=report.get('skippedParseFailures',0)+1
+   if checkpoint:checkpoint.save(ledger,cache)
+   return True
   record_usage(item,result);atomic(ledger_path,ledger)
   if checkpoint:checkpoint.save(ledger,cache)
   invalid=False;failures={};details={}
@@ -617,8 +642,16 @@ def main(argv=None):
   result=board(selected,window,cache,report,read(ROOT/'data/translations.json',{}))
   from public_editorial_overlay import apply_board, load_board
   result=apply_board(result,load_board(ROOT));atomic(args.output,result)
-  print(json.dumps({'window':window,'coverage':result['coverage'],'run':report},ensure_ascii=False))
-  return 1 if report.get('stopped') else 0
+  payload={'window':window,'coverage':result['coverage'],'run':report}
+  print(json.dumps(payload,ensure_ascii=False))
+  if report.get('stopped'):
+   print('WEEK_PRECOMPUTE_BLOCKED '+json.dumps({'blocker':report.get('blocker'),'coverage':result['coverage'],'paidRequests':report.get('paidRequests'),'stopped':True},ensure_ascii=False),file=sys.stderr)
+   return 1
+  coverage=result.get('coverage') or {}
+  selected_n=len(result.get('items') or [])
+  if args.run and selected_n and coverage.get('translate')==0:
+   print('WEEK_PRECOMPUTE_BLANK '+json.dumps({'coverage':coverage,'selected':selected_n,'blocker':report.get('blocker')},ensure_ascii=False),file=sys.stderr)
+  return 0
  finally:lock.unlink(missing_ok=True)
 
 if __name__=='__main__':raise SystemExit(main())
